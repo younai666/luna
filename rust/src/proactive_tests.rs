@@ -25,16 +25,18 @@ use crate::jni_bridge::{
     JbyteArray, JniEnv,
 };
 use crate::living_timeline::{
-    advance_live_state_0token, apply_reactive_replan,
-    ensure_daily_plan_with_runner, format_live_timeline_tail, load_live_state,
-    merge_slot_with_priority, resolve_local_clock, PlanSource, ScheduleMutationCue, TimelineSlot,
+    advance_live_state_0token, apply_reactive_replan, build_daily_plan_prompt_for_test,
+    ensure_daily_plan_with_runner, fallback_slots_for_test, format_live_timeline_tail,
+    group_wake_awake, group_wake_live, group_wake_plan, load_live_state, merge_slot_with_priority,
+    record_observer_aftereffect, resolve_local_clock, MoodTone, PlanSource, ScheduleMutationCue,
+    TimelineSlot,
 };
-use crate::memory::{ProactiveMemorySummary, RoleProactiveContext, Store};
+use crate::memory::{ProactiveMemorySummary, RoleProactiveContext, Store, StoredChatTurn};
 use crate::proactive_engine::{
-    compute_next_wake_at_ms, evaluate_stage1_gate, execute_proactive_tick_with_runner,
-    load_proactive_state, record_user_activity_internal, save_proactive_state,
-    set_role_proactive_enabled_internal, ProactiveRoleState, ProactiveTickAction, SkipReason,
-    Stage1Decision, TickCommit,
+    build_stage2_prompt_for_test, compute_next_wake_at_ms, evaluate_stage1_gate,
+    execute_proactive_tick_with_runner, load_proactive_state, record_user_activity_internal,
+    save_proactive_state, set_role_proactive_enabled_internal, ProactiveRoleState,
+    ProactiveTickAction, SkipReason, Stage1Decision, TickCommit,
 };
 
 fn plain_turn(role: impl Into<String>, content: impl Into<String>) -> ChatTurnInput {
@@ -155,7 +157,8 @@ async fn lazy_daily_plan_and_0token_slot_progression() {
         .unwrap()
         .unwrap();
     assert_eq!(call, format_live_timeline_tail(t3, 8 * 60, true, &plan3, &live3));
-    assert!(call.contains("作息参考") && call.contains("后续计划：听黑胶准备睡"));
+    assert!(call.contains("在淮海路步道") && call.contains("待会儿打算听黑胶准备睡"));
+    assert!(!call.contains("当下状态：") && !call.contains("｜") && !call.contains("精力："));
     assert!(!call.contains("晒太阳看画册"));
     let ongoing = format_live_timeline_tail(t3, 8 * 60, false, &plan3, &live3);
     assert!(ongoing.contains("淮海路步道") && !ongoing.contains("听黑胶"));
@@ -240,7 +243,7 @@ fn reactive_replanning_respects_priority_order() {
     .unwrap();
     assert_eq!(live.source, PlanSource::ChatMutation);
     assert!(live.activity.contains("加班"));
-    assert!(format_live_timeline_tail(t_overtime, 480, false, &plan, &live).contains("对话更新"));
+    assert!(format_live_timeline_tail(t_overtime, 480, false, &plan, &live).contains("刚在对话更新"));
     assert!(!plan.slots.last().unwrap().activity.contains("加班"));
     // Earlier morning slot remains untouched (StaticRoutine).
     assert_eq!(plan.slots[0].source, PlanSource::StaticRoutine);
@@ -514,7 +517,7 @@ async fn value_gate_skip_and_concurrent_multi_role_independence() {
         execute_proactive_tick_with_runner(&store, &card_a, now, 8 * 60, 10, |system, user| async move {
             assert!(system.contains("严格只输出：SKIP"));
             assert!(user.contains("连续未读的主动消息：1 条"));
-            assert!(user.contains("0 小时 15 分 0 秒"));
+            assert!(user.contains("15分钟"));
             Ok("<think>此刻没什么特别想打扰的</think>\nSKIP".to_string())
         }),
         execute_proactive_tick_with_runner(&store, &card_b, now, 8 * 60, 20, |_, user| async move {
@@ -567,7 +570,7 @@ async fn user_activity_during_stage2_keeps_new_schedule_and_discards_candidate()
     seed_checkin(&store, &card.id, "race-checkin", "2026-12-03");
 
     let result = execute_proactive_tick_with_runner(&store, &card, now, 480, 0, |_, user| {
-        assert!(user.contains("14 小时 0 分 3 秒"));
+        assert!(user.contains("14小时"));
         assert!(user.contains("连续未读的主动消息：1 条"));
         assert!(user.contains("参加乐团面试"));
         record_user_activity_internal(&store, &card.id, now + 1, 480, 0).unwrap();
@@ -886,7 +889,7 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
                             let input = payload["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap();
                             let notes: serde_json::Value = serde_json::from_str(input).unwrap();
                             let shell = notes["notes"].as_array().unwrap().iter()
-                                .find(|n| n["voice"].as_str().unwrap().contains("贝壳")).unwrap();
+                                .find(|n| n["content"].as_str().is_some_and(|s| s.contains("贝壳"))).unwrap();
                             portrait = json!({"refs":[shell["id"]],"impression":"我想起你喜欢在海边捡贝壳。"}).to_string();
                             &portrait
                         } else if req.contains("\"slots\"") {
@@ -1359,4 +1362,242 @@ async fn living_timeline_and_proactive_integrate_impression_and_dream_topics() {
     assert_eq!(sent.action, ProactiveTickAction::Sent);
     assert!(stage2_user.contains("近期沉淀的主题脉络"));
     assert!(stage2_user.contains("好好休息"));
+}
+
+#[test]
+fn fallback_slots_have_no_ooc_and_tail_formats_naturally() {
+    let fixture = TempFixture::new("fallback_natural_tail");
+    let store = Store::at(&fixture.0).unwrap();
+    let card = CharacterCardDto {
+        id: "neutral_card".into(),
+        name: "陈默".into(),
+        character_setting: "话少冷静的建筑师。".into(),
+        ..Default::default()
+    };
+    let forbidden = ["洗完澡", "窝在床边", "温柔黏人", "赖床刷会手机", "街区咖啡馆", "迷糊"];
+    for (year, month, day) in [(2026, 12, 24), (2026, 12, 26)] {
+        let now = ts_ms(year, month, day, 22, 15);
+        let clock = resolve_local_clock(now, 480);
+        let slots = fallback_slots_for_test(&card, &clock);
+        assert_eq!(slots.len(), 5);
+        assert_eq!(slots[0].start_minute, 0);
+        assert_eq!(slots.last().unwrap().end_minute, 1440);
+        assert!(!group_wake_awake(&slots[0]), "slot 0 must stay asleep-compatible");
+        for slot in &slots {
+            for bad in forbidden {
+                assert!(
+                    !slot.activity.contains(bad) && !slot.mood.contains(bad) && !slot.location.contains(bad),
+                    "OOC marker {bad} leaked into fallback slot: {slot:?}"
+                );
+            }
+        }
+        let normal_cue = ScheduleMutationCue::from_directive("家里|整理录音|平静|available|normal|neutral").unwrap();
+        let (plan_normal, live_normal) = apply_reactive_replan(
+            &store,
+            &card,
+            now,
+            480,
+            Some(&normal_cue),
+            PlanSource::DailyPlan,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        let tail_normal = format_live_timeline_tail(now, 480, false, &plan_normal, &live_normal);
+        assert!(tail_normal.contains("在家里整理录音，状态平静（有空）"));
+        assert!(!tail_normal.contains("｜") && !tail_normal.contains("精力"));
+
+        let low_cue = ScheduleMutationCue::from_directive("家里|整理录音|平静|available|low|neutral").unwrap();
+        let (plan_low, live_low) = apply_reactive_replan(
+            &store,
+            &card,
+            now + 60_000,
+            480,
+            Some(&low_cue),
+            PlanSource::DailyPlan,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        let tail_low = format_live_timeline_tail(now + 60_000, 480, false, &plan_low, &live_low);
+        assert!(tail_low.contains("精力偏低"));
+    }
+}
+
+#[test]
+fn observer_aftereffect_respects_chat_mutation_priority_and_group_isolation() {
+    let fixture = TempFixture::new("observer_aftereffect");
+    let store = Store::at(&fixture.0).unwrap();
+    let card = CharacterCardDto {
+        id: "obs_card".into(),
+        name: "阿宁".into(),
+        ..Default::default()
+    };
+    let t0 = ts_ms(2026, 12, 24, 15, 0);
+
+    // Cold role with no live state yet returns Ok(false).
+    assert!(!store
+        .write_with(|tx| record_observer_aftereffect(tx, &card.id, "有点开心", MoodTone::Excited, t0))
+        .unwrap());
+
+    // Seed a normal DailyPlan/StaticRoutine live state.
+    let cue = ScheduleMutationCue::from_directive("工作室|画稿|专注|available|normal|neutral").unwrap();
+    apply_reactive_replan(&store, &card, t0, 480, Some(&cue), PlanSource::DailyPlan, None)
+        .unwrap()
+        .unwrap();
+
+    // Blank/control mood ignored.
+    assert!(!store
+        .write_with(|tx| record_observer_aftereffect(tx, &card.id, "   ", MoodTone::Upset, t0 + 1000))
+        .unwrap());
+
+    // Observer aftereffect writes 2h TTL mood without changing activity/location, and stays invisible to group_wake_live.
+    let t_obs = t0 + 60_000;
+    assert!(store
+        .write_with(|tx| record_observer_aftereffect(tx, &card.id, "有点委屈", MoodTone::Upset, t_obs))
+        .unwrap());
+    let live = load_live_state(&store, &card.id).unwrap().unwrap();
+    assert_eq!(live.location, "工作室");
+    assert_eq!(live.activity, "画稿");
+    assert!(live.mood_at(t_obs + 5 * 60_000).contains("有点委屈"));
+    assert_eq!(live.condition_at(t_obs + 5 * 60_000).tone, MoodTone::Upset);
+    assert_eq!(live.emotion_strength(t_obs + 120 * 60_000), 0);
+
+    let group_live = store
+        .read_with(|db| {
+            let plan = group_wake_plan(db, &card, t_obs + 5 * 60_000, 480)?;
+            group_wake_live(db, &card, &plan, t_obs + 5 * 60_000, 480)
+        })
+        .unwrap();
+    assert!(!group_live.mood_at(t_obs + 5 * 60_000).contains("有点委屈"));
+    assert_eq!(group_live.condition_at(t_obs + 5 * 60_000).tone, MoodTone::Neutral);
+
+    // Older delayed observation cannot overwrite newer observation.
+    assert!(!store
+        .write_with(|tx| record_observer_aftereffect(tx, &card.id, "旧情绪", MoodTone::Excited, t_obs - 5_000))
+        .unwrap());
+    assert!(load_live_state(&store, &card.id)
+        .unwrap()
+        .unwrap()
+        .mood_at(t_obs + 60_000)
+        .contains("有点委屈"));
+
+    // Newer explicit ChatMutation overrides and blocks observer aftereffect while active.
+    let t_mut = t_obs + 120_000;
+    let mut_cue = ScheduleMutationCue::from_directive("书店|挑书|轻松|available|normal|excited").unwrap();
+    apply_reactive_replan(&store, &card, t_mut, 480, Some(&mut_cue), PlanSource::ChatMutation, None)
+        .unwrap()
+        .unwrap();
+    assert!(!store
+        .write_with(|tx| record_observer_aftereffect(tx, &card.id, "晚到的观察", MoodTone::Upset, t_mut + 60_000))
+        .unwrap());
+    assert!(load_live_state(&store, &card.id)
+        .unwrap()
+        .unwrap()
+        .mood_at(t_mut + 60_000)
+        .contains("轻松"));
+    assert!(!store
+        .write_with(|tx| record_observer_aftereffect(tx, &card.id, "更早的观察", MoodTone::Upset, t_mut - 10_000))
+        .unwrap());
+
+    // After the ChatMutation aftereffect expires (90m for Excited), a fresh observation succeeds.
+    let t_later = t_mut + 95 * 60_000;
+    assert!(store
+        .write_with(|tx| record_observer_aftereffect(tx, &card.id, "平静下来", MoodTone::Reflective, t_later))
+        .unwrap());
+    assert!(load_live_state(&store, &card.id)
+        .unwrap()
+        .unwrap()
+        .mood_at(t_later + 60_000)
+        .contains("平静下来"));
+}
+
+#[test]
+fn proactive_stage2_prompt_uses_relationship_start_and_unified_pronouns() {
+    let fixture = TempFixture::new("proactive_pronouns");
+    let store = Store::at(&fixture.0).unwrap();
+    let card = CharacterCardDto {
+        id: "pro_pronoun".into(),
+        name: "苏晚".into(),
+        relationship_baseline: "老朋友，偶尔斗嘴。".into(),
+        ..Default::default()
+    };
+    let now = ts_ms(2026, 12, 24, 20, 0);
+    let cue = ScheduleMutationCue::from_directive("家里|看电影|轻松|available|normal|neutral").unwrap();
+    let (plan, live) = apply_reactive_replan(
+        &store,
+        &card,
+        now,
+        480,
+        Some(&cue),
+        PlanSource::DailyPlan,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let ctx = RoleProactiveContext {
+        conversation_id: Some("c1".into()),
+        impression: "挺熟".into(),
+        recent_turns: vec![StoredChatTurn {
+            is_user: true,
+            content: "刚到家".into(),
+            sent_at_ms: now - 3600_000,
+        }],
+        ..Default::default()
+    };
+    let state = ProactiveRoleState::default_for(&card.id);
+    let (system, user) = build_stage2_prompt_for_test(
+        &card,
+        &ctx,
+        &state,
+        &[(false, "早点歇着".into(), now - 3500_000)],
+        &plan,
+        &live,
+        now,
+        480,
+    );
+    assert!(system.contains("<relationship_start>老朋友，偶尔斗嘴。</relationship_start>"));
+    assert!(user.contains("距对方上次发言：1小时"));
+    assert!(user.contains("对方：刚到家"));
+    assert!(user.contains("你：早点歇着"));
+    assert!(!user.contains("用户：") && !user.contains("\n我：") && !user.contains("距用户上次发言"));
+}
+
+#[test]
+fn daily_plan_prompt_has_no_escaped_newline_and_normalizes_english_mood_labels() {
+    let fixture = TempFixture::new("daily_plan_mood_norm");
+    let store = Store::at(&fixture.0).unwrap();
+    let card = CharacterCardDto {
+        id: "mood_norm".into(),
+        name: "林舟".into(),
+        ..Default::default()
+    };
+    let now = ts_ms(2026, 12, 25, 14, 0);
+    let clock = resolve_local_clock(now, 480);
+    let (system, _) = build_daily_plan_prompt_for_test(
+        &card,
+        &RoleProactiveContext::default(),
+        &clock,
+        "杭州 11.2℃（未来24小时 8.5~12.1℃，无明显降水）",
+        480,
+    );
+    assert!(!system.contains(r"\n"), "system prompt must not contain literal \\n");
+    assert!(system.contains("简短中文情绪"));
+    assert!(system.contains("禁止写 normal/neutral"));
+
+    let bad_cue = ScheduleMutationCue::from_directive("家里|歇着|normal|available|low|neutral").unwrap();
+    let (plan, live) = apply_reactive_replan(
+        &store,
+        &card,
+        now,
+        480,
+        Some(&bad_cue),
+        PlanSource::DailyPlan,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let tail = format_live_timeline_tail(now, 480, false, &plan, &live);
+    assert!(tail.contains("状态平稳（有空，精力偏低）"), "got: {tail}");
+    assert!(!tail.contains("normal"));
 }

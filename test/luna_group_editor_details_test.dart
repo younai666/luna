@@ -36,6 +36,7 @@ CharacterCardDto _card(int index, {String avatarPath = ''}) => CharacterCardDto(
   remarkName: '',
   description: '角色定位$index',
   characterSetting: '',
+  relationshipBaseline: '',
   openingStatement: '',
   chatStyle: '',
   advancedPrompt: '',

@@ -249,12 +249,23 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
             ? Alignment.centerLeft
             : Alignment.center;
         final LunaResolvedTheme resolved = LunaThemeScope.of(context);
+        final bool isStandard =
+            resolved.surfaceStyle == LunaSurfaceStyle.standard;
+        final Color? solidBackdrop = LunaBackdropStyle.solidColorOf(context);
+        final bool solidStandardVeil = isStandard && solidBackdrop != null;
         final Color veilBase =
-            LunaBackdropStyle.solidColorOf(context) ??
+            solidBackdrop ??
             (cfg.settingsBgImagePath.isEmpty &&
                     !LunaColors.isLight(resolved.homeBackgroundColor)
                 ? resolved.homeBackgroundColor
                 : LunaColors.pureBlack);
+        final double veilHeight = solidStandardVeil
+            ? topInset + 96.0
+            : topInset + 84.0;
+        final double solidEnd = ((topInset + 68.0) / veilHeight).clamp(
+          0.0,
+          0.95,
+        );
 
         return Stack(
           clipBehavior: Clip.none,
@@ -265,22 +276,41 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
               left: 0.0,
               right: 0.0,
               top: 0.0,
-              height: topInset + 84.0,
+              height: veilHeight,
               child: IgnorePointer(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: <Color>[
-                        veilBase.withValues(alpha: 0.98),
-                        veilBase.withValues(alpha: 0.92),
-                        veilBase.withValues(alpha: 0.70),
-                        veilBase.withValues(alpha: 0.28),
-                        veilBase.withValues(alpha: 0.0),
-                      ],
-                      stops: const <double>[0.0, 0.52, 0.74, 0.88, 1.0],
-                    ),
+                    gradient: solidStandardVeil
+                        ? LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: <Color>[
+                              veilBase,
+                              veilBase,
+                              veilBase.withValues(alpha: 0.86),
+                              veilBase.withValues(alpha: 0.42),
+                              veilBase.withValues(alpha: 0.0),
+                            ],
+                            stops: <double>[
+                              0.0,
+                              solidEnd,
+                              solidEnd + (1.0 - solidEnd) * 0.35,
+                              solidEnd + (1.0 - solidEnd) * 0.70,
+                              1.0,
+                            ],
+                          )
+                        : LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: <Color>[
+                              veilBase.withValues(alpha: 0.98),
+                              veilBase.withValues(alpha: 0.92),
+                              veilBase.withValues(alpha: 0.70),
+                              veilBase.withValues(alpha: 0.28),
+                              veilBase.withValues(alpha: 0.0),
+                            ],
+                            stops: const <double>[0.0, 0.52, 0.74, 0.88, 1.0],
+                          ),
                   ),
                 ),
               ),

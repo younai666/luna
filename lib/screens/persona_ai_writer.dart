@@ -19,6 +19,7 @@ class _AiDraftWriterDialog extends StatefulWidget {
     required this.name,
     required this.description,
     required this.characterSetting,
+    required this.relationshipBaseline,
     required this.chatStyle,
     required this.currentScene,
   });
@@ -28,6 +29,7 @@ class _AiDraftWriterDialog extends StatefulWidget {
   final String name;
   final String description;
   final String characterSetting;
+  final String relationshipBaseline;
   final String chatStyle;
   final String currentScene;
 
@@ -131,6 +133,7 @@ class _AiDraftWriterDialogState extends State<_AiDraftWriterDialog> {
         name: widget.name,
         description: widget.description,
         characterSetting: widget.characterSetting,
+        relationshipBaseline: widget.relationshipBaseline,
         chatStyle: widget.chatStyle,
         currentScene: previous == null ? draft : '',
         previousScene: previous,
@@ -150,6 +153,7 @@ class _AiDraftWriterDialogState extends State<_AiDraftWriterDialog> {
         name: widget.name,
         description: widget.description,
         scene: widget.currentScene,
+        relationshipBaseline: widget.relationshipBaseline,
         chatStyle: widget.chatStyle,
         currentPersona: draft,
         previousPersona: previous,

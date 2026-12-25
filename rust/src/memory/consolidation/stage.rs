@@ -379,9 +379,12 @@ impl Store {
         drop(conn);
 
         // 4. Validate impression (up to 12 supporting refs) when permitted.
+        // An impression validation failure must NOT abort valid merges,
+        // supersessions, or topics from the same dream run.
+        let mut impression_error = None;
         let reflection = if plan.update_impression {
-            let (imp_text, imp_refs) = match parsed.impression {
-                Some(Value::String(text)) => (text, parsed.refs),
+            let parsed_imp = match parsed.impression {
+                Some(Value::String(text)) => Ok((text, parsed.refs)),
                 Some(Value::Object(obj)) => {
                     let text = obj
                         .get("text")
@@ -399,31 +402,62 @@ impl Store {
                                 .collect::<Vec<_>>()
                         })
                         .unwrap_or(parsed.refs);
-                    (text, refs)
+                    Ok((text, refs))
                 }
-                None => (String::new(), Vec::new()),
-                Some(_) => return Err("核心印象格式无效".into()),
+                None => Ok((String::new(), Vec::new())),
+                Some(_) => Err("核心印象格式无效".to_owned()),
             };
-            if imp_refs.is_empty() && imp_text.trim().is_empty() {
-                Some(Reflection {
-                    impression: plan.prior_impression.is_empty().then(String::new),
-                    sources: Vec::new(),
-                })
-            } else {
-                // Keep validation strictly aligned with portrait.rs (up to 12 refs).
-                debug_assert!(MAX_PORTRAIT_REFS == 12);
-                let owned_live: Vec<Memory> = plan
-                    .notes
-                    .iter()
-                    .filter(|n| !dropped_ids.contains(&n.id))
-                    .cloned()
-                    .collect();
-                Some(validate_impression_fields(
-                    &imp_text,
-                    &imp_refs,
-                    &owned_live,
-                    &plan.prior_impression,
-                )?)
+            match parsed_imp {
+                Ok((imp_text, imp_refs))
+                    if imp_refs.is_empty() && imp_text.trim().is_empty() =>
+                {
+                    Some(Reflection {
+                        impression: plan.prior_impression.is_empty().then(String::new),
+                        sources: Vec::new(),
+                    })
+                }
+                Ok((imp_text, imp_refs)) => {
+                    // Keep validation strictly aligned with portrait.rs (up to 12 refs)
+                    // and maintenance::portrait_source() so expiring/superseded notes
+                    // never silently wipe the entire impression on recall.
+                    debug_assert!(MAX_PORTRAIT_REFS == 12);
+                    let superseded_old_ids: HashSet<&str> = supersessions
+                        .iter()
+                        .filter(|s| !s.protect_old)
+                        .map(|s| s.old_id.as_str())
+                        .collect();
+                    let impression_notes: Vec<Memory> = plan
+                        .notes
+                        .iter()
+                        .filter(|n| {
+                            !dropped_ids.contains(&n.id)
+                                && !superseded_old_ids.contains(n.id.as_str())
+                                && n.source_scope == "dm"
+                                && !n.archived
+                                && !n.retired
+                                && matches!(n.kind, 0 | 1)
+                                && n.expires_on.is_none()
+                                && n.is_current
+                        })
+                        .cloned()
+                        .collect();
+                    match validate_impression_fields(
+                        &imp_text,
+                        &imp_refs,
+                        &impression_notes,
+                        &plan.prior_impression,
+                    ) {
+                        Ok(validated) => Some(validated),
+                        Err(err) => {
+                            impression_error = Some(err);
+                            None
+                        }
+                    }
+                }
+                Err(err) => {
+                    impression_error = Some(err);
+                    None
+                }
             }
         } else {
             None
@@ -434,6 +468,7 @@ impl Store {
             supersessions,
             topics,
             reflection,
+            impression_error,
         })
     }
 
@@ -631,35 +666,59 @@ impl Store {
                 topics_updated += 1;
             }
 
-            // 4. Apply impression if permitted.
+            // 4. Apply impression if permitted. Re-verify every source against
+            // `portrait_source()` inside the write tx so recall never wipes the portrait.
             let mut impression_updated = false;
+            let mut impression_skipped_tx = false;
             let clear_manual = plan.overwrite_manual_impression;
             if let Some(reflection) = proposal.reflection {
                 if let Some(new_text) = reflection.impression {
-                    tx.execute(
-                        "UPDATE role_memory SET
-                            impression=?2,
-                            manual_impression=CASE WHEN ?3 THEN 0 ELSE manual_impression END,
-                            revoice_pending=0
-                         WHERE card_id=?1",
-                        params![plan.card, new_text, clear_manual],
-                    )?;
-                    tx.execute(
-                        "DELETE FROM portrait_sources WHERE card_id=?1",
-                        [&plan.card],
-                    )?;
-                    for id in reflection.sources {
-                        let faded = plan
-                            .notes
-                            .iter()
-                            .any(|n| n.id == id && n.state(&plan.activity).phase() != Phase::Active);
+                    let all_sources_valid = if new_text.is_empty() {
+                        true
+                    } else if reflection.sources.is_empty() {
+                        false
+                    } else {
+                        let mut check_src = tx.prepare_cached(&format!(
+                            "SELECT 1 FROM memories m WHERE m.card_id=?1 AND m.note_id=?2 AND ({})",
+                            crate::memory::store::portrait_source()
+                        ))?;
+                        let mut valid = true;
+                        for id in &reflection.sources {
+                            if !check_src.exists(params![plan.card, id])? {
+                                valid = false;
+                                break;
+                            }
+                        }
+                        valid
+                    };
+                    if all_sources_valid {
                         tx.execute(
-                            "INSERT OR IGNORE INTO portrait_sources(card_id, note_id, faded_at_reflection)
-                             VALUES(?1, ?2, ?3)",
-                            params![plan.card, id, faded],
+                            "UPDATE role_memory SET
+                                impression=?2,
+                                manual_impression=CASE WHEN ?3 THEN 0 ELSE manual_impression END,
+                                revoice_pending=0
+                             WHERE card_id=?1",
+                            params![plan.card, new_text, clear_manual],
                         )?;
+                        tx.execute(
+                            "DELETE FROM portrait_sources WHERE card_id=?1",
+                            [&plan.card],
+                        )?;
+                        for id in reflection.sources {
+                            let faded = plan
+                                .notes
+                                .iter()
+                                .any(|n| n.id == id && n.state(&plan.activity).phase() != Phase::Active);
+                            tx.execute(
+                                "INSERT OR IGNORE INTO portrait_sources(card_id, note_id, faded_at_reflection)
+                                 VALUES(?1, ?2, ?3)",
+                                params![plan.card, id, faded],
+                            )?;
+                        }
+                        impression_updated = true;
+                    } else {
+                        impression_skipped_tx = true;
                     }
-                    impression_updated = true;
                 } else {
                     for id in &plan.faded_sources {
                         tx.execute(
@@ -707,11 +766,16 @@ impl Store {
                 params![plan.card, at, any_change],
             )?;
 
+            let error_code = if proposal.impression_error.is_some() || impression_skipped_tx {
+                "impression_skipped"
+            } else {
+                ""
+            };
             tx.execute(
                 "UPDATE dream_runs SET
                     status='committed', finished_at_ms=?2,
                     merged_count=?3, superseded_count=?4, review_count=?5,
-                    topics_updated=?6, impression_updated=?7, error_code=''
+                    topics_updated=?6, impression_updated=?7, error_code=?8
                  WHERE run_id=?1",
                 params![
                     plan.run_id,
@@ -721,6 +785,7 @@ impl Store {
                     review_count,
                     topics_updated,
                     impression_updated,
+                    error_code,
                 ],
             )?;
             tx.execute("DELETE FROM dream_staging WHERE run_id=?1", [&plan.run_id])?;
@@ -734,7 +799,7 @@ impl Store {
                 reviews: review_count,
                 topics_updated,
                 impression_updated,
-                error_code: String::new(),
+                error_code: error_code.to_owned(),
             })
         })
     }

@@ -42,33 +42,52 @@ abstract final class LunaCharacterCardTransfer {
             ),
           );
       if (selection == null || !context.mounted) return;
-      final sources = <CharacterCardExportSourceDto>[];
-      for (final card in selection.cards) {
-        final artwork = await _media.invokeMethod<Uint8List>(
-          'prepareCharacterCardArtwork',
-          {
-            'path': card.avatarPath,
-            'initial': card.name.characters.first.toUpperCase(),
-          },
-        );
-        sources.add(
-          CharacterCardExportSourceDto(card: card, artwork: artwork!),
-        );
-      }
-      final artifact = await exportCharacterCards(
-        cards: sources,
+      await _exportCards(
+        context,
+        selection.cards,
         archive: selection.archive,
       );
-      if (!context.mounted) return;
-      final saved = await _media.invokeMethod<bool>('saveCharacterCardFile', {
-        'name': artifact.name,
-        'mimeType': artifact.mimeType,
-        'bytes': artifact.bytes,
-      });
-      if (saved == true && context.mounted) {
-        showLunaToast(context, '角色卡已导出');
-      }
     });
+  }
+
+  static Future<void> exportSingle(
+    BuildContext context,
+    CharacterCardDto card,
+  ) => _run(
+    context,
+    () => _exportCards(context, <CharacterCardDto>[card], archive: false),
+  );
+
+  static Future<void> _exportCards(
+    BuildContext context,
+    List<CharacterCardDto> cards, {
+    required bool archive,
+  }) async {
+    final sources = <CharacterCardExportSourceDto>[];
+    for (final card in cards) {
+      final trimmedName = card.name.trim();
+      final initial = trimmedName.isEmpty
+          ? 'L'
+          : trimmedName.characters.first.toUpperCase();
+      final artwork = await _media.invokeMethod<Uint8List>(
+        'prepareCharacterCardArtwork',
+        {'path': card.avatarPath, 'initial': initial},
+      );
+      sources.add(CharacterCardExportSourceDto(card: card, artwork: artwork!));
+    }
+    final artifact = await exportCharacterCards(
+      cards: sources,
+      archive: archive,
+    );
+    if (!context.mounted) return;
+    final saved = await _media.invokeMethod<bool>('saveCharacterCardFile', {
+      'name': artifact.name,
+      'mimeType': artifact.mimeType,
+      'bytes': artifact.bytes,
+    });
+    if (saved == true && context.mounted) {
+      showLunaToast(context, '角色卡已导出');
+    }
   }
 
   static Future<void> import(BuildContext context) async {

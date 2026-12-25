@@ -291,6 +291,7 @@ CharacterCardDto _extraRole(String id, String name) => CharacterCardDto(
   remarkName: '',
   description: '',
   characterSetting: '',
+  relationshipBaseline: '',
   openingStatement: '',
   chatStyle: '',
   advancedPrompt: '',

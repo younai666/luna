@@ -858,6 +858,13 @@ pub(super) fn from_web_search_tool_with_taint(
         } else {
             Vec::new()
         };
+        let place_core = place
+            .strip_suffix('市')
+            .filter(|base| base.chars().count() >= 2)
+            .unwrap_or(place.as_str());
+        let matches_place = |source: &str, target: &str| {
+            names_place(source, target) || mentions(source, target)
+        };
         let city_grounded = std::iter::once(current)
             .chain(recent.iter().map(|text| text.as_ref()))
             .chain(memory_sources.iter().map(|text| text.as_ref()))
@@ -868,7 +875,10 @@ pub(super) fn from_web_search_tool_with_taint(
                     && !contains_detailed_location(source)
             })
             .flat_map(clauses)
-            .any(|source| names_place(source, &place) || mentions(source, &place));
+            .any(|source| {
+                matches_place(source, &place)
+                    || (place_core != place && matches_place(source, place_core))
+            });
         if !city_grounded {
             return ToolDecision::Blocked("当前对话和记忆里没有提到该城市，请先确认对方想查哪座城市的天气。");
         }

@@ -1436,6 +1436,81 @@ pub(crate) fn sanitize_search_query(raw: &str) -> String {
     cleaned.split_whitespace().collect::<Vec<&str>>().join(" ")
 }
 
+fn is_weather_header_line(line: &str) -> bool {
+    line.contains("当地时间")
+        || line.contains("温度 ℃")
+        || line.contains("温度℃")
+        || line.contains("每3小时提供一个预报值")
+}
+
+fn format_quick_weather_summary(city: &str, snippet: &str) -> Option<String> {
+    let mut temps = Vec::<f64>::new();
+    let mut max_rain = 0.0_f64;
+    let mut max_prob = 0_u64;
+    let mut fallback = None;
+
+    for raw_line in snippet.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || is_weather_header_line(line) {
+            continue;
+        }
+        if fallback.is_none() {
+            fallback = Some(line);
+        }
+        if let Some(temp_idx) = line.find('℃') {
+            let before = line[..temp_idx].trim_end();
+            if let Some(temp) = before
+                .split_whitespace()
+                .next_back()
+                .and_then(|token| token.parse::<f64>().ok())
+            {
+                temps.push(temp);
+            }
+        }
+        if let Some(after_rain) = line.split_once("降水 ").map(|(_, rest)| rest) {
+            if let Some(rain) = after_rain
+                .split_once("mm")
+                .and_then(|(num, _)| num.trim().parse::<f64>().ok())
+            {
+                if rain > max_rain {
+                    max_rain = rain;
+                }
+            }
+        }
+        if let Some(prob) = line
+            .split_whitespace()
+            .next_back()
+            .and_then(|token| token.strip_suffix('%'))
+            .and_then(|num| num.parse::<u64>().ok())
+        {
+            max_prob = max_prob.max(prob);
+        }
+    }
+
+    if let Some(&first_temp) = temps.first() {
+        let min_temp = temps.iter().copied().fold(first_temp, f64::min);
+        let max_temp = temps.iter().copied().fold(first_temp, f64::max);
+        let rain_note = if max_rain > 0.0 || max_prob >= 30 {
+            if max_prob > 0 {
+                format!("有雨，最高降水概率{max_prob}%")
+            } else {
+                format!("有降水约{max_rain:.1}mm")
+            }
+        } else {
+            "无明显降水".to_owned()
+        };
+        if temps.len() >= 2 && (max_temp - min_temp).abs() >= 0.1 {
+            return Some(format!(
+                "{city} {first_temp:.1}℃（未来24小时 {min_temp:.1}~{max_temp:.1}℃，{rain_note}）"
+            ));
+        }
+        return Some(format!("{city} {first_temp:.1}℃（{rain_note}）"));
+    }
+
+    let line = fallback?;
+    Some(format!("{city}：{}", line.chars().take(80).collect::<String>()))
+}
+
 #[flutter_rust_bridge::frb(ignore)]
 pub(crate) async fn quick_city_weather(hint_text: &str) -> Option<String> {
     let city = weather::extract_known_city(hint_text)?;
@@ -1448,15 +1523,7 @@ pub(crate) async fn quick_city_weather(hint_text: &str) -> Option<String> {
     )
     .await
     .ok()??;
-    let line = hit.snippet.lines().next().unwrap_or(&hit.snippet).trim();
-    if line.is_empty() {
-        None
-    } else {
-        Some(format!(
-            "{city}：{}",
-            line.chars().take(80).collect::<String>()
-        ))
-    }
+    format_quick_weather_summary(city, &hit.snippet)
 }
 
 fn contains_cjk(text: &str) -> bool {

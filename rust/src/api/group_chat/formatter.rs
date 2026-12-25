@@ -14,7 +14,7 @@ use crate::api::chat_completion::{
     Fence, ReplyQuoteInput, ReplyQuoteSource, GROUP_WEB_SEARCH_GUIDANCE,
 };
 use crate::api::provider_config::{
-    compose_role_system_prompt, strip_thinking_blocks, CharacterCardDto,
+    compose_role_system_prompt_with, strip_thinking_blocks, CharacterCardDto, RolePromptOptions,
 };
 use crate::living_timeline::{resolve_local_clock, CharacterCondition, LiveCharacterState};
 
@@ -63,11 +63,12 @@ fn system(card: &CharacterCardDto, group: &GroupDetailsDto, image_ready: bool) -
         .map_or(card.name.as_str(), |member| member.nickname.as_str());
     let mut protocol = format!(
         "<group>{}</group>\n<group_announcement>{}</group_announcement>\n<group_chat_rules>\n\
-         你是群里的 {}。正文直接作为你的发言发出，省去说话人前缀、时间与内心推理；每个换行单独发一条气泡（参考 bubble_budget，brief 为 true 时只发一条）。历史中 assistant 是你，其他人有署名，群动态是通知。只依据群内可见内容，不透露私聊，不输出 [[STATUS:...]] 或文字版状态栏。\n\
-         LUNA_CONTEXT 是本轮资料：status 含时间与成员状态（live、condition、away_members 等），memory 含群记忆与过往习惯（group_memory、learned_expressions），turn 含本轮意图、引用、媒体开关与检索结果。\n\
-         点名直接写 @昵称（不套方括号，后接空格或标点）；叫用户用 @你 或 @加 user_nickname，提到群友用完整群昵称。\n\
-         引用气泡用 [[QREF:编号]]，贴表情用 [[REACT:单个Unicode表情]]（可单发或配 [[QREF:编号]]）；sticker_allowed 为 true 时可从 sticker_labels 选图附 [[STICKER:编号]]（配字仅作画面说明，sticker_requested 为 true 时优先回图）。\n\
-         自身地点、活动或心情确有变化另行附 [[STATE:地点|正在做的事|当下心情]]；仅明确约定或确认长期事实/偏好时另行附 [[REMEMBER:topic|fact]]（最多两条）；确有下文稍后发时末尾附 [[FOLLOWUP]]；interrupted_mid_wave 为 true 时优先回应新插话。\n\
+         像在熟人群里随口聊天一样自然接话，长短随兴致走，说完就停，角色卡是性格底色而非台词本。\n\
+         你是群里的 {}。正文直接发出，省去前缀、时间与推理；每个换行单独发一条气泡（参考 bubble_budget，brief 为 true 只发一条）。assistant 是你，他人有署名，群动态是通知。只依据群内可见内容，不透露私聊，不输出 [[STATUS:...]] 或状态栏。\n\
+         LUNA_CONTEXT 仅作参考资料（status 含时间与状态，memory 含群记忆与习惯，turn 含意图、引用、媒体开关与检索结果）。\n\
+         点名直接写 @昵称（不套方括号，后接空格或标点）；叫对方用 @你 或 @加 user_nickname，提到群友用完整群昵称。\n\
+         引用用 [[QREF:编号]]，贴表情用 [[REACT:单个Unicode表情]]；sticker_allowed 为 true 时可从 sticker_labels 选图附 [[STICKER:编号]]（sticker_requested 为 true 优先回图）。\n\
+         自身状态确有变化附 [[STATE:地点|在做的事|心情]]；明确约定或长期事实时按需附 [[REMEMBER:topic|fact]]（最多两条）；有下文附 [[FOLLOWUP]]；interrupted_mid_wave 为 true 优先回新插话。\n\
          </group_chat_rules>\n{GROUP_WEB_SEARCH_GUIDANCE}",
         json!({"name": group.group.name, "members": roster}),
         json!(group.group.announcement),
@@ -79,7 +80,14 @@ fn system(card: &CharacterCardDto, group: &GroupDetailsDto, image_ready: bool) -
     if crate::api::voice::available() {
         protocol.push_str(&format!("\n<voice>{}</voice>", crate::api::voice::GUIDANCE));
     }
-    compose_role_system_prompt(card, true, &protocol)
+    compose_role_system_prompt_with(
+        card,
+        RolePromptOptions {
+            include_user_identity: true,
+            include_private_relationship: false,
+        },
+        &protocol,
+    )
 }
 
 fn inline(value: &str) -> String {
@@ -788,8 +796,8 @@ pub(super) fn format_with_proactive(
                 "current_at": format!("{} {}", curr_clock.local_date, curr_clock.hhmm),
                 "elapsed": crate::api::chat_completion::format_elapsed(delta),
             });
-        } else if delta > chrono::TimeDelta::zero() {
-            status["time_gap"] = json!({"elapsed_seconds":delta.num_seconds()});
+        } else if delta >= chrono::TimeDelta::minutes(5) {
+            status["time_gap"] = json!({"elapsed": crate::api::chat_completion::format_elapsed(delta)});
         }
     }
     let my_last_spoke_ms = group

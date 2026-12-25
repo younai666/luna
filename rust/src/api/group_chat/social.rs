@@ -269,8 +269,8 @@ pub(super) fn peer_targets<'a>(
 pub(crate) fn persona_hash(card: &CharacterCardDto) -> String {
     let parts = [
         &card.name, &card.remark_name, &card.description, &card.character_setting,
-        &card.scene, &card.chat_style, &card.advanced_prompt, &card.opening_statement,
-        &card.marks,
+        &card.relationship_baseline, &card.scene, &card.chat_style, &card.advanced_prompt,
+        &card.opening_statement, &card.marks,
     ];
     let bytes = serde_json::to_vec(&parts).expect("persona text serializes to JSON");
     digest(&SHA256, &bytes).as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
@@ -377,6 +377,7 @@ pub(crate) fn refresh_persona(
     db.execute("DELETE FROM character_daily_plans WHERE card_id=?1", [&card.id])?;
     db.execute("DELETE FROM character_live_states WHERE card_id=?1", [&card.id])?;
     db.execute("DELETE FROM role_sticker_taste WHERE card_id=?1", [&card.id])?;
+    crate::memory::expressions::clear_card_expressions(db, &card.id)?;
     db.execute(
         "UPDATE role_memory SET revoice_pending=1 WHERE card_id=?1 AND deleted=0",
         [&card.id],

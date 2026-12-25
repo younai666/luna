@@ -12,9 +12,11 @@ mod vault;
 // FRB generates bindings from the definitions in this module. Keep its
 // public DTOs and entry points here while the domains own the implementations.
 pub(crate) use character::{
-    all_character_cards_snapshot, character_reply_context, compose_role_system_prompt,
-    display_name_for_card, strip_thinking_blocks,
+    all_character_cards_snapshot, character_reply_context, compose_role_system_prompt_with,
+    display_name_for_card, strip_thinking_blocks, RolePromptOptions,
 };
+#[cfg(test)]
+pub(crate) use character::compose_role_system_prompt;
 pub(crate) use http::{
     apply_reqwest_auth_headers, block_on_http, elapsed_ms, external_image_http_client,
     image_provider_http_client, is_html_content_type, provider_http_client, read_bounded_bytes,
@@ -364,6 +366,10 @@ pub struct CharacterCardDto {
     /// Included in the static System Prompt prefix for Prompt Prefix Cache stability.
     #[serde(default)]
     pub scene: String,
+    /// Optional initial relationship stance for private contexts (DM / Call / Proactive).
+    /// Evolves naturally through conversation; strictly excluded from Group & Moments prompts.
+    #[serde(default)]
+    pub relationship_baseline: String,
 }
 
 impl Default for CharacterCardDto {
@@ -381,17 +387,20 @@ impl Default for CharacterCardDto {
             avatar_path: String::new(),
             is_default: true,
             scene: String::new(),
+            relationship_baseline: String::new(),
         }
     }
 }
 
 /// Request payload for "AI 帮写场景" (AI scene writer) using the role's BYOK model.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SceneDraftRequestDto {
     pub card_id: Option<String>,
     pub name: String,
     pub description: String,
     pub character_setting: String,
+    #[serde(default)]
+    pub relationship_baseline: String,
     pub chat_style: String,
     pub current_scene: String,
     pub user_hint: String,
@@ -409,12 +418,14 @@ pub struct SceneDraftResultDto {
 }
 
 /// Current editor values and optional prior preview for "AI 帮写人设".
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersonaDraftRequestDto {
     pub card_id: Option<String>,
     pub name: String,
     pub description: String,
     pub current_persona: String,
+    #[serde(default)]
+    pub relationship_baseline: String,
     pub scene: String,
     pub chat_style: String,
     pub user_hint: String,
@@ -425,6 +436,28 @@ pub struct PersonaDraftRequestDto {
 pub struct PersonaDraftResultDto {
     pub ok: bool,
     pub persona_text: String,
+    pub error_message: String,
+    pub used_model: String,
+}
+
+/// Request payload for one-shot lightweight character card drafting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickPersonaDraftRequestDto {
+    pub card_id: Option<String>,
+    pub name: String,
+    pub idea_hint: String,
+    pub previous_summary: Option<String>,
+}
+
+/// Structured draft returned by "一句话 AI 起草人设".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickPersonaDraftResultDto {
+    pub ok: bool,
+    pub description: String,
+    pub character_setting: String,
+    pub relationship_baseline: String,
+    pub scene: String,
+    pub chat_style: String,
     pub error_message: String,
     pub used_model: String,
 }
@@ -821,6 +854,15 @@ pub async fn generate_character_persona_draft(
     request_id: Option<u32>,
 ) -> PersonaDraftResultDto {
     character::generate_character_persona_draft(request, api_key_override, request_id).await
+}
+
+/// Drafts a concise, breathable multi-section character card from a brief idea using the role's BYOK model.
+pub async fn generate_quick_character_draft(
+    request: QuickPersonaDraftRequestDto,
+    api_key_override: Option<String>,
+    request_id: Option<u32>,
+) -> QuickPersonaDraftResultDto {
+    character::generate_quick_character_draft(request, api_key_override, request_id).await
 }
 
 /// Loads persisted global appearance configuration.

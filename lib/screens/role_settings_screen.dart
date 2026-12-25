@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:luna/chat/luna_role_chat_actions.dart';
 import 'package:luna/screens/character_memory_screen.dart';
 import 'package:luna/screens/customize_screen.dart';
+import 'package:luna/screens/luna_character_card_transfer.dart';
 import 'package:luna/screens/memory/dm_chat_search_screen.dart';
 import 'package:luna/screens/persona_screen.dart';
 import 'package:luna/screens/role_chat_background_screen.dart';
@@ -12,11 +13,12 @@ import 'package:luna/src/rust/api/character_memory.dart' show MemoryVaultCountDt
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
-import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_character_avatar.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_destructive_confirmation.dart';
+import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_liquid_droplet_button.dart';
 import 'package:luna/widgets/luna_page_route.dart';
 import 'package:luna/widgets/luna_surface.dart';
 
@@ -161,29 +163,103 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
                 : (isLight
                       ? const Color(0xFFB33857)
                       : const Color(0xFFE98896));
+            final String originalName = card?.name.trim() ?? '';
+            final String remarkName = card?.remarkName.trim() ?? '';
+            final bool showOriginalName =
+                remarkName.isNotEmpty &&
+                originalName.isNotEmpty &&
+                remarkName != originalName;
+            final String description = card?.description.trim() ?? '';
+            final Color foreground = LunaBackdropStyle.glassForegroundOf(context);
+            final Color mutedInk = isStandard
+                ? scheme.onSurfaceVariant
+                : foreground.withValues(alpha: 0.70);
+            final bool hasSearchChat =
+                widget.conversationId != null &&
+                widget.conversationId!.isNotEmpty;
             return [
               if (card != null) ...[
+                // Top compact character identity card
+                LunaSurface(
+                  borderRadius: prism.AppCorner.xl,
+                  rimIntensity: 0.60,
+                  frostStrength: 0.38,
+                  rimAngleRad: -0.24,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 15,
+                  ),
+                  child: Row(
+                    children: [
+                      LunaCharacterAvatar(
+                        cardId: id,
+                        displayName: card.displayName,
+                        avatarPath: card.avatarPath,
+                        size: 48,
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    card.displayName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: foreground,
+                                      fontSize: 16.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                if (showOriginalName) ...[
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                    child: Text(
+                                      originalName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: mutedInk,
+                                        fontSize: 13.0,
+                                        fontWeight: FontWeight.w400,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            if (description.isNotEmpty) ...[
+                              const SizedBox(height: 3),
+                              Text(
+                                description,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: mutedInk,
+                                  fontSize: 13.0,
+                                  height: 1.38,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                // Card 1: About the character (Persona + Memory)
                 LunaSurface(
                   borderRadius: prism.AppCorner.xl,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      ValueListenableBuilder<ProviderConfigDto>(
-                        valueListenable: LunaRustBridge.textModelFor(id),
-                        builder: (_, textCfg, _) => LunaSettingsRow(
-                          rowKey: RoleSettingsScreen.modelRowKey,
-                          icon: (color) =>
-                              LunaGlyph.customize(size: 20, color: color),
-                          title: '模型',
-                          wrapValue: true,
-                          trailingText: textCfg.primaryModel.isEmpty
-                              ? null
-                              : textCfg.primaryModel,
-                          onTap: () =>
-                              _open(context, CustomizeScreen(cardId: id)),
-                        ),
-                      ),
-                      const LunaGlassCardDivider(),
                       LunaSettingsRow(
                         rowKey: RoleSettingsScreen.personaRowKey,
                         icon: (color) =>
@@ -200,9 +276,17 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
                         onTap: () =>
                             _open(context, CharacterMemoryScreen(cardId: id)),
                       ),
-                      if (widget.conversationId case final convId?
-                          when convId.isNotEmpty) ...[
-                        const LunaGlassCardDivider(),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                // Card 2: Chat (Search history + Chat background)
+                LunaSurface(
+                  borderRadius: prism.AppCorner.xl,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (hasSearchChat) ...[
                         LunaSettingsRow(
                           rowKey: RoleSettingsScreen.searchChatRowKey,
                           icon: (color) =>
@@ -211,14 +295,14 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
                           onTap: () => _open(
                             context,
                             DmChatSearchScreen(
-                              conversationId: convId,
+                              conversationId: widget.conversationId!,
                               cardId: id,
                               cardName: card.displayName,
                             ),
                           ),
                         ),
+                        const LunaGlassCardDivider(),
                       ],
-                      const LunaGlassCardDivider(),
                       ValueListenableBuilder<
                         Map<String, RoleChatBackgroundDto>
                       >(
@@ -246,7 +330,26 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 14),
+                // Card 3: Engine / Model (single-line right-aligned ellipsis)
+                LunaSurface(
+                  borderRadius: prism.AppCorner.xl,
+                  child: ValueListenableBuilder<ProviderConfigDto>(
+                    valueListenable: LunaRustBridge.textModelFor(id),
+                    builder: (_, textCfg, _) => LunaSettingsRow(
+                      rowKey: RoleSettingsScreen.modelRowKey,
+                      icon: (color) =>
+                          LunaGlyph.customize(size: 20, color: color),
+                      title: '模型',
+                      wrapValue: false,
+                      trailingText: textCfg.primaryModel.isEmpty
+                          ? null
+                          : textCfg.primaryModel,
+                      onTap: () => _open(context, CustomizeScreen(cardId: id)),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 22),
                 LunaSurface(
                   key: RoleSettingsScreen.clearChatButtonKey,
                   borderRadius: prism.AppCorner.xl,
@@ -323,10 +426,14 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
   }
 }
 
+enum _PersonaCollectionAddAction { create, importCard }
+
 class PersonaCollectionScreen extends StatefulWidget {
   const PersonaCollectionScreen({super.key});
 
   static const addKey = Key('luna_role_collection_add');
+  static const createItemKey = Key('luna_role_collection_create_item');
+  static const importItemKey = Key('luna_role_collection_import_item');
 
   @override
   State<PersonaCollectionScreen> createState() =>
@@ -366,6 +473,9 @@ class _PersonaCollectionScreenState extends State<PersonaCollectionScreen> {
     }
   });
 
+  Future<void> _importCard() =>
+      _edit(() => LunaCharacterCardTransfer.import(context));
+
   Future<void> _delete(BuildContext anchor, CharacterCardDto card) async {
     final name = card.displayName;
     final confirmed = await showLunaDestructiveConfirmation(
@@ -387,16 +497,35 @@ class _PersonaCollectionScreenState extends State<PersonaCollectionScreen> {
     screenKey: const Key('luna_role_collection'),
     controller: _scroll,
     title: '我的角色',
-    trailing: Builder(
-      builder: (context) => LiquidGlassCircleButton(
-        key: PersonaCollectionScreen.addKey,
-        semanticsLabel: '新建角色卡',
-        onTap: _create,
-        child: LunaGlyph.plus(
-          size: 19,
-          color: LunaBackdropStyle.glassForegroundOf(context),
+    trailing: LunaLiquidDropletButton<_PersonaCollectionAddAction>(
+      buttonKey: PersonaCollectionScreen.addKey,
+      size: 46,
+      menuWidth: 168,
+      rotateIconOnOpen: true,
+      enabled: !_busy,
+      semanticsLabel: '添加或导入角色',
+      iconBuilder: (_, color) => LunaGlyph.plus(size: 19, color: color),
+      actionsBuilder: (_) => <LunaFluidMenuAction<_PersonaCollectionAddAction>>[
+        LunaFluidMenuAction<_PersonaCollectionAddAction>(
+          itemKey: PersonaCollectionScreen.createItemKey,
+          value: _PersonaCollectionAddAction.create,
+          label: '新建角色',
+          icon: (color) => LunaGlyph.plus(size: 18, color: color),
         ),
-      ),
+        LunaFluidMenuAction<_PersonaCollectionAddAction>(
+          itemKey: PersonaCollectionScreen.importItemKey,
+          value: _PersonaCollectionAddAction.importCard,
+          label: '导入角色卡',
+          icon: (color) => LunaGlyph.download(size: 18, color: color),
+        ),
+      ],
+      onSelected: (action) {
+        if (action == _PersonaCollectionAddAction.create) {
+          _create();
+        } else {
+          _importCard();
+        }
+      },
     ),
     itemBuilder: (context, card) {
       final bool isStandard = LunaSurface.isStandardOf(context);

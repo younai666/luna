@@ -9,8 +9,9 @@ pub(super) const HISTORY_TIME_TAG: &str = "CHAT_TIME";
 
 // Matches the chat feed's separator for dated, forward-moving messages.
 pub(crate) const CHAT_SEPARATOR_GAP: TimeDelta = TimeDelta::minutes(20);
+pub(crate) const TIME_GAP_MIN_ELAPSED: TimeDelta = TimeDelta::minutes(5);
 
-pub(in crate::api::chat_completion) const TIMELINE_GUIDANCE: &str = "[[CHAT_TIME:…]] 是气泡发送时间；time_gap 是首条与上条间隔；live_timeline 仅作角色自身参考，不代表用户地点或天气。";
+pub(in crate::api::chat_completion) const TIMELINE_GUIDANCE: &str = "[[CHAT_TIME:…]] 是气泡发送时间；time_gap 仅在间隔明显时出现；live_timeline 仅作自身参考，不代表对方地点或天气。";
 
 pub(in crate::api::chat_completion) const LOCAL_TIME_GUIDANCE: &str =
     "[[LOCAL_TIME:…]] 是设备时间，不代表对方作息、地点或天气。";
@@ -37,15 +38,18 @@ pub(in crate::api::chat_completion) fn current_message_gap(context: &ChatTimeCon
     )
 }
 
-pub(in crate::api::chat_completion) fn time_gap_note(gap: &MessageGap) -> Value {
-    if !gap.is_break(CHAT_SEPARATOR_GAP) {
-        return json!({"elapsed_seconds":gap.elapsed.num_seconds()});
+pub(in crate::api::chat_completion) fn time_gap_note(gap: &MessageGap) -> Option<Value> {
+    if !gap.is_break(TIME_GAP_MIN_ELAPSED) {
+        return None;
     }
-    json!({
-        "previous_at":absolute_local_minute(gap.previous),
-        "current_at":absolute_local_minute(gap.current),
-        "elapsed":format_elapsed(gap.elapsed),
-    })
+    if !gap.is_break(CHAT_SEPARATOR_GAP) {
+        return Some(json!({"elapsed": format_elapsed(gap.elapsed)}));
+    }
+    Some(json!({
+        "previous_at": absolute_local_minute(gap.previous),
+        "current_at": absolute_local_minute(gap.current),
+        "elapsed": format_elapsed(gap.elapsed),
+    }))
 }
 
 pub(crate) fn format_elapsed(elapsed: TimeDelta) -> String {

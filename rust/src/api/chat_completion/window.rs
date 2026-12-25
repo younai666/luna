@@ -70,7 +70,7 @@ fn compact_background_observations(
     items.retain(|item| {
         let Some(words) = item
             .as_str()
-            .and_then(|s| s.strip_prefix("用户说「"))
+            .and_then(|s| s.strip_prefix("对方说「").or_else(|| s.strip_prefix("用户说「")))
             .and_then(|s| s.strip_suffix('」'))
         else {
             return true;

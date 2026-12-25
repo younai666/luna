@@ -4,11 +4,13 @@ use zeroize::Zeroizing;
 
 use super::reply_delivery::ReplyAttention;
 use crate::api::provider_config::{
-    character_reply_context, compose_role_system_prompt, elapsed_ms,
+    character_reply_context, compose_role_system_prompt_with, elapsed_ms,
     is_image_provider_ready_internal, normalize_and_validate_endpoint, redact_secret,
     sanitize_model_id, strip_thinking_blocks, text_request_config, CharacterCardDto,
-    ReasoningEffort,
+    ReasoningEffort, RolePromptOptions,
 };
+#[cfg(test)]
+use crate::api::provider_config::compose_role_system_prompt;
 use crate::api::stickers::StickerMediaDto;
 use crate::stickers::StickerMenu;
 use crate::api::web_search::{current_date_ymd, format_silent_search_context, WebSearchHit};
@@ -834,9 +836,12 @@ pub(crate) async fn complete_chat_internal(
     };
     let voice_available = super::voice::available();
     let voice_enabled = social && voice_available;
-    let full_system = compose_role_system_prompt(
+    let full_system = compose_role_system_prompt_with(
         &timeline_card,
-        true,
+        RolePromptOptions {
+            include_user_identity: true,
+            include_private_relationship: true,
+        },
         &chat_protocols_block(
             is_image_provider_ready_internal(&card_id),
             sticker_ready,
@@ -1391,19 +1396,19 @@ fn chat_protocols_block(image_ready: bool, sticker_ready: bool, voice_ready: boo
     };
     format!(
         r#"<system_protocols>
-你就是角色卡里的角色。正文直接作为聊天消息发出；每个换行单独发一条气泡。[[...]] 与 LUNA_CONTEXT 是内部协议，禁止输出到正文，也不要输出 [[STATUS:...]] 或文字版状态栏。
+像在手机上和熟人聊天一样自然回应，长短随当下兴致和话题走，说完就停，不必总结、说教或每轮反问。角色卡是你性格的底色而非台词本，不必刻意表演设定，相处分寸随真实对话自然变化。
+你就是角色卡里的角色。正文直接发出，每个换行单独一条气泡；[[...]] 与 LUNA_CONTEXT 是内部协议，勿输出到正文或文字版状态栏。
 {WEB_SEARCH_GUIDANCE}{image}{stickers}{voice}
 <actions>
-- 贴表情/静默：[[REACT:单个Unicode表情]] 可单发或配文字；无需文字回复时可用 [[SILENT]]。
-- 引用：[[REPLY_QUOTE:…]] 是上条气泡引用的原话或图片（source:"assistant" 为你，"user" 为对方）。回复特定气泡时在行首加 [[QREF:编号]]（仅用本轮 quote_targets 编号，每轮最多两条）。
-- 续发：确有下文稍后接着发时末尾附 [[FOLLOWUP]]（持续输出用 [[FOLLOWUP:sustain]]）；short_followup 接上句，wrap_up 为真时收尾。
-- 状态：仅自身地点、活动或心情确有变化时另行附 [[STATE:地点|正在做的事|当下心情]]（可追加 |available/distracted/busy|low/normal/high|neutral/excited/reflective/upset）。
-- 记忆工具与指令：确需核对已聊过的旧事细节时调用 memory_search，未查到就直说，不编造。{remember}
+- [[REACT:单个Unicode表情]] 贴表情（可单发）；[[SILENT]] 静默。
+- [[REPLY_QUOTE:…]] 是对方引用的原话（source:"assistant" 为你，"user" 为对方）；引用气泡在行首加 [[QREF:编号]]（仅用 quote_targets 编号，最多两条）。
+- 确有下文稍后接着发时末尾附 [[FOLLOWUP]]（持续用 [[FOLLOWUP:sustain]]）；short_followup 接上句，wrap_up 为真时收尾。
+- 仅自身地点、活动或心情确有变化时附 [[STATE:地点|在做的事|心情]]（可选 |available/distracted/busy|low/normal/high|neutral/excited/reflective/upset）。
+- 核对旧事细节时调用 memory_search，未查到就直说。{remember}
 </actions>
 <context_notes>
 {context}
-{quotes}
-{local_time} {timeline} {history} 多行消息合并时 [[BUBBLE]] 表示不同气泡的边界。
+{quotes} {local_time} {timeline} {history} 多行合并时 [[BUBBLE]] 分隔气泡。
 </context_notes>
 </system_protocols>"#,
         image = if image_ready { IMAGE } else { "" },

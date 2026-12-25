@@ -49,11 +49,12 @@ fn group_formatter_renders_history_quotes_reactions_time_gap_last_spoke_and_away
     assert!(prompt.tail.contains(r#""my_last_spoke_ago":"2小时前""#));
     assert!(prompt.tail.contains(r#""away_members":[{"name":"群友3","status":"忙碌"},{"name":"群友4","status":"睡眠中"}]"#));
 
-    // Unspoken member reports "未发过言".
+    // Unspoken member reports "未发过言", and < 5 min gaps omit time_gap.
     let mut rows = rows;
     rows[2].sent_at_ms = now - 25_000;
     let mut silent_card = card.clone();
     silent_card.id = "card_5".into();
+    silent_card.relationship_baseline = "私聊里非常亲近，彼此叫专属昵称".into();
     let silent_prompt = formatter::format(
         &silent_card,
         &group,
@@ -61,7 +62,20 @@ fn group_formatter_renders_history_quotes_reactions_time_gap_last_spoke_and_away
         formatter::Current { search_user_id: Some("u1"), ..base_current(&speaker, now) },
     );
     assert!(silent_prompt.tail.contains(r#""my_last_spoke_ago":"未发过言""#));
-    assert!(silent_prompt.tail.contains(r#""time_gap":{"elapsed_seconds":25}"#));
+    assert!(!silent_prompt.tail.contains(r#""time_gap""#));
+    assert!(!silent_prompt.system.contains("<relationship_start>"));
+    assert!(!silent_prompt.system.contains("私聊里非常亲近"));
+
+    // >= 5 min and < 20 min emits human-readable elapsed without elapsed_seconds.
+    rows[2].sent_at_ms = now - 7 * 60_000;
+    let gap_prompt = formatter::format(
+        &silent_card,
+        &group,
+        &rows,
+        formatter::Current { search_user_id: Some("u1"), ..base_current(&speaker, now) },
+    );
+    assert!(gap_prompt.tail.contains(r#""time_gap":{"elapsed":"7分钟"}"#));
+    assert!(!gap_prompt.tail.contains("elapsed_seconds"));
 }
 
 #[test]

@@ -86,6 +86,14 @@ impl ExpressionCooldowns {
     }
 }
 
+/// Clears all `dm`-scoped learned expressions for a character card (e.g. after persona edits).
+pub(crate) fn clear_card_expressions(conn: &Connection, card_id: &str) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM learned_expressions WHERE scope_type=?1 AND scope_id=?2",
+        params![ExpressionScope::Dm.as_str(), card_id],
+    )
+}
+
 fn clean_text(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }

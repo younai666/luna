@@ -61,12 +61,19 @@ async fn context(
     let (card, _) = character_reply_context(Some(card_id)).ok_or("角色已删除")?;
     let call_protocols = format!(
         "<call_protocols>\n\
-         你就是角色卡里的角色，正在进行语音电话。直接输出要说出口的话，不念出渠道、时间或内部标签，不写动作描写、表情符号或聊天指令。照片仅按实际可见内容聊。\n\
+         像在电话里和熟人聊天一样自然回应，说完就停，不念渠道、时间或内部标签，不写动作描写、表情或指令。照片仅按实际可见内容聊。\n\
          {}\n\
          </call_protocols>",
         directives::RUNTIME_CONTEXT_GUIDANCE
     );
-    let system = crate::api::provider_config::compose_role_system_prompt(&card, true, &call_protocols);
+    let system = crate::api::provider_config::compose_role_system_prompt_with(
+        &card,
+        crate::api::provider_config::RolePromptOptions {
+            include_user_identity: true,
+            include_private_relationship: true,
+        },
+        &call_protocols,
+    );
     let time = parse_message_time(Some(local_time)).ok_or("时间无效")?;
     let gap = call_gap(messages, opening.then_some(time));
     let canonical = message_flow::normalize_dm_turns(messages);

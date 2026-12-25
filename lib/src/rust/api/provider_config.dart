@@ -8,7 +8,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `anthropic_budget_tokens`, `append_user_identity_fields`, `append_user_identity`, `as_base_api_protocol`, `as_wire_str`, `clean_nickname`, `default_accent_color`, `default_ai_bubble_color`, `default_background_color`, `default_base_url`, `default_base_url`, `default_character_card_id`, `default_color_style`, `default_monet_enabled`, `default_persona_name`, `default_preset_id`, `default_surface_style`, `default_theme_mode`, `default_user_bubble_color`, `display_name`, `display_name`, `gemini_thinking_budget`, `openai_wire_value`, `save_user_gender`, `save_user_nickname`, `user_gender`, `user_nickname`, `valid_user_gender`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Initializes Rust's local non-sensitive configuration directory and loads saved state.
 Future<ProviderConfigDto> initStorage({required String dataDir}) =>
@@ -206,6 +206,17 @@ Future<PersonaDraftResultDto> generateCharacterPersonaDraft({
   String? apiKeyOverride,
   int? requestId,
 }) => RustLib.instance.api.crateApiProviderConfigGenerateCharacterPersonaDraft(
+  request: request,
+  apiKeyOverride: apiKeyOverride,
+  requestId: requestId,
+);
+
+/// Drafts a concise, breathable multi-section character card from a brief idea using the role's BYOK model.
+Future<QuickPersonaDraftResultDto> generateQuickCharacterDraft({
+  required QuickPersonaDraftRequestDto request,
+  String? apiKeyOverride,
+  int? requestId,
+}) => RustLib.instance.api.crateApiProviderConfigGenerateQuickCharacterDraft(
   request: request,
   apiKeyOverride: apiKeyOverride,
   requestId: requestId,
@@ -432,6 +443,10 @@ class CharacterCardDto {
   /// Included in the static System Prompt prefix for Prompt Prefix Cache stability.
   final String scene;
 
+  /// Optional initial relationship stance for private contexts (DM / Call / Proactive).
+  /// Evolves naturally through conversation; strictly excluded from Group & Moments prompts.
+  final String relationshipBaseline;
+
   const CharacterCardDto({
     required this.id,
     required this.name,
@@ -445,6 +460,7 @@ class CharacterCardDto {
     required this.avatarPath,
     required this.isDefault,
     required this.scene,
+    required this.relationshipBaseline,
   });
 
   static Future<CharacterCardDto> default_() =>
@@ -463,7 +479,8 @@ class CharacterCardDto {
       marks.hashCode ^
       avatarPath.hashCode ^
       isDefault.hashCode ^
-      scene.hashCode;
+      scene.hashCode ^
+      relationshipBaseline.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -481,7 +498,8 @@ class CharacterCardDto {
           marks == other.marks &&
           avatarPath == other.avatarPath &&
           isDefault == other.isDefault &&
-          scene == other.scene;
+          scene == other.scene &&
+          relationshipBaseline == other.relationshipBaseline;
 }
 
 /// PNG or ZIP ready for the system document saver.
@@ -808,6 +826,7 @@ class PersonaDraftRequestDto {
   final String name;
   final String description;
   final String currentPersona;
+  final String relationshipBaseline;
   final String scene;
   final String chatStyle;
   final String userHint;
@@ -818,6 +837,7 @@ class PersonaDraftRequestDto {
     required this.name,
     required this.description,
     required this.currentPersona,
+    required this.relationshipBaseline,
     required this.scene,
     required this.chatStyle,
     required this.userHint,
@@ -830,6 +850,7 @@ class PersonaDraftRequestDto {
       name.hashCode ^
       description.hashCode ^
       currentPersona.hashCode ^
+      relationshipBaseline.hashCode ^
       scene.hashCode ^
       chatStyle.hashCode ^
       userHint.hashCode ^
@@ -844,6 +865,7 @@ class PersonaDraftRequestDto {
           name == other.name &&
           description == other.description &&
           currentPersona == other.currentPersona &&
+          relationshipBaseline == other.relationshipBaseline &&
           scene == other.scene &&
           chatStyle == other.chatStyle &&
           userHint == other.userHint &&
@@ -951,6 +973,86 @@ class ProviderConfigDto {
           reasoningEffort == other.reasoningEffort;
 }
 
+/// Request payload for one-shot lightweight character card drafting.
+class QuickPersonaDraftRequestDto {
+  final String? cardId;
+  final String name;
+  final String ideaHint;
+  final String? previousSummary;
+
+  const QuickPersonaDraftRequestDto({
+    this.cardId,
+    required this.name,
+    required this.ideaHint,
+    this.previousSummary,
+  });
+
+  @override
+  int get hashCode =>
+      cardId.hashCode ^
+      name.hashCode ^
+      ideaHint.hashCode ^
+      previousSummary.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is QuickPersonaDraftRequestDto &&
+          runtimeType == other.runtimeType &&
+          cardId == other.cardId &&
+          name == other.name &&
+          ideaHint == other.ideaHint &&
+          previousSummary == other.previousSummary;
+}
+
+/// Structured draft returned by "一句话 AI 起草人设".
+class QuickPersonaDraftResultDto {
+  final bool ok;
+  final String description;
+  final String characterSetting;
+  final String relationshipBaseline;
+  final String scene;
+  final String chatStyle;
+  final String errorMessage;
+  final String usedModel;
+
+  const QuickPersonaDraftResultDto({
+    required this.ok,
+    required this.description,
+    required this.characterSetting,
+    required this.relationshipBaseline,
+    required this.scene,
+    required this.chatStyle,
+    required this.errorMessage,
+    required this.usedModel,
+  });
+
+  @override
+  int get hashCode =>
+      ok.hashCode ^
+      description.hashCode ^
+      characterSetting.hashCode ^
+      relationshipBaseline.hashCode ^
+      scene.hashCode ^
+      chatStyle.hashCode ^
+      errorMessage.hashCode ^
+      usedModel.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is QuickPersonaDraftResultDto &&
+          runtimeType == other.runtimeType &&
+          ok == other.ok &&
+          description == other.description &&
+          characterSetting == other.characterSetting &&
+          relationshipBaseline == other.relationshipBaseline &&
+          scene == other.scene &&
+          chatStyle == other.chatStyle &&
+          errorMessage == other.errorMessage &&
+          usedModel == other.usedModel;
+}
+
 /// Global model reasoning / thinking effort level.
 enum ReasoningEffort {
   off,
@@ -1023,6 +1125,7 @@ class SceneDraftRequestDto {
   final String name;
   final String description;
   final String characterSetting;
+  final String relationshipBaseline;
   final String chatStyle;
   final String currentScene;
   final String userHint;
@@ -1035,6 +1138,7 @@ class SceneDraftRequestDto {
     required this.name,
     required this.description,
     required this.characterSetting,
+    required this.relationshipBaseline,
     required this.chatStyle,
     required this.currentScene,
     required this.userHint,
@@ -1047,6 +1151,7 @@ class SceneDraftRequestDto {
       name.hashCode ^
       description.hashCode ^
       characterSetting.hashCode ^
+      relationshipBaseline.hashCode ^
       chatStyle.hashCode ^
       currentScene.hashCode ^
       userHint.hashCode ^
@@ -1061,6 +1166,7 @@ class SceneDraftRequestDto {
           name == other.name &&
           description == other.description &&
           characterSetting == other.characterSetting &&
+          relationshipBaseline == other.relationshipBaseline &&
           chatStyle == other.chatStyle &&
           currentScene == other.currentScene &&
           userHint == other.userHint &&

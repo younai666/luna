@@ -2,7 +2,12 @@ use super::*;
 use crate::api::character_memory::{
     delete_group_lore, delete_group_relation, load_group_memory,
 };
-use crate::memory::consolidation::{load_topic_directory_lines, DreamMode, AUTO_DREAM_THROTTLE_MS};
+use crate::memory::consolidation::{
+    load_topic_directory_lines, load_topic_directory_lines_with_refs, DreamMode,
+    AUTO_DREAM_THROTTLE_MS,
+};
+use crate::memory::portrait::validate_impression_fields;
+use crate::memory::store::Memory;
 
 fn seed_dm_msg(
     store: &Store,
@@ -365,19 +370,287 @@ fn consolidation_rejects_fabricated_or_recalled_topic_sources() {
     let outcome = store.commit_consolidation(&plan, proposal, 3_100, None).unwrap();
     assert_eq!(outcome.topics_updated, 1);
 
-    // L1 directory injection formats compact ref and stays <= 450 chars.
-    let lines = store
+    // Casual directory omits [ref:...] database coordinates; explicit lookup keeps them.
+    let casual_lines = store
         .read_with(|db| load_topic_directory_lines(db, CARD, 0, i64::MAX))
         .unwrap();
-    assert_eq!(lines.len(), 1);
-    assert!(lines[0].contains("京都旅行") && lines[0].contains("[ref: msg:chat_50:0"));
-    let total_chars: usize = lines.iter().map(|l| l.chars().count()).sum();
+    assert_eq!(casual_lines.len(), 1);
+    assert!(casual_lines[0].contains("京都旅行") && !casual_lines[0].contains("[ref:"));
+    let explicit_lines = store
+        .read_with(|db| load_topic_directory_lines_with_refs(db, CARD, 0, i64::MAX, true))
+        .unwrap();
+    assert_eq!(explicit_lines.len(), 1);
+    assert!(explicit_lines[0].contains("京都旅行") && explicit_lines[0].contains("[ref: msg:chat_50:0"));
+    let total_chars: usize = explicit_lines.iter().map(|l| l.chars().count()).sum();
     assert!(total_chars <= 450);
 
-    // Verify DM recall injects dream_topics and [ref: msg:...] on recalled note.
-    let ctx = store.context(CARD, Some(CHAT), 2, TODAY, "京都旅行").unwrap();
-    assert!(!ctx.dream_topics.is_empty());
-    assert!(ctx.observations.iter().any(|l| l.contains("[ref: msg:chat_50:0]")));
+    // Casual DM recall hides [ref:...] in dream_topics and observations.
+    let casual_ctx = store.context(CARD, Some(CHAT), 2, TODAY, "京都旅行").unwrap();
+    assert!(!casual_ctx.dream_topics.is_empty());
+    assert!(casual_ctx.dream_topics.iter().all(|l| !l.contains("[ref:")));
+    assert!(casual_ctx.observations.iter().all(|l| !l.contains("[ref:")));
+
+    // Explicit recall keeps [ref: msg:...] on recalled note and dream_topics.
+    let explicit_ctx = store
+        .context(CARD, Some(CHAT), 2, TODAY, "你还记得京都旅行吗？")
+        .unwrap();
+    assert!(explicit_ctx
+        .dream_topics
+        .iter()
+        .any(|l| l.contains("[ref: msg:chat_50:0")));
+    assert!(explicit_ctx
+        .observations
+        .iter()
+        .any(|l| l.contains("[ref: msg:chat_50:0]")));
+}
+
+#[test]
+fn impression_validation_failure_does_not_drop_merges_supersessions_or_topics() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    seed_dm_msg(&store, CHAT, 1, "下个月去北海道看雪", "北海道冬天很美", TODAY);
+    insert_raw_note(&store, "m_keep", "喜欢喝乌龙茶", "茶饮", "对方", 0, false, 100, TODAY);
+    insert_raw_note(&store, "m_drop", "爱喝乌龙茶", "茶饮", "对方", 0, false, 110, TODAY);
+    insert_raw_note(&store, "s_old", "现在住在上海", "城市", "对方", 0, false, 120, TODAY);
+    insert_raw_note(&store, "s_new", "最近搬到杭州了", "城市", "对方", 0, false, 130, TODAY);
+    insert_raw_note(&store, "n_snow", "下个月去北海道看雪", "旅行", "对方", 0, false, 140, TODAY);
+    store.set_impression(CARD, "原本的旧印象保持不动。", 150).unwrap();
+
+    let plan = store
+        .stage_consolidation(CARD, TODAY, DreamMode::Sleep, true, 3_000)
+        .unwrap()
+        .unwrap();
+    let raw = json!({
+        "merges": [{"keep_id": "m_keep", "drop_ids": ["m_drop"]}],
+        "supersessions": [{"old_id": "s_old", "new_id": "s_new"}],
+        "topics": [{
+            "slug": "hokkaido-snow",
+            "title": "北海道看雪",
+            "summary": "计划下个月去北海道看雪",
+            "body": "对方计划下个月去北海道看雪。",
+            "sources": [{"type": "note", "id": "n_snow"}]
+        }],
+        "impression": "作为模型，根据聊天记录整理：你2029年5月1日要去北海道。",
+        "refs": ["n_snow"]
+    })
+    .to_string();
+
+    let proposal = store.validate_proposal(&plan, &raw).unwrap();
+    assert_eq!(proposal.merges.len(), 1);
+    assert_eq!(proposal.supersessions.len(), 1);
+    assert_eq!(proposal.topics.len(), 1);
+    assert!(proposal.reflection.is_none());
+    assert!(proposal.impression_error.is_some());
+
+    let outcome = store.commit_consolidation(&plan, proposal, 3_100, None).unwrap();
+    assert_eq!(outcome.status, "committed");
+    assert_eq!(outcome.error_code, "impression_skipped");
+    assert_eq!(outcome.merged, 1);
+    assert_eq!(outcome.superseded, 1);
+    assert_eq!(outcome.topics_updated, 1);
+    assert!(!outcome.impression_updated);
+
+    let vault = store.vault(CARD, "Moon", TODAY).unwrap();
+    assert_eq!(vault.summary, "原本的旧印象保持不动。");
+}
+
+#[test]
+fn portrait_allows_relationship_vibe_but_blocks_ooc_dates_and_bad_refs() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    insert_raw_note(&store, "n1", "喜欢喝乌龙茶，晚上会聊很久", "习惯", "对方", 0, false, 100, TODAY);
+    insert_raw_note(&store, "n2", "喜欢周末去郊外骑车", "运动", "对方", 0, false, 110, TODAY);
+    let notes: Vec<Memory> = store
+        .read_with(|db| {
+            let mut stmt = db.prepare(&format!(
+                "SELECT {} FROM memories m WHERE card_id=?1 ORDER BY note_id",
+                crate::memory::store::ROW_FIELDS
+            ))?;
+            let rows = stmt
+                .query_map([CARD], Memory::read)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .unwrap();
+
+    // Natural relationship-vibe summary succeeds without repeating literal bigrams.
+    let ok = validate_impression_fields(
+        "感觉我们关系变熟了，聊起来更自在，也有点默契。",
+        &["n1".into()],
+        &notes,
+        "",
+    );
+    assert!(ok.is_ok(), "{ok:?}");
+
+    // Auto-generated impression between 301 and 360 chars succeeds; >360 chars fails.
+    let long_ok = format!("关系变熟了，也更自在。{}", "聊".repeat(329));
+    assert_eq!(long_ok.chars().count(), 340);
+    assert!(validate_impression_fields(&long_ok, &["n1".into()], &notes, "").is_ok());
+    let too_long = format!("关系变熟了，也更自在。{}", "聊".repeat(355));
+    assert!(validate_impression_fields(&too_long, &["n1".into()], &notes, "").is_err());
+
+    // OOC phrasing, fabricated dates/numbers, invalid refs, and borrowed unreferenced details stay blocked.
+    assert!(validate_impression_fields(
+        "作为模型，根据聊天记录觉得你喜欢喝乌龙茶。",
+        &["n1".into()],
+        &notes,
+        "",
+    )
+    .is_err());
+    assert!(validate_impression_fields(
+        "记得你2028年9月1日喜欢喝乌龙茶。",
+        &["n1".into()],
+        &notes,
+        "",
+    )
+    .is_err());
+    assert!(validate_impression_fields(
+        "每天会聊30分钟乌龙茶。",
+        &["n1".into()],
+        &notes,
+        "",
+    )
+    .is_err());
+    assert!(validate_impression_fields(
+        "感觉我们关系变熟了。",
+        &["missing_id".into()],
+        &notes,
+        "",
+    )
+    .is_err());
+    assert!(validate_impression_fields(
+        "喜欢喝乌龙茶，也常去郊外骑车。",
+        &["n1".into()],
+        &notes,
+        "",
+    )
+    .is_err());
+}
+
+#[test]
+fn consolidation_payload_separates_character_from_user_notes_and_flags_eligibility() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    insert_raw_note(&store, "n_fact", "我对芒果严重过敏", "过敏", "", 0, false, 100, TODAY);
+    insert_raw_note(&store, "n_dated", "2026-12-28去南山路书店", "行程", "", 0, false, 110, TODAY);
+    insert_raw_note(&store, "n_shared", "一起在雨天听过旧唱片", "回忆", "", 0, false, 120, TODAY);
+    store
+        .write_with(|tx| {
+            tx.execute(
+                "UPDATE memories SET expires_on='2026-12-28' WHERE card_id=?1 AND note_id='n_dated'",
+                [CARD],
+            )?;
+            tx.execute(
+                "UPDATE memories SET kind=1 WHERE card_id=?1 AND note_id='n_shared'",
+                [CARD],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let plan = store
+        .stage_consolidation(CARD, TODAY, DreamMode::Sleep, true, 3_000)
+        .unwrap()
+        .unwrap();
+    let call = plan.call();
+    assert!(call.system.contains("owner=\"user\""));
+    assert!(call.system.contains("character.name"));
+    assert!(call.system.contains("impression_eligible=true"));
+    assert!(call.data.get("voice").is_none(), "must not collide on top-level 'voice'");
+    assert!(call.data.get("character").is_some());
+
+    let notes = call.data["notes"].as_array().unwrap();
+    let find = |id: &str| notes.iter().find(|n| n["id"] == id).unwrap();
+    for id in ["n_fact", "n_dated", "n_shared"] {
+        assert!(find(id).get("voice").is_none(), "note must not use ambiguous 'voice' key");
+    }
+    assert_eq!(find("n_fact")["kind"], "user_fact");
+    assert_eq!(find("n_fact")["owner"], "user");
+    assert_eq!(find("n_fact")["dated"], false);
+    assert_eq!(find("n_fact")["impression_eligible"], true);
+    assert_eq!(find("n_fact")["content"], "对方说「我对芒果严重过敏」");
+
+    assert_eq!(find("n_dated")["dated"], true);
+    assert_eq!(find("n_dated")["impression_eligible"], false);
+
+    assert_eq!(find("n_shared")["kind"], "shared");
+    assert_eq!(find("n_shared")["owner"], "shared");
+    assert_eq!(find("n_shared")["impression_eligible"], true);
+}
+
+#[test]
+fn dated_note_ref_cannot_poison_portrait_sources_and_lasting_impression_survives_recall() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    insert_raw_note(&store, "n_lasting", "喜欢喝乌龙茶，相处起来很有默契", "习惯", "对方", 0, false, 100, TODAY);
+    insert_raw_note(&store, "n_dated", "2026-12-28去南山路二手书店", "行程", "对方", 0, false, 110, TODAY);
+    insert_raw_note(&store, "s_old", "以前住在北京", "城市", "对方", 0, false, 120, TODAY);
+    insert_raw_note(&store, "s_new", "现在搬到杭州了", "城市", "对方", 0, false, 130, TODAY);
+    store
+        .write_with(|tx| {
+            tx.execute(
+                "UPDATE memories SET expires_on='2026-12-28' WHERE card_id=?1 AND note_id='n_dated'",
+                [CARD],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let plan = store
+        .stage_consolidation(CARD, TODAY, DreamMode::Sleep, true, 3_000)
+        .unwrap()
+        .unwrap();
+
+    // Citing a dated note must be rejected from portrait_sources (isolated, never written).
+    let raw_with_dated = json!({
+        "merges": [],
+        "supersessions": [],
+        "topics": [],
+        "impression": "记得对方喜欢喝乌龙茶，2026-12-28去南山路二手书店。",
+        "refs": ["n_lasting", "n_dated"]
+    })
+    .to_string();
+    let bad = store.validate_proposal(&plan, &raw_with_dated).unwrap();
+    assert!(bad.reflection.is_none());
+    assert!(bad.impression_error.is_some());
+
+    // Citing a note superseded in the same dream run must also be rejected.
+    let raw_with_superseded = json!({
+        "merges": [],
+        "supersessions": [{"old_id": "s_old", "new_id": "s_new"}],
+        "topics": [],
+        "impression": "记得对方以前住在北京。",
+        "refs": ["s_old"]
+    })
+    .to_string();
+    let bad_sup = store.validate_proposal(&plan, &raw_with_superseded).unwrap();
+    assert!(bad_sup.reflection.is_none());
+    assert!(bad_sup.impression_error.is_some());
+    assert_eq!(bad_sup.supersessions.len(), 1);
+
+    // Citing only lasting notes commits cleanly and survives portrait_status() & recall!
+    let raw_clean = json!({
+        "merges": [],
+        "supersessions": [{"old_id": "s_old", "new_id": "s_new"}],
+        "topics": [],
+        "impression": "记得对方喜欢喝乌龙茶，慢慢相处下来挺有默契。",
+        "refs": ["n_lasting"]
+    })
+    .to_string();
+    let ok = store.validate_proposal(&plan, &raw_clean).unwrap();
+    assert!(ok.reflection.is_some());
+    assert!(ok.impression_error.is_none());
+    let outcome = store.commit_consolidation(&plan, ok, 3_100, None).unwrap();
+    assert_eq!(outcome.status, "committed");
+    assert!(outcome.impression_updated);
+    assert_eq!(outcome.superseded, 1);
+    assert_eq!(outcome.error_code, "");
+
+    let recalled = store.context(CARD, None, 0, TODAY, "今天喝什么").unwrap();
+    assert_eq!(
+        recalled.impression,
+        "记得对方喜欢喝乌龙茶，慢慢相处下来挺有默契。"
+    );
 }
 
 #[test]

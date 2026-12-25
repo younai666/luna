@@ -3,7 +3,7 @@ mod commands;
 mod consolidation;
 mod continuity;
 mod dream;
-mod expressions;
+pub(crate) mod expressions;
 mod group_observer;
 mod input;
 mod jobs;
@@ -34,12 +34,17 @@ pub(crate) use consolidation::DreamMode;
 pub(crate) use jobs::{consolidate, observe, observe_group, reflect, refresh};
 pub(crate) use recall::{dialogue_context, group_dialogue_context, DialogueContext, GroupDialogueContext, RecallQuery};
 pub(crate) use search::MemorySearch;
-pub(crate) use store::{DbResult, ProactiveMemorySummary, RoleProactiveContext, Store, SCHEMA_VERSION};
+pub(crate) use store::{
+    DbResult, ProactiveMemorySummary, RoleProactiveContext, Store, SCHEMA_VERSION,
+};
+#[cfg(test)]
+pub(crate) use store::StoredChatTurn;
 pub(crate) use timeline::asks_about_chat;
 
 pub(crate) const CHECKIN_GUIDANCE: &str = "post_event_checkins 是之前提过、日期已过的安排，不代表已经发生。话题合适且还没聊过结果时，可以顺口关心。";
 
 pub(crate) const IMPRESSION_LIMIT: usize = 560;
+pub(crate) const AUTO_IMPRESSION_LIMIT: usize = 360;
 pub(crate) const RECENT_QUERY_MESSAGES: usize = 4;
 
 use std::time::{SystemTime, UNIX_EPOCH};

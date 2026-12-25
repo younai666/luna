@@ -17,11 +17,11 @@ entries 最多10项，格式 {"kind":"fact","user":"u4.1","text":"独立可读�
 只用 eligible=true 的 user 原话证明事实、值和时间。text 沿用证据的语言和称谓，保留具体值和主客归属，亲友信息写清是谁。仅不完整的短答借 reply_to 补语境时填 "context":"a3.1" 照录引用；跨轮代词须另引更早用户原话 "entity":{"ref":"u2.1","name":"确切名字"} 并在正文点名。
 fact 记日后有用的身份、偏好、习惯、经历、近况和沟通边界。明确的称呼要求、暗号含义及其更改标 phase:"boundary"，保留适用条件。明确日期的近期行程附 event_date（照录锚定的 YYYY-MM-DD），稳定事实不加日期。同一事件多次变化只记最终状态，取消时标 phase:"closed"，不再安排。仅 existing 有同一主体同一属性时沿用旧 topic，重申加 corroborates，更新加 replaces 和 new_value（只摘新值，不抄整句；须在 user 原句和 text 中逐字出现）。两种引用只填 existing 里的 id，不填对话编号。
 shared 另引 "role":"a3.1"，须用户提出且角色实质确认共同经历、专属称呼、梗或关系意义，或角色明确承诺行动且用户应约。只记用户确认的部分。角色顺着话题想象的细节、随口应声不算。
-self_event 只引本次新增的 role 句（a 开头，无需 user），记角色明确自述的生活近况，保留计划与实际进展的区别，不含设定、台词、心情或对用户的承诺。持续的兴趣、烦恼和进展沿用同一个 topic，进行中标 open，结束标 closed，importance≥3。
+self_event 只引本次新增的 role 句（a 开头，无需 user），记角色明确自述的生活近况，保留计划与实际进展的区别，不含设定、台词、心情或对用户的承诺。持续的兴趣、烦恼和进展沿用同一个 topic，进行中标 open，结束标 closed，importance≥3。纯属角色自己的日常小事（如买盆绿植、剪完录音、学做烘焙，不涉及对方秘密、私聊或亲密关系）设 private:false，凡涉及私聊秘密、亲密互动、情绪崩溃或对方隐私的一律标 private:true。
 importance 1至5 衡量日后价值，除明确日期行程和要求记下的事实外只取≥3。emotion 0至5 衡量明确表达的情绪和关系分量，重要原话可加 keep_quote:true。区分转述、愿望、计划和结果；略过猜测、寒暄、玩笑、扮演、测试、报错，图片表情不作本人经历。
 倾诉、秘密、私下吐槽和亲密约定标 private:true。仅明确可公开的低情绪日常事实可附 group_summary，去掉私聊细节，拿不准就省略。
 持续事件沿用具体 topic，只记新进展。可选 phase：进行或等待 open，解决、和好或取消 closed，相处边界 boundary，双方认可的默契 bond。相处反馈保留适用情境、例外和改口，区分这次的心情与反复确认的相处方式；疏远、和解或称呼变化沿用原话题，不按聊天时长推断亲密。有自然联想时在 tags 写4至6个具象物品、场景或活动联想词，避开泛情绪和高频词，不虚构经历。
-expressions 最多2项 {"situation":"语境","style":"表达习惯或称呼"}，有明显规律才写，排除辱骂、脏话和宣泄。
+expressions 最多2项 {"situation":"语境","style":"表达习惯或称呼"}，仅记录在多轮对话中反复出现、有辨识度且自然口语化的表达习惯或称呼；严禁记录泛用礼貌语（如“你好/谢谢/不客气/晚安”）、客服套话、一次性玩笑，以及辱骂、脏话和宣泄。
 仅 archive=true 写 threads，最多4段，每段≤165字，格式 {"text":"谁说了什么、进展、未答问题或结果","refs":["p1","u2.1","a3.1"]}。接续同时引旧段和新证据，改期、取消或解决只留最新状态，约定用原绝对日期。问题不是事实，含角色叙述的段落（narrative）只保留谁说过什么，不把推想写成已发生的事。"#;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -236,6 +236,22 @@ pub(super) fn explicitly_private(text: &str) -> bool {
             "只在群里说", "只在群里聊", "别传出去", "不外传",
             "keep this between us", "just between us", "don't tell anyone", "do not tell anyone",
             "keep this private", "don't share this",
+        ],
+    )
+}
+
+pub(super) fn mentions_private_bond(text: &str) -> bool {
+    let lower = text.to_lowercase().replace('’', "'");
+    super::input::has(
+        &lower,
+        &[
+            "我们", "咱们", "彼此", "俩", "和你", "跟你", "陪你", "想你", "爱你",
+            "喜欢你", "想念你", "答应你", "答应了", "约好", "约定", "见面", "秘密",
+            "暗号", "私聊", "私下", "悄悄", "只跟你说", "只对你说", "亲密", "抱抱",
+            "亲亲", "拥抱", "牵手", "表白", "哄你", "心事", "吵架", "和好", "委屈",
+            "崩溃", "哭了", "倾诉", "吐槽你", "吐槽用户", "用户", "小名", "专属称呼",
+            "secret", "between us", "promise", "with you", "miss you", "love you",
+            "hug", "kiss", "intimate", "confess", "whisper", "private chat",
         ],
     )
 }
@@ -581,14 +597,13 @@ impl Input<'_> {
                     .any(|old| old.id == *id && old.topic == topic)
         });
         let tags = clean_tags(&entry.tags);
-        let personal_event = if let Some(when) = entry.event_date.as_deref() {
-            if !super::calendar::dates(&user.text).contains(when) {
-                return None;
-            }
-            Some(when)
-        } else {
-            user.expires_on.as_deref()
-        };
+        // Drop only an unanchored optional `event_date` instead of discarding
+        // the whole note (preserving `replaces` updates and high-emotion notes).
+        let personal_event = entry
+            .event_date
+            .as_deref()
+            .filter(|when| super::calendar::dates(&user.text).contains(when))
+            .or(user.expires_on.as_deref());
         if !durable_value(entry.importance, user.explicit, personal_event) {
             return None;
         }
@@ -778,6 +793,11 @@ impl Input<'_> {
             .into_iter()
             .collect();
         let terms = index(&[&role.text, &text, &entry.topic, &entities.join(" "), &tags]);
+        let is_private = entry.is_private
+            || explicitly_private(&crate::stickers::without_captions(&role.message.content))
+            || explicitly_private(&text)
+            || mentions_private_bond(&role.text)
+            || mentions_private_bond(&text);
         Some(Note {
             phase: entry
                 .phase
@@ -789,7 +809,7 @@ impl Input<'_> {
             self_contained: true,
             importance: entry.importance,
             emotion: entry.emotion,
-            is_private: true,
+            is_private,
             group_summary: None,
             user_id: String::new(),
             context_id: None,
@@ -898,6 +918,42 @@ fn clean_tags(raw: &[String]) -> String {
         }
     }
     kept.join(" ")
+}
+
+/// Derives a gentle, privacy-safe emotional aftereffect hint from the newest
+/// high-emotion (`emotion >= 4`) observed note without copying raw chat text.
+pub(super) fn aftereffect_hint(
+    notes: &[Note],
+) -> Option<(&'static str, crate::living_timeline::MoodTone, i64)> {
+    let note = notes
+        .iter()
+        .filter(|n| n.emotion >= 4 && n.at > 0)
+        .max_by_key(|n| (n.at, n.emotion))?;
+    let lower = note.text.to_lowercase();
+    let (mood, tone) = if super::input::has(
+        &lower,
+        &[
+            "吵架", "争执", "生气", "委屈", "难过", "伤心", "哭", "崩溃", "失望",
+            "担心", "焦虑", "压抑", "烦躁", "心疼", "低落", "失落", "难受",
+            "argue", "upset", "sad", "cry", "angry", "hurt", "anxious", "worried",
+        ],
+    ) {
+        ("有些在意，情绪偏低", crate::living_timeline::MoodTone::Upset)
+    } else if note.phase.as_deref() == Some("closed")
+        || super::input::has(
+            &lower,
+            &[
+                "开心", "高兴", "兴奋", "惊喜", "太好了", "录取", "成功", "通过",
+                "庆祝", "好消息", "和好", "感动", "幸福", "喜欢", "表白",
+                "happy", "excited", "great news", "passed", "celebrate", "glad",
+            ],
+        )
+    {
+        ("心情明快，带着余温", crate::living_timeline::MoodTone::Excited)
+    } else {
+        ("若有所思，还惦记着刚才的事", crate::living_timeline::MoodTone::Reflective)
+    };
+    Some((mood, tone, note.at))
 }
 
 fn pair_confirms(user: &Source<'_>, role: &Source<'_>) -> bool {

@@ -273,11 +273,12 @@ impl Store {
             recent_background: continuity.lines(),
             ambient_group,
             impression: clean(&impression(tx, card, today, &activity)?, IMPRESSION_LIMIT),
-            dream_topics: super::consolidation::load_topic_directory_lines(
+            dream_topics: super::consolidation::load_topic_directory_lines_with_refs(
                 tx,
                 card,
                 cutoff,
                 query.before_ms,
+                query.explicit,
             )?,
             learned_expressions: if !query.explicit {
                 self.select_expressions(tx, super::ExpressionScope::Dm, card, &query.raw_text)?
@@ -327,7 +328,7 @@ impl Store {
             output.recent_background.extend(
                 recent_states(tx, card, Some(conversation), query.before_ms)?
                     .into_iter()
-                    .map(|state| format!("用户近况：{}", clean(&state.text, 180))),
+                    .map(|state| format!("对方近况：{}", clean(&state.text, 180))),
             );
         }
         output.recent_background.extend(recent_group);
@@ -396,7 +397,7 @@ impl Store {
                         &note,
                         &activity,
                         today,
-                        Some((card, cutoff, query.before_ms)),
+                        query.explicit.then_some((card, cutoff, query.before_ms)),
                     )?;
                 }
             }
@@ -458,7 +459,7 @@ impl Store {
                     &hit.note,
                     &activity,
                     today,
-                    Some((scope.card, scope.cutoff, query.before_ms)),
+                    query.explicit.then_some((scope.card, scope.cutoff, query.before_ms)),
                 )? {
                     continue;
                 }
@@ -478,7 +479,7 @@ impl Store {
                                 &note,
                                 &activity,
                                 today,
-                                Some((scope.card, scope.cutoff, query.before_ms)),
+                                query.explicit.then_some((scope.card, scope.cutoff, query.before_ms)),
                             )?;
                         }
                     }

@@ -149,7 +149,7 @@ fn moments_require_visible_participation_at_turn_time_and_rank_before_limiting()
     assert!(!earlier.contains("合唱"), "{earlier}");
     assert!(read(CARD, "蓝色贝壳", 100).contains("海边"));
     let later = read(CARD, "朋友圈", 100);
-    assert!(later.contains("用户发的朋友圈：用户的合唱排练"));
+    assert!(later.contains("对方发的朋友圈：用户的合唱排练"));
     assert!(!later.contains("秘密") && !later.contains("其他角色"));
     assert!(!read("sun", "朋友圈", 100).contains("合唱"));
     write("INSERT INTO muted_authors VALUES('moon')");

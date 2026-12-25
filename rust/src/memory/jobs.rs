@@ -333,6 +333,7 @@ async fn consolidate_once(
                 impression: Some(String::new()),
                 sources: Vec::new(),
             }),
+            impression_error: None,
         };
         let commit_store = store.clone();
         let outcome =

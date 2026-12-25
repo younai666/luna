@@ -11,6 +11,7 @@ fn card(name: &str) -> CharacterCardDto {
         advanced_prompt: "保持第二人称".into(),
         marks: "角色备注".into(),
         scene: "蓝门后的小店".into(),
+        relationship_baseline: "初识的街坊，熟了才会留一杯热茶。".into(),
         ..CharacterCardDto::default()
     }
 }
@@ -62,6 +63,11 @@ fn native_png_roundtrip_preserves_fields_and_avatar_pixels_without_private_state
         serde_json::from_slice(&general_purpose::STANDARD.decode(&chunk.text).unwrap()).unwrap();
     assert_eq!(json["spec"], "chara_card_v2");
     assert_eq!(json["data"]["scenario"], original.scene);
+    assert_eq!(json["data"]["first_mes"], original.opening_statement);
+    assert_eq!(
+        json["data"]["extensions"]["luna"]["relationship_baseline"],
+        original.relationship_baseline
+    );
     assert_eq!(json["data"]["extensions"]["luna"]["marks"], original.marks);
     for excluded in [
         "avatar_path",
@@ -124,6 +130,7 @@ fn external_v2_and_v3_png_and_json_map_role_macros_and_text() {
             assert_eq!(imported.card.scene, "钟楼里，阿星 等你。");
             assert_eq!(imported.card.chat_style, "阿星：走吧。");
             assert_eq!(imported.card.advanced_prompt, "保持 阿星 的视角。");
+            assert_eq!(imported.card.relationship_baseline, "");
             assert_eq!(!imported.avatar_png.is_empty(), has_avatar);
         }
     }
@@ -131,6 +138,52 @@ fn external_v2_and_v3_png_and_json_map_role_macros_and_text() {
         decode_document(r#"{"name":"夜雨","description":"{{char}} 喜欢雨声。"}"#.as_bytes())
             .unwrap();
     assert_eq!(plain.card.description, "夜雨 喜欢雨声。");
+
+    // Native V3 PNG and JSON round-trip preserves relationship_baseline, opening_statement, and mes_example.
+    let v3_doc = serde_json::json!({
+        "spec": "chara_card_v3",
+        "spec_version": "3.0",
+        "data": {
+            "name": "钟声",
+            "first_mes": "你好，我是钟声。",
+            "mes_example": "钟声：先坐吧。",
+            "extensions": {
+                "luna": {
+                    "description": "修表人",
+                    "character_setting": "你是钟声，安静耐心。",
+                    "relationship_baseline": "刚认识，熟了才爱讲冷笑话。",
+                    "chat_style": "简短随性。\n“齿轮慢了半拍。”",
+                    "scene": "靠街的小工坊"
+                }
+            }
+        }
+    })
+    .to_string();
+    let v3_png = sample_png("ccv3", &general_purpose::STANDARD.encode(&v3_doc), true);
+    for bytes in [v3_doc.as_bytes(), v3_png.as_slice()] {
+        let imported = decode_document(bytes).unwrap();
+        assert_eq!(imported.card.opening_statement, "你好，我是钟声。");
+        assert_eq!(
+            imported.card.relationship_baseline,
+            "刚认识，熟了才爱讲冷笑话。"
+        );
+        assert_eq!(imported.card.chat_style, "简短随性。\n“齿轮慢了半拍。”");
+    }
+    // External card without extensions.luna maps mes_example -> chat_style without losing first_mes.
+    let v3_external = serde_json::json!({
+        "spec": "chara_card_v3",
+        "spec_version": "3.0",
+        "data": {
+            "name": "阿川",
+            "first_mes": "晚上好。",
+            "mes_example": "阿川：刚下班。"
+        }
+    })
+    .to_string();
+    let ext = decode_document(v3_external.as_bytes()).unwrap();
+    assert_eq!(ext.card.opening_statement, "晚上好。");
+    assert_eq!(ext.card.chat_style, "阿川：刚下班。");
+    assert_eq!(ext.card.relationship_baseline, "");
 }
 
 #[test]

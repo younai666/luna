@@ -180,6 +180,7 @@ void main() {
         remarkName: '',
         description: '',
         characterSetting: '',
+        relationshipBaseline: '',
         openingStatement: '',
         chatStyle: '',
         advancedPrompt: '',

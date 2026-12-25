@@ -347,25 +347,40 @@ fn current_gap_uses_the_feed_threshold_and_local_day() {
         context.previous_message_at = Some(previous.into());
         context.current_message_at = Some(current.into());
         let gap = current_message_gap(&context);
-        let note = gap.as_ref().map(time_gap_note);
-        assert_eq!(
-            note.as_ref().and_then(|note| note["elapsed"].as_str()),
-            expected,
-            "{previous} -> {current}"
-        );
-        if let Some(note) = note {
-            if expected.is_some() {
-                assert_eq!(note["previous_at"], previous[..16].replace('T', " "));
-                assert_eq!(note["current_at"], current[..16].replace('T', " "));
-            } else {
-                assert_eq!(note, serde_json::json!({"elapsed_seconds":1199}));
-            }
+        let note = gap.as_ref().and_then(time_gap_note);
+        if expected.is_some() {
+            assert_eq!(
+                note.as_ref().and_then(|note| note["elapsed"].as_str()),
+                expected,
+                "{previous} -> {current}"
+            );
+            let note = note.unwrap();
+            assert_eq!(note["previous_at"], previous[..16].replace('T', " "));
+            assert_eq!(note["current_at"], current[..16].replace('T', " "));
+        } else if gap
+            .as_ref()
+            .is_some_and(|g| g.is_break(chrono::TimeDelta::minutes(5)))
+        {
+            assert_eq!(
+                note,
+                Some(serde_json::json!({"elapsed":"19分钟"})),
+                "{previous} -> {current}"
+            );
+        } else {
+            assert!(note.is_none(), "{previous} -> {current}");
         }
     }
     context.previous_message_at = Some("2026-12-01T23:09:35+09:00".into());
     let gap = current_message_gap(&context).unwrap();
     assert!(!gap.is_break(CHAT_SEPARATOR_GAP));
-    assert_eq!(time_gap_note(&gap), serde_json::json!({"elapsed_seconds":25}));
+    assert!(time_gap_note(&gap).is_none());
+    context.previous_message_at = Some("2026-12-01T23:05:01+09:00".into());
+    assert!(time_gap_note(&current_message_gap(&context).unwrap()).is_none());
+    context.previous_message_at = Some("2026-12-01T23:05:00+09:00".into());
+    assert_eq!(
+        time_gap_note(&current_message_gap(&context).unwrap()),
+        Some(serde_json::json!({"elapsed":"5分钟"}))
+    );
     context.is_first_turn = true;
     assert!(current_message_gap(&context).is_none());
 }

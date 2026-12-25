@@ -152,6 +152,7 @@ void main() {
             remarkName: '',
             description: '温柔插画师',
             characterSetting: '',
+            relationshipBaseline: '',
             openingStatement: '',
             chatStyle: '',
             advancedPrompt: '',
@@ -287,8 +288,8 @@ void main() {
         scrollable: find.byType(Scrollable).first,
       );
       await tester.pumpAndSettle();
-      expect(find.text('场景'), findsOneWidget);
-      expect(find.text('选填'), findsOneWidget);
+      expect(find.text('生活场景'), findsOneWidget);
+      expect(find.text('选填'), findsNWidgets(2));
       expect(find.byKey(PersonaScreen.aiSceneButtonKey), findsOneWidget);
 
       await tester.enterText(
@@ -331,6 +332,7 @@ void main() {
             remarkName: '',
             description: '',
             characterSetting: '',
+            relationshipBaseline: '',
             openingStatement: '',
             chatStyle: '',
             advancedPrompt: '',

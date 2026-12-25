@@ -4,6 +4,7 @@ import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/screens/luna_chat_list_screen.dart';
 import 'package:luna/screens/luna_group_editor_screen.dart';
 import 'package:luna/screens/model_config_controls.dart';
+import 'package:luna/screens/persona_screen.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_appearance.dart';
@@ -145,6 +146,7 @@ void main() {
         remarkName: '',
         description: '角色简介文字',
         characterSetting: '',
+        relationshipBaseline: '',
         openingStatement: '刚才回放录音，发现一只猫',
         chatStyle: '',
         advancedPrompt: '',
@@ -225,6 +227,40 @@ void main() {
       );
 
       expect(find.text('至少选择 2 位角色才能发起群聊'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'PersonaScreen uses zero raw Icon widgets and preserves achromatic pure-black OLED surfaces',
+    (tester) async {
+      final resolved = LunaThemeResolver.resolve(
+        LunaRustBridge.appearanceConfig.value.copyWith(
+          themeMode: 'dark',
+          surfaceStyle: 'standard',
+          pureBlack: true,
+          monetEnabled: false,
+        ),
+        platformBrightness: Brightness.dark,
+      );
+      await tester.pumpWidget(
+        LunaThemeScope(
+          resolved: resolved,
+          child: prism.Theme(
+            data: resolved.prismTheme,
+            child: MaterialApp(
+              theme: resolved.materialTheme,
+              home: const PersonaScreen(isCreating: true),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(Icon), findsNothing);
+      final bg = resolved.homeBackgroundColor;
+      expect((bg.r * 255).round(), (bg.g * 255).round());
+      expect((bg.g * 255).round(), (bg.b * 255).round());
+      expect(resolved.prismTheme.colorScheme.surface, bg);
     },
   );
 }

@@ -58,13 +58,8 @@ pub(super) fn runtime_context(
     if !mem_section.is_empty() {
         context.insert("memory".into(), serde_json::Value::Object(mem_section));
     }
-    if let Some(time_gap) = time_gap {
-        set_section_field(
-            &mut context,
-            "status",
-            "time_gap",
-            directives::time_gap_note(time_gap),
-        );
+    if let Some(note) = time_gap.and_then(directives::time_gap_note) {
+        set_section_field(&mut context, "status", "time_gap", note);
     }
     if !quotes.is_empty() {
         set_section_field(&mut context, "turn", "quote_targets", serde_json::json!(quotes));

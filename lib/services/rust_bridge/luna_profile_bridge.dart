@@ -16,6 +16,7 @@ abstract final class _LunaProfileBridge {
     remarkName: '',
     description: '温柔自然、细腻懂你的深夜陪伴者',
     characterSetting: '',
+    relationshipBaseline: '',
     openingStatement: '',
     chatStyle: '',
     advancedPrompt: '',
@@ -136,6 +137,7 @@ abstract final class _LunaProfileBridge {
       remarkName: card.remarkName.trim(),
       description: card.description.trim(),
       characterSetting: card.characterSetting.trim(),
+      relationshipBaseline: card.relationshipBaseline.trim(),
       openingStatement: card.openingStatement.trim(),
       chatStyle: card.chatStyle.trim(),
       advancedPrompt: card.advancedPrompt.trim(),
@@ -286,6 +288,7 @@ abstract final class _LunaProfileBridge {
     required String name,
     required String description,
     required String characterSetting,
+    String relationshipBaseline = '',
     required String chatStyle,
     required String currentScene,
     required String userHint,
@@ -298,6 +301,7 @@ abstract final class _LunaProfileBridge {
       name: name,
       description: description,
       characterSetting: characterSetting,
+      relationshipBaseline: relationshipBaseline,
       chatStyle: chatStyle,
       currentScene: currentScene,
       userHint: userHint,
@@ -338,6 +342,42 @@ abstract final class _LunaProfileBridge {
       );
     }
     return generateCharacterPersonaDraft(
+      request: request,
+      apiKeyOverride: null,
+      requestId: requestId,
+    );
+  }
+
+  static Future<QuickPersonaDraftResultDto> quickCharacterDraft({
+    String? cardId,
+    required String name,
+    required String ideaHint,
+    String? previousSummary,
+    int? requestId,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    final request = QuickPersonaDraftRequestDto(
+      cardId: cardId,
+      name: name,
+      ideaHint: ideaHint,
+      previousSummary: previousSummary,
+    );
+    if (LunaRustBridge.quickPersonaWriterOverrideForTest case final override?) {
+      return override(request);
+    }
+    if (!LunaRustBridge._initialized || !LunaRustBridge._modelApiReady) {
+      return const QuickPersonaDraftResultDto(
+        ok: false,
+        description: '',
+        characterSetting: '',
+        relationshipBaseline: '',
+        scene: '',
+        chatStyle: '',
+        errorMessage: '请先配置文本模型后再使用一句话 AI 起草',
+        usedModel: '',
+      );
+    }
+    return generateQuickCharacterDraft(
       request: request,
       apiKeyOverride: null,
       requestId: requestId,

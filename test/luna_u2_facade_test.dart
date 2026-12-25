@@ -177,6 +177,7 @@ void main() {
         remarkName: '',
         description: '海边咖啡店店员',
         characterSetting: '',
+        relationshipBaseline: '',
         openingStatement: '',
         chatStyle: '',
         advancedPrompt: '',

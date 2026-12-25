@@ -306,8 +306,10 @@ fn group_style_and_participation_drift_then_persona_update_reanchors() {
     let at = 1_800_000_000_000;
     let before = CharacterCardDto { id: "card_0".into(), name: "旧名字".into(), ..Default::default() };
     let after = CharacterCardDto { remark_name: "新备注".into(), description: "喜欢即兴接梗".into(), ..before.clone() };
+    let rel_changed = CharacterCardDto { relationship_baseline: "初识朋友".into(), ..before.clone() };
     let old_hash = social::persona_hash(&before);
     assert_ne!(old_hash, social::persona_hash(&after));
+    assert_ne!(old_hash, social::persona_hash(&rel_changed));
     store.save_note("card_0", None, "我喜欢骑车", 5, true, "2026-12-08", at).unwrap();
     store.write_with(|db| {
         seed(db)?;
@@ -318,6 +320,8 @@ fn group_style_and_participation_drift_then_persona_update_reanchors() {
            INSERT INTO character_live_states(card_id) VALUES('card_0');
            INSERT INTO sticker_history_labels(sha256,emotion,vibe,description,tags)
            VALUES('style','开心','二次元','我笑了','[]');
+           INSERT INTO learned_expressions(scope_type,scope_id,normalized,situation,style,seen_count,last_batch_key,updated_at_ms)
+           VALUES('dm','card_0','k1','打招呼','嗨呀',2,'b1',10),('group','group_test','k2','接梗','好家伙',2,'b2',10);
            UPDATE chat_group_members SET turns_seen=5 WHERE card_id='card_0';")?;
         let neutral = social::activity_weights(db, group, at)?;
         assert_eq!(neutral["card_0"], 0);
@@ -344,6 +348,8 @@ fn group_style_and_participation_drift_then_persona_update_reanchors() {
         assert!((0.5..0.58).contains(&stored.1));
         assert_eq!(db.query_row("SELECT count(*) FROM character_daily_plans", [], |row| row.get::<_, u32>(0))?, 0);
         assert_eq!(db.query_row("SELECT count(*) FROM character_live_states", [], |row| row.get::<_, u32>(0))?, 0);
+        assert_eq!(db.query_row("SELECT count(*) FROM learned_expressions WHERE scope_type='dm' AND scope_id='card_0'", [], |row| row.get::<_, u32>(0))?, 0);
+        assert_eq!(db.query_row("SELECT count(*) FROM learned_expressions WHERE scope_type='group' AND scope_id='group_test'", [], |row| row.get::<_, u32>(0))?, 1);
         assert_eq!(db.query_row("SELECT count(*) FROM memories WHERE card_id='card_0'", [], |row| row.get::<_, u32>(0))?, 1);
         assert_eq!(storage::message(db, group, "historical")?.unwrap().sender_name, "旧名字");
         Ok(())

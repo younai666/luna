@@ -824,6 +824,21 @@ impl ProactiveTickOutcome {
     }
 }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments, reason = "keep the private proactive prompt contract explicit")]
+pub(crate) fn build_stage2_prompt_for_test(
+    card: &CharacterCardDto,
+    role_ctx: &RoleProactiveContext,
+    state: &ProactiveRoleState,
+    pending_turns: &[(bool, String, i64)],
+    plan: &DailyPlan,
+    live: &LiveCharacterState,
+    now_ms: i64,
+    offset_minutes: i32,
+) -> (String, String) {
+    build_stage2_prompt(card, role_ctx, state, pending_turns, plan, live, now_ms, offset_minutes)
+}
+
 #[allow(clippy::too_many_arguments, reason = "keep the private proactive prompt contract explicit")]
 fn build_stage2_prompt(
     card: &CharacterCardDto,
@@ -835,14 +850,16 @@ fn build_stage2_prompt(
     now_ms: i64,
     offset_minutes: i32,
 ) -> (String, String) {
-    let system = crate::api::provider_config::compose_role_system_prompt(
+    let system = crate::api::provider_config::compose_role_system_prompt_with(
         card,
-        true,
+        crate::api::provider_config::RolePromptOptions {
+            include_user_identity: true,
+            include_private_relationship: true,
+        },
         "<proactive_protocols>\n\
-你就是角色卡里的角色。结合实时生活时间线、未读条数、距上次聊天间隔、记忆与到期安排，判断是否要主动发消息给对方。\n\
-- 当前处于睡眠/极忙，或此刻没有合适由头发送时，严格只输出：SKIP\n\
-- 决定发送时，直接输出要发的消息正文；每个换行单独发一条气泡。不输出内部协议标签。\n\
-- 仅在需要明显打字停顿节奏时，可在第一行附 [[PACE:B]] 或 [[PACE:C]]。\n\
+像熟人突然想起对方一样自然发消息，长短随兴致走，说完就停，角色卡是性格底色而非台词本。\n\
+- 睡眠、正忙或没有自然由头时，严格只输出：SKIP\n\
+- 发送时直接输出正文，每个换行一条气泡，不输出内部标签；仅需明显停顿时首行附 [[PACE:B]] 或 [[PACE:C]]。\n\
 </proactive_protocols>",
     );
 
@@ -852,20 +869,15 @@ fn build_stage2_prompt(
         .chain(pending_turns.iter().filter(|(user, _, _)| *user).map(|(_, _, at)| *at))
         .fold(state.last_user_msg_at_ms, i64::max);
     let since_user = if last_user_at > 0 {
-        let seconds = (now_ms - last_user_at).max(0) / 1000;
-        format!(
-            "{} 小时 {} 分 {} 秒",
-            seconds / 3600,
-            seconds / 60 % 60,
-            seconds % 60
-        )
+        let delta = chrono::TimeDelta::milliseconds((now_ms - last_user_at).max(0));
+        crate::api::chat_completion::format_elapsed(delta)
     } else {
-        "尚未记录用户发言".into()
+        "尚未记录对方发言".into()
     };
     let mut user_sections = vec![
         format!("[实时生活脉搏]\n{timeline_tail}"),
         format!(
-            "[联系分寸]\n连续未读的主动消息：{} 条。距用户上次发言：{since_user}。",
+            "[联系分寸]\n连续未读的主动消息：{} 条。距对方上次发言：{since_user}。",
             state.consecutive_unread
         ),
     ];
@@ -906,11 +918,11 @@ fn build_stage2_prompt(
 
     let mut history_lines = Vec::new();
     for t in role_ctx.recent_turns.iter().rev().take(8).rev() {
-        let who = if t.is_user { "用户" } else { "我" };
+        let who = if t.is_user { "对方" } else { "你" };
         history_lines.push(format!("{who}：{}", t.content.trim()));
     }
     for (is_user, text, _) in pending_turns {
-        let who = if *is_user { "用户" } else { "我" };
+        let who = if *is_user { "对方" } else { "你" };
         history_lines.push(format!("{who}：{}", text.trim()));
     }
     if !history_lines.is_empty() {

@@ -265,6 +265,58 @@ fn protocol_sections_are_static_and_turn_override_stays_in_depth0_context() {
 }
 
 #[test]
+fn dm_prompt_includes_relationship_start_and_anti_overacting_without_short_time_gap_cache_churn() {
+    let mut card = CharacterCardDto::default();
+    card.name = "林溪".into();
+    card.character_setting = "旧书店店员，说话直接。".into();
+    card.relationship_baseline = "刚认识不久，熟起来会互相推荐书。".into();
+    let dm_system = compose_role_system_prompt_with(
+        &card,
+        RolePromptOptions {
+            include_user_identity: true,
+            include_private_relationship: true,
+        },
+        &chat_protocols_block(false, false, false),
+    );
+    assert!(dm_system.contains("<relationship_start>刚认识不久，熟起来会互相推荐书。</relationship_start>"));
+    assert!(dm_system.contains("像在手机上和熟人聊天一样自然回应"));
+    assert!(dm_system.contains("角色卡是你性格的底色而非台词本"));
+    assert!(dm_system.contains("turn.memory_action"));
+
+    let short_gap = crate::chat_time::MessageGap::between(
+        parse_message_time(Some("2026-12-24T22:00:00+08:00")),
+        parse_message_time(Some("2026-12-24T22:03:00+08:00")),
+    )
+    .unwrap();
+    let long_gap = crate::chat_time::MessageGap::between(
+        parse_message_time(Some("2026-12-24T22:00:00+08:00")),
+        parse_message_time(Some("2026-12-24T22:08:00+08:00")),
+    )
+    .unwrap();
+    assert!(runtime_context_note(&DialogueContext::default(), &[], false, None, Some(&short_gap)).is_none());
+    let long_note = runtime_context_note(&DialogueContext::default(), &[], false, None, Some(&long_gap)).unwrap();
+    assert!(long_note.contains(r#""elapsed":"8分钟""#));
+    assert!(!long_note.contains("elapsed_seconds"));
+
+    let turns = [
+        plain_turn("user", "晚上好"),
+        plain_turn("assistant", "晚上好，刚准备收摊"),
+        plain_turn("user", "今天忙不忙？"),
+    ];
+    let ctx_a = r#"[[LUNA_CONTEXT:{"status":{"live_timeline":"2026-12-24 22:00 周四 · 在书店整理书架，状态平静（有空）"}}]]"#;
+    let ctx_b = r#"[[LUNA_CONTEXT:{"status":{"live_timeline":"2026-12-24 22:15 周四 · 在家里休息，状态平静放松（有空，精力偏低）","time_gap":{"elapsed":"15分钟"}}}]]"#;
+    for proto in [
+        ApiProtocol::OpenAiCompatible,
+        ApiProtocol::Anthropic,
+        ApiProtocol::Gemini,
+    ] {
+        let p1 = protocol::prefix_for_test(proto, &dm_system, &turns, ctx_a, 2);
+        let p2 = protocol::prefix_for_test(proto, &dm_system, &turns, ctx_b, 2);
+        assert_eq!(p1, p2, "prompt cache prefix must stay byte-identical for {proto:?}");
+    }
+}
+
+#[test]
 fn dm_sticker_labels_are_injected_only_when_needed() {
     let sticker = StickerMediaDto {
         sticker_id: Some("s1".into()),
@@ -2277,6 +2329,7 @@ async fn live_e2e_persona_prompt_suite() {
         name: "闻溪".into(),
         description: "守在旧港口修海图的姑娘".into(),
         current_persona: String::new(),
+        relationship_baseline: String::new(),
         scene: "住在旧船坞旁带蓝窗的阁楼".into(),
         chat_style: "说话慢半拍但很笃定".into(),
         user_hint: "加一点和用户斗嘴的小习惯".into(),

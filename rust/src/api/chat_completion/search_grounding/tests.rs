@@ -771,3 +771,33 @@ fn memory_search_taint_guard_allows_weather_city_and_blocks_private_quotes() {
         ToolDecision::Run(SearchTarget::Query(_))
     ));
 }
+
+#[test]
+fn weather_tool_accepts_reordered_time_and_city_suffix_without_ungrounded_cities() {
+    let empty_mem = DialogueContext::default();
+    for query in ["杭州天气 今天", "杭州市 今日天气"] {
+        let ToolDecision::Run(SearchTarget::Query(q)) = from_web_search_tool(
+            &serde_json::json!({"query": query, "category": "weather"}),
+            "杭州今天天气怎么样？",
+            &[],
+            &empty_mem,
+        ) else {
+            panic!("expected weather query to pass grounding for {query}");
+        };
+        assert!(q.keywords.contains("杭州") && q.keywords.contains("天气"));
+    }
+    for ungrounded in ["北京市 今日天气", "杭州市西湖区 今日天气", "成都市 今日天气"] {
+        assert!(
+            matches!(
+                from_web_search_tool(
+                    &serde_json::json!({"query": ungrounded, "category": "weather"}),
+                    "杭州今天天气怎么样？",
+                    &[],
+                    &empty_mem,
+                ),
+                ToolDecision::Blocked(_)
+            ),
+            "ungrounded city must stay blocked: {ungrounded}"
+        );
+    }
+}

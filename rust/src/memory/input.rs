@@ -795,10 +795,11 @@ pub(super) fn borrows_detail(
     })
 }
 
-pub(super) fn grounded(text: &str, sources: &[&str]) -> bool {
-    if !sources.iter().any(|source| words_share(text, source)) {
-        return false;
-    }
+pub(super) fn words_share_any(text: &str, sources: &[&str]) -> bool {
+    sources.iter().any(|source| words_share(text, source))
+}
+
+pub(super) fn numbers_supported(text: &str, sources: &[&str]) -> bool {
     fn numeric(text: &str) -> impl Iterator<Item = &str> {
         text.split(|ch: char| !ch.is_ascii_digit() && !matches!(ch, ':' | '-'))
             .map(|part| part.trim_matches([':', '-']))
@@ -809,6 +810,10 @@ pub(super) fn grounded(text: &str, sources: &[&str]) -> bool {
             .iter()
             .any(|source| numeric(source).any(|word| word == value))
     })
+}
+
+pub(super) fn grounded(text: &str, sources: &[&str]) -> bool {
+    words_share_any(text, sources) && numbers_supported(text, sources)
 }
 
 pub(super) fn prompt_text(text: &str) -> String {

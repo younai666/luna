@@ -215,9 +215,9 @@ fn group_recall_filters_pinned_related_and_recent_notes_with_the_same_scope_rule
         .unwrap();
 
     let related = group_recall(&store, "虎斑猫").observations.join(" ");
-    assert!(related.contains("用户说「虎斑猫"));
-    assert!(related.contains("用户说「群里的重要纪念日"));
-    assert!(related.contains("用户说「去看春天的草地"));
+    assert!(related.contains("对方说「虎斑猫"));
+    assert!(related.contains("对方说「群里的重要纪念日"));
+    assert!(related.contains("对方说「去看春天的草地"));
     assert!(!related.contains("山间群") && !related.contains("河边群"));
     assert!(!related.contains("私密") && !related.contains("外群") && !related.contains("已撤回"));
     let latest = group_recall(&store, "还记得吗").observations.join(" ");

@@ -25,6 +25,7 @@ CharacterCardDto _role(String id, String name) => CharacterCardDto(
   remarkName: '',
   description: '',
   characterSetting: '',
+  relationshipBaseline: '',
   openingStatement: '',
   chatStyle: '',
   advancedPrompt: '',

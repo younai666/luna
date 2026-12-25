@@ -380,6 +380,7 @@ void main() {
             remarkName: '',
             description: '副标题',
             characterSetting: '',
+            relationshipBaseline: '',
             openingStatement: '',
             chatStyle: '',
             advancedPrompt: '',
@@ -491,8 +492,11 @@ void main() {
       );
       expect(titleWidget.data, '星奈');
 
-      // Cancelling back does NOT create any character card.
+      // Cancelling back prompts discard confirmation and does NOT create any character card.
       await tester.tap(find.byKey(PersonaScreen.backButtonKey));
+      await tester.pumpAndSettle();
+      expect(find.text('放弃未保存的修改？'), findsOneWidget);
+      await tester.tap(find.text('放弃修改'));
       await tester.pumpAndSettle();
       expect(LunaRustBridge.personaLibrary.value.cards.length, initialCount);
 

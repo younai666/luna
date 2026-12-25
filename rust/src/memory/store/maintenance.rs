@@ -204,6 +204,7 @@ impl Store {
             }
             let mut reflection_due = false;
             let mut durable_changed = false;
+            let aftereffect = crate::memory::observer::aftereffect_hint(&result.notes);
             if !result.notes.is_empty() {
                 let clock = Activity::read(tx, &plan.card, &plan.today)?;
                 let mut notes = result.notes;
@@ -216,6 +217,15 @@ impl Store {
                         [&plan.card], |row| row.get(0))?;
                     reflection_due = !manual && portrait_candidates(tx, &plan.card, &clock, false)?.0 >= REFLECTION_THRESHOLD;
                 }
+            }
+            if let Some((mood, tone, note_at)) = aftereffect {
+                let _ = crate::living_timeline::record_observer_aftereffect(
+                    tx,
+                    &plan.card,
+                    mood,
+                    tone,
+                    note_at,
+                )?;
             }
             if !result.expressions.is_empty() {
                 let batch_key = format!("{}:{}", plan.conversation, plan.observed);
@@ -349,7 +359,7 @@ const PORTRAIT_LIMIT: usize = 24;
 
 // Use the same supersession rule as live recall. A resolved issue must not
 // become a permanent trait just because the earlier note was more salient.
-pub(super) fn portrait_source() -> String {
+pub(in crate::memory) fn portrait_source() -> String {
     let current = crate::memory::continuity::current_state(&i64::MAX.to_string());
     format!("m.source_scope='dm' AND m.archived=0 AND m.retired=0 AND m.kind IN (0,1)
         AND m.expires_on IS NULL AND {current}")

@@ -53,6 +53,7 @@ CharacterCardDto _roleCard(String id) => CharacterCardDto(
   remarkName: '',
   description: '',
   characterSetting: '',
+  relationshipBaseline: '',
   openingStatement: '',
   chatStyle: '',
   advancedPrompt: '',

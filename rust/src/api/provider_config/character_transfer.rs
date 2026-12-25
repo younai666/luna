@@ -34,6 +34,7 @@ struct LunaFields {
     advanced_prompt: String,
     marks: String,
     scene: String,
+    relationship_baseline: String,
     generated_avatar: bool,
 }
 
@@ -99,6 +100,7 @@ impl TavernCard {
                     advanced_prompt: card.advanced_prompt,
                     marks: card.marks,
                     scene: card.scene,
+                    relationship_baseline: card.relationship_baseline,
                     generated_avatar,
                 }),
             },
@@ -159,6 +161,7 @@ impl TavernCard {
             avatar_path: String::new(),
             is_default: false,
             scene: fields.scene,
+            relationship_baseline: fields.relationship_baseline,
         };
         Ok(CharacterCardImportDto {
             card: if is_native {

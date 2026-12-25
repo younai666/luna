@@ -192,7 +192,7 @@ fn self_event_anchors_assistant_locks_subject_expires_and_stays_isolated() {
     assert!(observed.notes[0].user_id.is_empty());
     assert!(observed.notes[0].role_id.is_some());
     assert_eq!(observed.notes[0].expires_on.as_deref(), Some("2026-12-14")); // TODAY(12-04) + 10 days (7..=14)
-    assert!(observed.notes[0].is_private);
+    assert!(!observed.notes[0].is_private);
     store2.commit_observation(&plan, observed, 2_500, None).unwrap();
 
     // Must never leak into portrait candidates, proactive memories, or group recall.
@@ -216,15 +216,137 @@ fn self_event_anchors_assistant_locks_subject_expires_and_stays_isolated() {
         Ok(())
     }).unwrap();
 
-    // Must be recalled in DM continuity as character self-report, never as user fact.
+    // Must be recalled in DM continuity as character self-report, without double prefix or user attribution.
     let recalled = store2
         .context(CARD, Some(CHAT), 0, TODAY, "你阳台薄荷和陶盆怎么样了")
         .unwrap();
     assert!(recalled.observations.is_empty(), "the same note must not spend a second slot");
     let background = recalled.recent_background.join(" ");
-    assert_eq!(background.matches("你近期自述：").count(), 1);
-    assert!(background.contains("薄荷") && !background.contains("用户说"));
+    assert!(background.contains("你的近况："), "{background}");
+    assert!(!background.contains("你的近况：你近期自述："), "{background}");
+    assert!(background.contains("薄荷") && !background.contains("用户说") && !background.contains("对方说"));
     drop(store);
+}
+
+#[test]
+fn self_event_privacy_distinguishes_public_daily_from_private_bond() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    append(
+        &store,
+        CHAT,
+        CARD,
+        [
+            transcript(1, "今天过得怎么样。", "我下午买了盆绿植，刚剪完一段录音。", TODAY),
+            transcript(2, "晚上呢。", "我刚试着烤了个蛋糕，稍微焦了一点。别跟别人说。", TODAY),
+            transcript(3, "还有吗。", "想到我们约好一起见面，心里一直挺惦记。", TODAY),
+            transcript(4, "还好吗。", "晚上一个人有点崩溃哭了好久。", TODAY),
+            transcript(5, "最近忙什么。", "我今天刚去修好了自行车。", TODAY),
+        ]
+        .concat(),
+        5_000,
+    );
+    let plan = incremental(&store, CHAT, TODAY);
+    let raw = json!({
+        "entries": [
+            {"kind": "self_event", "role": "a2.1", "text": "下午买了盆绿植，刚剪完一段录音。", "topic": "日常绿植", "importance": 4},
+            {"kind": "self_event", "role": "a4.1", "text": "试着烤了个蛋糕，稍微焦了一点。", "topic": "烘焙", "importance": 4},
+            {"kind": "self_event", "role": "a6.1", "text": "想到约好一起见面心里挺惦记。", "topic": "见面", "importance": 4},
+            {"kind": "self_event", "role": "a8.1", "text": "晚上一个人有点崩溃哭了好久。", "topic": "低落", "importance": 4},
+            {"kind": "self_event", "role": "a10.1", "text": "今天刚去修好了自行车。", "topic": "修车", "importance": 4, "private": true}
+        ],
+        "threads": []
+    })
+    .to_string();
+    let observed = plan.input().validate(&raw).unwrap();
+    let by_topic = |topic: &str| {
+        observed
+            .notes
+            .iter()
+            .find(|n| n.topic == topic)
+            .unwrap_or_else(|| panic!("missing topic {topic} in {:?}", observed.notes))
+    };
+    assert!(!by_topic("日常绿植").is_private);
+    assert!(by_topic("烘焙").is_private, "neighbor '别跟别人说' must keep event private");
+    assert!(by_topic("见面").is_private, "private bond must stay private");
+    assert!(by_topic("低落").is_private, "emotional distress must stay private");
+    assert!(by_topic("修车").is_private, "explicit private:true must be honored");
+}
+
+#[test]
+fn clear_card_expressions_clears_only_target_card_dm_scope() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    store
+        .write_with(|db| {
+            db.execute_batch(
+                "INSERT INTO learned_expressions(scope_type, scope_id, normalized, situation, style, seen_count, last_batch_key, updated_at_ms)
+                 VALUES
+                   ('dm', 'moon', '好家伙', '惊讶时', '好家伙', 3, 'b1', 100),
+                   ('group', 'moon', '冲呀', '起哄时', '冲呀', 3, 'b2', 101),
+                   ('dm', 'sun', '哎呀妈呀', '感叹时', '哎呀妈呀', 3, 'b3', 102);",
+            )?;
+            let deleted = crate::memory::expressions::clear_card_expressions(db, "moon")?;
+            assert_eq!(deleted, 1);
+            let remaining: Vec<(String, String)> = db
+                .prepare("SELECT scope_type, scope_id FROM learned_expressions ORDER BY scope_id, scope_type")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            assert_eq!(
+                remaining,
+                vec![
+                    ("group".to_owned(), "moon".to_owned()),
+                    ("dm".to_owned(), "sun".to_owned()),
+                ]
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn observer_aftereffect_hint_filters_by_emotion_and_masks_raw_text() {
+    use crate::living_timeline::MoodTone;
+    use crate::memory::observer::{aftereffect_hint, Kind, Note};
+    let make = |emotion: u8, text: &str, at: i64, phase: Option<&str>| Note {
+        kind: Kind::Fact,
+        phase: phase.map(str::to_owned),
+        topic: "t".into(),
+        subject: String::new(),
+        text: text.into(),
+        self_contained: true,
+        importance: 4,
+        emotion,
+        is_private: true,
+        group_summary: None,
+        user_id: "u1".into(),
+        context_id: None,
+        role_id: None,
+        role_quote: None,
+        role_first: false,
+        day: TODAY.into(),
+        at,
+        expires_on: None,
+        terms: String::new(),
+        tags: String::new(),
+        entities: Vec::new(),
+        event_on: None,
+        replaces: None,
+        corroborates: None,
+    };
+    assert!(aftereffect_hint(&[make(3, "今天有点委屈", 100, None)]).is_none());
+    let (mood, tone, at) = aftereffect_hint(&[
+        make(4, "拿到录取通知太开心了", 100, None),
+        make(5, "和同事吵架了很委屈，具体秘密xyz", 200, None),
+    ])
+    .unwrap();
+    assert_eq!(tone, MoodTone::Upset);
+    assert_eq!(at, 200);
+    assert!(!mood.contains("xyz") && !mood.contains("同事"));
+    let (_, excited, _) = aftereffect_hint(&[make(4, "通过考试太好了", 300, None)]).unwrap();
+    assert_eq!(excited, MoodTone::Excited);
+    let (_, reflective, _) = aftereffect_hint(&[make(4, "想起外婆留下的信", 400, None)]).unwrap();
+    assert_eq!(reflective, MoodTone::Reflective);
 }
 
 #[test]

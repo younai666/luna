@@ -1,3 +1,4 @@
+use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use super::http::truncate_chars;
@@ -8,8 +9,9 @@ use super::storage::{
 use super::vault::key_pool;
 use super::{
     default_character_card_id, default_persona_name, CharacterCardDto, PersonaConfigDto,
-    PersonaDraftRequestDto, PersonaDraftResultDto, PersonaLibraryDto, SceneDraftRequestDto,
-    SceneDraftResultDto, DEFAULT_IMMERSIVE_PROMPT,
+    PersonaDraftRequestDto, PersonaDraftResultDto, PersonaLibraryDto, QuickPersonaDraftRequestDto,
+    QuickPersonaDraftResultDto, SceneDraftRequestDto, SceneDraftResultDto,
+    DEFAULT_IMMERSIVE_PROMPT,
 };
 
 fn library_dto(state: &PersistedState) -> PersonaLibraryDto {
@@ -321,13 +323,14 @@ pub(super) fn sanitize_character_card(card: CharacterCardDto) -> CharacterCardDt
         avatar_path: truncate_chars(card.avatar_path.trim(), 512),
         is_default: card.is_default,
         scene: truncate_chars(card.scene.trim(), 8 * 1024),
+        relationship_baseline: truncate_chars(card.relationship_baseline.trim(), 2 * 1024),
     }
 }
 
-pub(super) const SCENE_WRITER_SYSTEM_PROMPT: &str = "顺着角色卡里的身份、性格、世界观和说话口吻，写一段清楚呈现角色平时生活状态的场景设定。\
-可按简短小标题或要点清晰分块（例如住处与常待角落、日常作息节奏、平时相处场景），方便用户后续直接修改。\
-人设已有城市或地名时沿用；给不同日子的变化留出余地，不列死板时刻表，不凝固在单一瞬间。\
-仅输出可直接保存的场景内容，约 120～360 字，不附开场白或额外说明。";
+pub(super) const SCENE_WRITER_SYSTEM_PROMPT: &str = "顺着角色卡里的身份、性格与说话口吻，用 120～300 字自然勾勒这个角色平时的生活场景与节奏。\
+挑 2～3 个具体的生活切面（常待的地方、手边常做的事、平日和闲时的松紧变化），留出随日子流动的余地，不要列时刻表，也不要定格在单一瞬间。\
+人设已有城市或地名时沿用；若提到身边来往的人或互动对象，统一用“对方”。写成散文般的轻巧素描，留有呼吸感，不堆砌标签与形容词。\
+仅输出可直接保存的场景正文，不附开场白或额外说明。";
 
 fn push_labeled_fields(sections: &mut Vec<String>, fields: &[(&str, &str)]) {
     for &(label, value) in fields {
@@ -365,16 +368,23 @@ pub(super) fn scene_writer_user_prompt(request: &SceneDraftRequestDto) -> String
         sections.push("从零构思一段角色的日常生活。".to_owned());
     }
     if !request.user_hint.trim().is_empty() {
-        sections.push(format!("用户补充要求：{}", request.user_hint.trim()));
+        sections.push(format!("补充要求：{}", request.user_hint.trim()));
+    }
+    let relationship = request.relationship_baseline.trim();
+    if !relationship.is_empty() {
+        sections.push(format!(
+            "私聊关系起点（仅供核对设定，避免冲突）\n{relationship}"
+        ));
     }
     sections.join("\n\n")
 }
 
-pub(super) const PERSONA_WRITER_SYSTEM_PROMPT: &str = "写一份可以直接保存的核心人设。沿用填写的角色名称，清晰写出身份背景、性格底色、与用户的关系、说话口吻和行为习惯。\
-可用简洁的小标题或要点分块组织，方便用户后续直接查看和增改。\
-底稿为空时，全程用第二人称“你”直接描述角色（例如“你是闻溪……”），并用“用户”指代对方，不要写成第三人称“她/他”或第一人称“我”。\
-有底稿时，以用户底稿为主干，保留原有核心设定、关系、边界及对用户的称呼，并全程沿用底稿人称（第二人称“你”/第一人称“我”/第三人称）进行理顺与充实。\
-场景已单独保存在角色卡里，仅供核对设定、避免冲突；核心人设不复述或扩写居住环境、地点细节或作息安排。\
+pub(super) const PERSONA_WRITER_SYSTEM_PROMPT: &str = "写一份可直接保存的核心人设素描，精炼在 150～350 字（底稿本身较长且需要保留细节时顺势理顺即可）。\
+沿用填写的角色名称，用 2～3 个具体的生活切面、真实偏爱或小固执把人物立起来，留出自然生长的空间。\
+不要堆砌性格形容词，不要分条凑清单，也不要写“遇到某情况就必须怎样”的机械反应剧本或“不要反问/不要排比”等写作禁令。\
+关系起点与生活场景已单独存放，仅供核对设定、避免冲突；核心人设不复述或扩写居住环境、地点细节、作息安排或详细关系条规。\
+底稿为空时，全程用第二人称“你”直接描述角色（例如“你是闻溪……”），提到互动对象时用“对方”，不要写成第三人称“她/他”或第一人称“我”。\
+有底稿时，以底稿为主干，保留原有核心设定、称呼与边界，并沿用底稿人称进行理顺与充实。\
 仅输出可直接保存的核心人设内容，不附寒暄或额外说明。";
 
 pub(super) fn persona_writer_user_prompt(request: &PersonaDraftRequestDto) -> String {
@@ -385,9 +395,9 @@ pub(super) fn persona_writer_user_prompt(request: &PersonaDraftRequestDto) -> St
         .map(str::trim)
         .filter(|preview| !preview.is_empty());
     let task = match (draft, previous) {
-        ("", None) => "从零构思一份完整的核心人设。全文必须用第二人称“你”描述角色，并用“用户”指代对方。".to_owned(),
+        ("", None) => "从零构思一份精炼且留白充足的核心人设素描。全文用第二人称“你”描述角色，提到互动对象时用“对方”。".to_owned(),
         ("", Some(previous)) => format!(
-            "从零构思一份完整的核心人设，全文必须用第二人称“你”描述角色、并用“用户”指代对方，换一个切入点，避开上一版的构思和行文。\n\n上一版人设\n{previous}"
+            "从零构思一份精炼且留白充足的核心人设素描，全文用第二人称“你”描述角色、提到互动对象时用“对方”，换一个切入点，避开上一版的构思和行文。\n\n上一版人设\n{previous}"
         ),
         (draft, None) => format!(
             "以核心人设底稿为主干，逐条保留原有核心设定、关系与边界，全文沿用底稿人称，打磨语言并充实细节。\n\n核心人设底稿\n{draft}"
@@ -406,14 +416,146 @@ pub(super) fn persona_writer_user_prompt(request: &PersonaDraftRequestDto) -> St
             ("角色名称", &request.name),
             ("角色简介", &request.description),
             ("对话风格", &request.chat_style),
-            ("用户补充要求", &request.user_hint),
+            ("补充要求", &request.user_hint),
         ],
     );
+    let relationship = request.relationship_baseline.trim();
+    if !relationship.is_empty() {
+        sections.push(format!(
+            "私聊关系起点（仅供核对设定，避免冲突）\n{relationship}"
+        ));
+    }
     let scene = request.scene.trim();
     if !scene.is_empty() {
         sections.push(format!("角色卡场景（仅供核对设定，避免冲突）\n{scene}"));
     }
     sections.join("\n\n")
+}
+
+pub(super) const QUICK_CARD_WRITER_SYSTEM_PROMPT: &str = "根据角色名称与一句灵感，为日常聊天起草一份轻盈、有活人感、留白充足的角色卡。\
+仅输出一个合法 JSON 对象，键名固定为 description、character_setting、relationship_baseline、scene、chat_style（全部为字符串），不附代码块或额外说明。\
+各字段要求：\
+1. description（15～40 字）：一句自然的人物素描，不喊口号。\
+2. character_setting（150～320 字）：用第二人称“你”写角色，通过 2～3 个具体的生活切面、真实偏爱或小固执立住人物，不堆形容词、不分条凑清单、不写条件反应剧本，也不写入写作禁令；提到互动对象时用“对方”。\
+3. relationship_baseline（25～90 字）：轻巧写出私聊刚开头时的关系距离与相处分寸，明示只是起点、会随真实相处慢慢变化，不写僵硬服从条规。\
+4. scene（80～200 字）：写出 2～3 个弹性的日常角落与节奏变化，不列时刻表，不重复核心人设。\
+5. chat_style（60～180 字）：1～2 句简短口吻与节奏描述，另附 2～3 句角色平时随口会说的自然短句作为语感样例（贴近日常闲聊，不做作不喊口号）。\
+保持自然松弛、贴合灵感气质，不套固定模板或常见陈词。";
+
+pub(super) fn quick_card_writer_user_prompt(request: &QuickPersonaDraftRequestDto) -> String {
+    let mut sections = Vec::new();
+    let name = request.name.trim();
+    if !name.is_empty() {
+        sections.push(format!("角色名称：{name}"));
+    }
+    let hint = request.idea_hint.trim();
+    if !hint.is_empty() {
+        sections.push(format!("灵感方向：{hint}"));
+    } else {
+        sections.push("灵感方向：请自由构思一个有生活感、辨识度高且不落俗套的原创角色。".to_owned());
+    }
+    if let Some(previous) = request
+        .previous_summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        sections.push(format!(
+            "请换一个明显不同的人物气质与生活切面重新起草。上一版梗概（仅用于避开重复）：\n{previous}"
+        ));
+    }
+    sections.join("\n\n")
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct QuickPersonaJson {
+    description: String,
+    character_setting: String,
+    relationship_baseline: String,
+    scene: String,
+    chat_style: String,
+}
+
+pub(super) fn parse_quick_persona_json(raw: &str) -> Option<QuickPersonaDraftResultDto> {
+    let cleaned = strip_thinking_blocks(raw);
+    let trimmed = cleaned.trim();
+    let stripped = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```JSON"))
+        .or_else(|| trimmed.strip_prefix("```"))
+        .map(str::trim)
+        .and_then(|s| s.strip_suffix("```"))
+        .map(str::trim)
+        .unwrap_or(trimmed);
+    let (start, end) = stripped.find('{').zip(stripped.rfind('}'))?;
+    let json_slice = stripped.get(start..=end)?;
+    let parsed: QuickPersonaJson = serde_json::from_str(json_slice).ok()?;
+    let description = truncate_chars(parsed.description.trim(), 240);
+    let character_setting = truncate_chars(parsed.character_setting.trim(), 16 * 1024);
+    let relationship_baseline = truncate_chars(parsed.relationship_baseline.trim(), 2 * 1024);
+    let scene = truncate_chars(parsed.scene.trim(), 8 * 1024);
+    let chat_style = truncate_chars(parsed.chat_style.trim(), 4 * 1024);
+    if character_setting.is_empty() && description.is_empty() {
+        return None;
+    }
+    Some(QuickPersonaDraftResultDto {
+        ok: true,
+        description,
+        character_setting,
+        relationship_baseline,
+        scene,
+        chat_style,
+        error_message: String::new(),
+        used_model: String::new(),
+    })
+}
+
+pub(super) async fn generate_quick_character_draft(
+    request: QuickPersonaDraftRequestDto,
+    api_key_override: Option<String>,
+    request_id: Option<u32>,
+) -> QuickPersonaDraftResultDto {
+    let user_prompt = quick_card_writer_user_prompt(&request);
+    let card_id = request.card_id;
+    let failed = |error_message: String, used_model: String| QuickPersonaDraftResultDto {
+        ok: false,
+        description: String::new(),
+        character_setting: String::new(),
+        relationship_baseline: String::new(),
+        scene: String::new(),
+        chat_style: String::new(),
+        error_message,
+        used_model,
+    };
+    crate::request_tasks::run(request_id, async move {
+        let effective_card = card_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| lock_state().models_for(Some(id)).is_some());
+        match crate::api::chat_completion::complete_plain_prompt(
+            effective_card,
+            api_key_override.map(Zeroizing::new),
+            QUICK_CARD_WRITER_SYSTEM_PROMPT,
+            &user_prompt,
+            1_800,
+            0.7,
+        )
+        .await
+        {
+            Ok((text, used_model)) => match parse_quick_persona_json(&text) {
+                Some(mut result) => {
+                    result.used_model = used_model;
+                    result
+                }
+                None => failed("模型未返回有效的角色草案 JSON".into(), used_model),
+            },
+            Err((error, used_model)) => failed(error, used_model),
+        }
+    })
+    .await
+    .unwrap_or_else(|| failed("请求已取消".into(), String::new()))
 }
 
 pub(super) async fn generate_character_scene_draft(
@@ -589,16 +731,30 @@ pub(super) fn compile_character_system_prompt(
     compose_role_system_prompt(card, false, &protocol)
 }
 
-pub(crate) fn character_card_sections(card: &CharacterCardDto) -> Vec<String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RolePromptOptions {
+    pub include_user_identity: bool,
+    pub include_private_relationship: bool,
+}
+
+fn character_card_sections_with(
+    card: &CharacterCardDto,
+    include_private_relationship: bool,
+) -> Vec<String> {
     let mut sections = vec![String::from("<character_card>")];
-    for (tag, value) in [
-        ("name", &card.name),
-        ("profile", &card.description),
-        ("persona", &card.character_setting),
-        ("scene", &card.scene),
-        ("chat_style", &card.chat_style),
+    for (tag, value, include) in [
+        ("name", &card.name, true),
+        ("profile", &card.description, true),
+        ("persona", &card.character_setting, true),
+        (
+            "relationship_start",
+            &card.relationship_baseline,
+            include_private_relationship,
+        ),
+        ("scene", &card.scene, true),
+        ("chat_style", &card.chat_style, true),
     ] {
-        if !value.trim().is_empty() {
+        if include && !value.trim().is_empty() {
             sections.push(format!("<{tag}>{value}</{tag}>"));
         }
     }
@@ -615,13 +771,14 @@ pub(crate) fn append_custom_rules(system: &mut String, card: &CharacterCardDto) 
     }
 }
 
-pub(crate) fn compose_role_system_prompt(
+pub(crate) fn compose_role_system_prompt_with(
     card: &CharacterCardDto,
-    include_user_identity: bool,
+    options: RolePromptOptions,
     protocol_block: &str,
 ) -> String {
-    let mut system = character_card_sections(card).join("\n");
-    if include_user_identity {
+    let mut system =
+        character_card_sections_with(card, options.include_private_relationship).join("\n");
+    if options.include_user_identity {
         super::append_user_identity(&mut system);
     }
     let protocol = protocol_block.trim();
@@ -631,4 +788,19 @@ pub(crate) fn compose_role_system_prompt(
     }
     append_custom_rules(&mut system, card);
     system
+}
+
+pub(crate) fn compose_role_system_prompt(
+    card: &CharacterCardDto,
+    include_user_identity: bool,
+    protocol_block: &str,
+) -> String {
+    compose_role_system_prompt_with(
+        card,
+        RolePromptOptions {
+            include_user_identity,
+            include_private_relationship: false,
+        },
+        protocol_block,
+    )
 }

@@ -850,3 +850,33 @@ fn matching_a_generic_topic_does_not_satisfy_a_specific_question() {
         assert_eq!(hits[0].title, good);
     }
 }
+
+#[test]
+fn quick_weather_summary_skips_header_template_and_formats_readable_forecast() {
+    let open_meteo_dry = concat!(
+        "Asia/Shanghai 当地时间，温度 ℃ / 降水量 mm / 降水概率\n",
+        "12-25 14:00 11.2℃ 降水 0.0mm 5%\n",
+        "12-25 15:00 12.1℃ 降水 0.0mm 10%\n",
+        "12-25 18:00 8.5℃ 降水 0.0mm 15%\n"
+    );
+    let summary_dry = format_quick_weather_summary("杭州", open_meteo_dry).unwrap();
+    assert!(!summary_dry.contains("Asia/Shanghai"));
+    assert!(!summary_dry.contains("当地时间"));
+    assert!(!summary_dry.contains("温度 ℃"));
+    assert_eq!(summary_dry, "杭州 11.2℃（未来24小时 8.5~12.1℃，无明显降水）");
+
+    let wttr_rain = concat!(
+        "当地时间，wttr.in 每3小时提供一个预报值\n",
+        "12-25 15:00 10.0℃ 降水 0.0mm 20%\n",
+        "12-25 18:00 7.5℃ 降水 1.2mm 65%\n"
+    );
+    let summary_rain = format_quick_weather_summary("上海", wttr_rain).unwrap();
+    assert!(!summary_rain.contains("wttr.in"));
+    assert_eq!(summary_rain, "上海 10.0℃（未来24小时 7.5~10.0℃，有雨，最高降水概率65%）");
+
+    assert!(format_quick_weather_summary(
+        "杭州",
+        "Asia/Shanghai 当地时间，温度 ℃ / 降水量 mm / 降水概率\n"
+    )
+    .is_none());
+}

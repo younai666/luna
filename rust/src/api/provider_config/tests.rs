@@ -10,9 +10,11 @@ use super::http::{MAX_RESPONSE_BYTES, apply_reqwest_auth_headers, block_on_http,
 use super::models::{memory_context_threshold, merge_and_persist_fetched_models, parse_models_response, text_request_config};
 use super::vault::{image_secret_for, key_pool, mask_secret_preview_internal, text_probe_secret};
 use super::character::{
-    PERSONA_WRITER_SYSTEM_PROMPT, SCENE_WRITER_SYSTEM_PROMPT, active_card_ref,
-    active_character_card_snapshot, character_reply_context, compile_character_system_prompt,
-    persona_writer_user_prompt, scene_writer_user_prompt,
+    PERSONA_WRITER_SYSTEM_PROMPT, QUICK_CARD_WRITER_SYSTEM_PROMPT, SCENE_WRITER_SYSTEM_PROMPT,
+    active_card_ref, active_character_card_snapshot, character_reply_context,
+    compile_character_system_prompt, compose_role_system_prompt_with,
+    persona_writer_user_prompt, quick_card_writer_user_prompt, parse_quick_persona_json,
+    sanitize_character_card, scene_writer_user_prompt,
 };
 use super::image::image_request_config;
 
@@ -310,6 +312,7 @@ fn scene_writer_distinguishes_a_draft_from_an_alternative() {
         name: String::new(),
         description: String::new(),
         character_setting: String::new(),
+        relationship_baseline: String::new(),
         chat_style: String::new(),
         current_scene: String::new(),
         user_hint: String::new(),
@@ -321,13 +324,17 @@ fn scene_writer_distinguishes_a_draft_from_an_alternative() {
         assert!(!fresh.contains(preset) && !SCENE_WRITER_SYSTEM_PROMPT.contains(preset));
     }
     assert!(SCENE_WRITER_SYSTEM_PROMPT.contains("单一瞬间"));
-    assert!(SCENE_WRITER_SYSTEM_PROMPT.contains("仅输出可直接保存的场景内容"));
-    assert!(SCENE_WRITER_SYSTEM_PROMPT.contains("小标题或要点清晰分块"));
+    assert!(SCENE_WRITER_SYSTEM_PROMPT.contains("仅输出可直接保存的场景正文"));
+    assert!(SCENE_WRITER_SYSTEM_PROMPT.contains("2～3 个具体的生活切面"));
+    assert!(!SCENE_WRITER_SYSTEM_PROMPT.contains("用户"));
+    assert!(!SCENE_WRITER_SYSTEM_PROMPT.contains("小标题或要点清晰分块"));
 
     request.character_setting = "海图修复师".into();
+    request.relationship_baseline = "刚开始通信，彼此还在摸索节奏".into();
     request.current_scene = "釜山港的阁楼".into();
     let revision = scene_writer_user_prompt(&request);
     assert!(revision.contains("在这份底稿上") && revision.contains("釜山港的阁楼"));
+    assert!(revision.contains("私聊关系起点（仅供核对设定，避免冲突）\n刚开始通信，彼此还在摸索节奏"));
 
     request.current_scene.clear();
     request.previous_scene = Some("旧船坞的吊床".into());
@@ -339,6 +346,7 @@ fn scene_writer_distinguishes_a_draft_from_an_alternative() {
     request.user_hint = "保留铜罗盘".into();
     let edited = scene_writer_user_prompt(&request);
     assert!(edited.contains("在山里校准仪器") && edited.contains("保留铜罗盘"));
+    assert!(edited.contains("补充要求：保留铜罗盘"));
     assert!(!edited.contains("旧船坞"));
 }
 
@@ -348,6 +356,7 @@ fn persona_draft_request() -> PersonaDraftRequestDto {
         name: "闻溪".into(),
         description: "海图修复师".into(),
         current_persona: String::new(),
+        relationship_baseline: String::new(),
         scene: "住在旧船坞旁".into(),
         chat_style: "说话很轻，喜欢把话说完".into(),
         user_hint: "加上修图时的习惯".into(),
@@ -359,6 +368,7 @@ fn persona_draft_request() -> PersonaDraftRequestDto {
 fn persona_writer_places_a_long_scene_after_the_draft_as_reference() {
     let mut request = persona_draft_request();
     request.current_persona = "你叫闻溪，替旧友修复破损的海图。".into();
+    request.relationship_baseline = "偶尔寄信来往，熟了才爱互相打趣。".into();
     request.scene = "傍晚回到蓝窗阁楼，沿石阶走到东堤，听见六码头的汽笛后才吃晚饭。\n".repeat(36);
 
     let prompt = persona_writer_user_prompt(&request);
@@ -367,33 +377,38 @@ fn persona_writer_places_a_long_scene_after_the_draft_as_reference() {
         .unwrap();
     assert!(primary.starts_with("以核心人设底稿为主干"));
     assert!(primary.contains(&request.current_persona));
+    assert!(primary.contains("私聊关系起点（仅供核对设定，避免冲突）\n偶尔寄信来往，熟了才爱互相打趣。"));
     assert!(!primary.contains("蓝窗阁楼"));
     assert_eq!(reference, request.scene.trim());
-    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("场景已单独保存在角色卡里"));
-    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("核心人设不复述或扩写居住环境、地点细节或作息安排"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("关系起点与生活场景已单独存放"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("核心人设不复述或扩写居住环境、地点细节、作息安排或详细关系条规"));
 }
 
 #[test]
 fn persona_writer_polishes_the_second_person_draft_in_its_original_voice() {
     let mut request = persona_draft_request();
-    request.current_persona = "你叫闻溪，是用户的旧友。只有对方先开口，你才会过问私事。".into();
+    request.current_persona = "你叫闻溪，是旧友。只有对方先开口，你才会过问私事。".into();
 
     let prompt = persona_writer_user_prompt(&request);
     assert!(prompt.contains(&format!("核心人设底稿\n{}", request.current_persona)));
     assert!(prompt.contains("逐条保留原有核心设定、关系与边界，全文沿用底稿人称"));
     assert!(prompt.contains("打磨语言并充实细节"));
     assert!(!prompt.contains("从零构思"));
-    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("全程沿用底稿人称"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("沿用底稿人称"));
     assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("沿用填写的角色名称"));
-    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("小标题或要点分块"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("150～350 字"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("2～3 个具体的生活切面"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("不要堆砌性格形容词"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("不要分条凑清单"));
+    assert!(!PERSONA_WRITER_SYSTEM_PROMPT.contains("用户"));
     assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("仅输出可直接保存的核心人设内容"));
 }
 
 #[test]
 fn persona_writer_alternative_with_a_draft_only_changes_the_expression() {
     let mut request = persona_draft_request();
-    request.current_persona = "你叫闻溪，是用户的旧友。只有对方先开口，你才会过问私事。".into();
-    let previous_opening = "我是闻溪，对用户的事总想问个明白。";
+    request.current_persona = "你叫闻溪，是旧友。只有对方先开口，你才会过问私事。".into();
+    let previous_opening = "我是闻溪，对对方的事总想问个明白。";
     let previous_body = "我在故事里还有一只银铃。".repeat(16);
     request.previous_persona = Some(format!("{previous_opening}{previous_body}"));
 
@@ -416,24 +431,88 @@ fn persona_writer_alternative_with_a_draft_only_changes_the_expression() {
 fn persona_writer_starts_from_scratch_without_a_draft() {
     let mut request = persona_draft_request();
     let fresh = persona_writer_user_prompt(&request);
-    assert!(fresh.starts_with("从零构思一份完整的核心人设。"));
+    assert!(fresh.starts_with("从零构思一份精炼且留白充足的核心人设素描。"));
     for section in [
         "角色名称：闻溪",
         "角色简介：海图修复师",
         "角色卡场景（仅供核对设定，避免冲突）\n住在旧船坞旁",
         "对话风格：说话很轻，喜欢把话说完",
-        "用户补充要求：加上修图时的习惯",
+        "补充要求：加上修图时的习惯",
     ] {
         assert!(fresh.contains(section));
     }
-    assert!(fresh.contains("全文必须用第二人称“你”描述角色，并用“用户”指代对方"));
-    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("底稿为空时，全程用第二人称“你”直接描述角色"));
-    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("并用“用户”指代对方"));
+    assert!(fresh.contains("全文用第二人称“你”描述角色，提到互动对象时用“对方”"));
+    assert!(!fresh.contains("用户"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("全程用第二人称“你”直接描述角色"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("提到互动对象时用“对方”"));
     request.previous_persona = Some("闻溪的上一版以职业开篇。".into());
     let alternative = persona_writer_user_prompt(&request);
-    assert!(alternative.starts_with("从零构思一份完整的核心人设，全文必须用第二人称“你”描述角色、并用“用户”指代对方，换一个切入点"));
+    assert!(alternative.starts_with("从零构思一份精炼且留白充足的核心人设素描，全文用第二人称“你”描述角色、提到互动对象时用“对方”，换一个切入点"));
     assert!(alternative.contains("上一版人设\n闻溪的上一版以职业开篇。"));
     assert!(!alternative.contains("核心人设底稿"));
+}
+
+#[test]
+fn quick_card_writer_prompt_and_json_parsing_work_cleanly() {
+    assert!(!QUICK_CARD_WRITER_SYSTEM_PROMPT.contains("用户"));
+    assert!(QUICK_CARD_WRITER_SYSTEM_PROMPT.contains("2～3 句角色平时随口会说的自然短句"));
+    let req = QuickPersonaDraftRequestDto {
+        card_id: None,
+        name: "南风".into(),
+        idea_hint: "喜欢修旧磁带的夜市摊主".into(),
+        previous_summary: Some("上一版是个怕冷的旧书店老板".into()),
+    };
+    let prompt = quick_card_writer_user_prompt(&req);
+    assert!(prompt.contains("角色名称：南风"));
+    assert!(prompt.contains("灵感方向：喜欢修旧磁带的夜市摊主"));
+    assert!(prompt.contains("上一版是个怕冷的旧书店老板"));
+
+    let raw = format!(
+        "<think>草稿思考</think>\n```json\n{}\n```",
+        serde_json::json!({
+            "description": "夜市里边听歌边修旧磁带的老板",
+            "character_setting": "你是南风，白天爱去二手市场淘坏掉的随身听，晚上守着小摊。",
+            "relationship_baseline": "刚熟起来，聊天松弛不客套，会随相处慢慢变熟。",
+            "scene": "雨天常提早收摊，晴天会坐到十一点。",
+            "chat_style": "短句随性。\n“这盘带子有点走音，听着倒挺舒服。”"
+        })
+    );
+    let parsed = parse_quick_persona_json(&raw).unwrap();
+    assert!(parsed.ok);
+    assert_eq!(parsed.description, "夜市里边听歌边修旧磁带的老板");
+    assert!(parsed.character_setting.contains("南风"));
+    assert!(parsed.relationship_baseline.contains("刚熟起来"));
+    assert!(parsed.scene.contains("雨天"));
+    assert!(parsed.chat_style.contains("走音"));
+
+    assert!(parse_quick_persona_json("not json").is_none());
+    assert!(parse_quick_persona_json(r#"{"description":"","character_setting":""}"#).is_none());
+
+    let huge = format!(
+        r#"{{"description":"简介","character_setting":"人设","relationship_baseline":"{}"}}"#,
+        "长".repeat(3_000)
+    );
+    let truncated_rel = parse_quick_persona_json(&huge)
+        .unwrap()
+        .relationship_baseline;
+    assert_eq!(truncated_rel.chars().count(), 2 * 1024 + 1);
+    assert!(truncated_rel.ends_with('…'));
+}
+
+#[tokio::test]
+async fn cancelled_quick_writer_never_starts_provider_request() {
+    let id = crate::request_tasks::start();
+    crate::request_tasks::cancel(id);
+    let req = QuickPersonaDraftRequestDto {
+        card_id: None,
+        name: "闻溪".into(),
+        idea_hint: "爱听雨声的木工".into(),
+        previous_summary: None,
+    };
+    let result = generate_quick_character_draft(req, None, Some(id)).await;
+    assert!(!result.ok);
+    assert!(result.character_setting.is_empty());
+    assert_eq!(result.error_message, "请求已取消");
 }
 
 #[tokio::test]
@@ -444,6 +523,114 @@ async fn cancelled_persona_writer_never_starts_provider_request() {
     assert!(!result.ok);
     assert!(result.persona_text.is_empty());
     assert_eq!(result.error_message, "请求已取消");
+}
+
+#[test]
+fn role_prompt_options_isolate_private_relationship_by_scene() {
+    let mut card = CharacterCardDto::default();
+    card.name = "林屿".into();
+    card.description = "修旧相机的人".into();
+    card.character_setting = "你是林屿，习惯随身带胶片机。".into();
+    card.relationship_baseline = "刚认识，熟了才互开玩笑；私密约定只限二人。".into();
+    card.scene = "白天在暗房，傍晚去河堤散步。".into();
+    card.chat_style = "语气温和简短。".into();
+    card.advanced_prompt = "保持口语化。".into();
+
+    // Private contexts: DM, Call, Proactive.
+    let dm = compose_role_system_prompt_with(
+        &card,
+        RolePromptOptions {
+            include_user_identity: false,
+            include_private_relationship: true,
+        },
+        "私聊协议",
+    );
+    let name_pos = dm.find("<name>林屿</name>").unwrap();
+    let profile_pos = dm.find("<profile>修旧相机的人</profile>").unwrap();
+    let persona_pos = dm.find("<persona>你是林屿，习惯随身带胶片机。</persona>").unwrap();
+    let rel_pos = dm
+        .find("<relationship_start>刚认识，熟了才互开玩笑；私密约定只限二人。</relationship_start>")
+        .unwrap();
+    let scene_pos = dm.find("<scene>白天在暗房，傍晚去河堤散步。</scene>").unwrap();
+    let style_pos = dm.find("<chat_style>语气温和简短。</chat_style>").unwrap();
+    let rules_pos = dm.find("<custom_rules>").unwrap();
+    assert!(name_pos < profile_pos);
+    assert!(profile_pos < persona_pos);
+    assert!(persona_pos < rel_pos);
+    assert!(rel_pos < scene_pos);
+    assert!(scene_pos < style_pos);
+    assert!(style_pos < rules_pos);
+
+    // Public/shared contexts: Group, Moments, and backward-compatible wrapper.
+    let public_prompt = compose_role_system_prompt_with(
+        &card,
+        RolePromptOptions {
+            include_user_identity: false,
+            include_private_relationship: false,
+        },
+        "群聊或朋友圈协议",
+    );
+    let compat = compose_role_system_prompt(&card, false, "兼容协议");
+    for prompt in [public_prompt, compat] {
+        assert!(!prompt.contains("<relationship_start>"));
+        assert!(!prompt.contains("私密约定只限二人"));
+        assert!(prompt.contains("<persona>你是林屿，习惯随身带胶片机。</persona>"));
+        assert!(prompt.contains("<scene>白天在暗房，傍晚去河堤散步。</scene>"));
+    }
+
+    // Empty/whitespace baseline omits tag even when enabled.
+    card.relationship_baseline = "   ".into();
+    let empty_rel = compose_role_system_prompt_with(
+        &card,
+        RolePromptOptions {
+            include_user_identity: false,
+            include_private_relationship: true,
+        },
+        "",
+    );
+    assert!(!empty_rel.contains("<relationship_start>"));
+
+    // Sanitization trims and truncates relationship_baseline at 2048 chars (+ ellipsis).
+    card.relationship_baseline = format!("  {}  ", "界".repeat(2_200));
+    let sanitized = sanitize_character_card(card);
+    assert_eq!(sanitized.relationship_baseline.chars().count(), 2 * 1024 + 1);
+    assert!(sanitized.relationship_baseline.ends_with('…'));
+}
+
+#[test]
+fn legacy_state_json_without_relationship_baseline_deserializes_cleanly() {
+    let legacy = r#"{
+        "protocol": "OpenAiCompatible",
+        "base_url": "https://api.openai.com/v1",
+        "primary_model": "gpt-4o",
+        "active_character_id": "legacy_luna",
+        "character_cards": [
+            {
+                "id": "legacy_luna",
+                "name": "Luna",
+                "description": "旧版简介",
+                "character_setting": "旧版人设",
+                "opening_statement": "旧版开场白",
+                "chat_style": "旧版口吻",
+                "advanced_prompt": "",
+                "marks": "",
+                "avatar_path": "",
+                "is_default": true,
+                "scene": "旧版场景"
+            }
+        ]
+    }"#;
+    let mut state: PersistedState = serde_json::from_str(legacy).unwrap();
+    sanitize_persisted_state(&mut state);
+    assert_eq!(state.character_cards.len(), 1);
+    assert_eq!(state.character_cards[0].relationship_baseline, "");
+    assert_eq!(state.character_cards[0].opening_statement, "旧版开场白");
+
+    let fresh = PersistedState::default();
+    let default_card = active_card_ref(&fresh);
+    assert!(!default_card.relationship_baseline.is_empty());
+    assert!(!default_card.character_setting.contains("用户"));
+    assert!(!default_card.relationship_baseline.contains("用户"));
 }
 
 #[test]
@@ -1185,6 +1372,7 @@ fn persisted_state_never_writes_api_key_to_disk() {
             avatar_path: "  /data/luna_avatars/egg.png  ".to_string(),
             is_default: false,
             scene: "住在老城区带小阳台的公寓，常去楼下深夜便利店和巷口猫咪咖啡馆。工作日白天节奏紧凑、傍晚习惯散步放空；周末睡到自然醒，爱窝在沙发看老电影。与用户同城异居，日常随时分享琐碎。".to_string(),
+            relationship_baseline: "刚搬来做室友，相处轻松自在。".to_string(),
         },
         true,
     )
@@ -1197,6 +1385,7 @@ fn persisted_state_never_writes_api_key_to_disk() {
     assert!(compiled.contains("小蛋仔"));
     assert!(compiled.contains("深夜便利店"));
     assert!(compiled.contains(DEFAULT_IMMERSIVE_PROMPT));
+    assert!(!compiled.contains("<relationship_start>"));
     assert!(!compiled.contains("仅测试备注"));
     assert!(!compiled.contains("/data/luna_avatars/egg.png"));
 

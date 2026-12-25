@@ -142,10 +142,27 @@ impl Memory {
     // The original exchange stays visible in the vault. Only the user side
     // can support a portrait, even when the role made a genuine promise.
     pub fn portrait_text(&self) -> String {
-        if self.role_quote.is_some() {
-            format!("用户说「{}」", self.user_words())
+        if self.role_quote.is_some()
+            || (self.origin == 0
+                && !self.self_contained
+                && self.kind != 2
+                && !self.id.starts_with("import:"))
+        {
+            format!("对方说「{}」", self.user_words())
+        } else if self.kind == 2 {
+            format!("你提过：{}", self.content)
         } else {
             self.display_text()
+        }
+    }
+
+    /// Context text used inside `continuity.rs` where `kind == 2` already carries
+    /// a `你的近况：` label, avoiding double-wrapped prefixes.
+    pub fn continuity_text(&self) -> String {
+        if self.kind == 2 {
+            self.content.clone()
+        } else {
+            self.wire_text()
         }
     }
 
@@ -153,7 +170,10 @@ impl Memory {
         if let Some(role) = self.role_quote.as_deref().filter(|r| {
             (self.role_first || self.expires_on.is_some()) && crate::memory::input::commitment(r)
         }) {
-            return format!("{}；角色当时的约定（不代表已发生）「{role}」", self.portrait_text());
+            return format!(
+                "{}；彼此约定（不代表已发生）「{role}」",
+                self.portrait_text()
+            );
         }
         self.portrait_text()
     }

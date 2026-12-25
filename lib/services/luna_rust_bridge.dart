@@ -55,6 +55,12 @@ class LunaRustBridge {
   personaWriterOverrideForTest;
 
   @visibleForTesting
+  static Future<QuickPersonaDraftResultDto> Function(
+    QuickPersonaDraftRequestDto request,
+  )?
+  quickPersonaWriterOverrideForTest;
+
+  @visibleForTesting
   static Future<List<rust_proactive.BackgroundInboxEventDto>> Function()?
   listInboxEventsOverrideForTest;
 
@@ -70,6 +76,7 @@ class LunaRustBridge {
   static void resetProactiveTestOverrides() {
     sceneWriterOverrideForTest = null;
     personaWriterOverrideForTest = null;
+    quickPersonaWriterOverrideForTest = null;
     listInboxEventsOverrideForTest = null;
     ackInboxEventsOverrideForTest = null;
     listActiveDetachedJobsOverrideForTest = null;
@@ -243,6 +250,8 @@ class LunaRustBridge {
   static const sceneForCard = _LunaProfileBridge.sceneForCard;
   static const generateSceneDraft = _LunaProfileBridge.generateSceneDraft;
   static const generatePersonaDraft = _LunaProfileBridge.generatePersonaDraft;
+  static const generateQuickCharacterDraft =
+      _LunaProfileBridge.quickCharacterDraft;
   static const updateAppearance = _LunaProfileBridge.updateAppearance;
   static const updateRoleChatBackground =
       _LunaProfileBridge.updateRoleChatBackground;

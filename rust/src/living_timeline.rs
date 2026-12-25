@@ -83,6 +83,8 @@ struct ChatAftereffect {
     condition: CharacterCondition,
     started_at_ms: i64,
     expires_at_ms: i64,
+    #[serde(default)]
+    from_observer: bool,
 }
 
 impl ChatAftereffect {
@@ -207,6 +209,23 @@ pub(crate) struct LiveCharacterState {
     context: LiveContext,
 }
 
+fn normalize_mood_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "" => "平和".into(),
+        "normal" | "available" => "平稳".into(),
+        "neutral" | "calm" => "平静".into(),
+        "relaxed" => "放松".into(),
+        "excited" | "happy" => "开心".into(),
+        "reflective" => "若有所思".into(),
+        "upset" => "有些低落".into(),
+        "tired" => "有点累".into(),
+        "sleepy" | "drowsy" => "犯困".into(),
+        "busy" => "专注".into(),
+        _ => trimmed.chars().take(30).collect(),
+    }
+}
+
 impl LiveCharacterState {
     pub(crate) fn emotion_strength(&self, now_ms: i64) -> u8 {
         self.context
@@ -216,18 +235,20 @@ impl LiveCharacterState {
     }
 
     pub(crate) fn mood_at(&self, now_ms: i64) -> String {
+        let base_mood = normalize_mood_label(&self.mood);
         if let Some(effect) = &self.context.aftereffect {
+            let effect_mood = normalize_mood_label(&effect.mood);
             match effect.strength_at(now_ms) {
-                55..=100 if effect.mood != self.mood => {
-                    return format!("还带着之前的{}，正慢慢回到{}", effect.mood, self.mood);
+                55..=100 if effect_mood != base_mood => {
+                    return format!("还带着之前的{effect_mood}，正慢慢回到{base_mood}");
                 }
-                1..=54 if effect.mood != self.mood => {
-                    return format!("{}，还带一点之前的{}", self.mood, effect.mood);
+                1..=54 if effect_mood != base_mood => {
+                    return format!("{base_mood}，还带一点之前的{effect_mood}");
                 }
                 _ => {}
             }
         }
-        self.mood.clone()
+        base_mood
     }
 
     pub(crate) fn condition_at(&self, now_ms: i64) -> CharacterCondition {
@@ -599,6 +620,15 @@ fn group_scene(
         context,
     };
     // Keep the current readiness, without DM-derived aftereffect wording.
+    // Observer-derived emotional aftereffects are strictly private (never leak to group chat).
+    if projected
+        .context
+        .aftereffect
+        .as_ref()
+        .is_some_and(|effect| effect.from_observer)
+    {
+        projected.context.aftereffect = None;
+    }
     projected.context = LiveContext { condition: projected.condition_at(at), ..Default::default() };
     if !public && awake != group_wake_awake(scene) {
         projected.location = "日常活动范围".into();
@@ -961,6 +991,17 @@ where
         .map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
+pub(crate) fn build_daily_plan_prompt_for_test(
+    card: &CharacterCardDto,
+    role_ctx: &RoleProactiveContext,
+    clock: &LocalClock,
+    weather_summary: &str,
+    offset_minutes: i32,
+) -> (String, String) {
+    build_daily_plan_prompt(card, role_ctx, clock, weather_summary, None, offset_minutes)
+}
+
 fn build_daily_plan_prompt(
     card: &CharacterCardDto,
     role_ctx: &RoleProactiveContext,
@@ -970,12 +1011,12 @@ fn build_daily_plan_prompt(
     offset_minutes: i32,
 ) -> (String, String) {
     let system = "你负责为角色规划今天的弹性生活时间线（4~6个粗粒度自然时段，覆盖00:00到24:00）。\n\
-请严格只输出一个 JSON 对象：{\"slots\":[{\"start\":\"HH:MM\",\"end\":\"HH:MM\",\"label\":\"时段名\",\"location\":\"地点\",\"activity\":\"在做什么\",\"mood\":\"情绪状态\"}]}。\n\
+请严格只输出一个 JSON 对象：{\"slots\":[{\"start\":\"HH:MM\",\"end\":\"HH:MM\",\"label\":\"时段名\",\"location\":\"地点\",\"activity\":\"在做什么\",\"mood\":\"简短中文情绪，如松弛、专注、有点困\",\"availability\":\"available\",\"energy\":\"normal\",\"tone\":\"neutral\"}]}。\n\
 要求：\n\
 1. 必须贴合角色的性格、生活场景（L1）以及今天是工作日还是周末。\n\
 2. 只把角色自己或双方今天的安排融入作息；对方个人的行程不是角色的行程。\n\
-3. 4~6个自然大时段即可（如清晨/上午/午后/傍晚/夜间），不要细碎流水账，不要解释或输出 Markdown 代码块。\\n\
-4. 每段给出忙闲 availability（available/distracted/busy）、精力 energy（low/normal/high）和情绪走向 tone（neutral/excited/reflective/upset）。睡着、刚醒或明显疲惫是 low。".to_string();
+3. 4~6个自然大时段即可（如清晨/上午/午后/傍晚/夜间），不要细碎流水账，不要解释或输出 Markdown 代码块。\n\
+4. mood 字段只写简短自然的中文情绪词（禁止写 normal/neutral 等英文枚举）；忙闲 availability（available/distracted/busy）、精力 energy（low/normal/high）和情绪走向 tone（neutral/excited/reflective/upset）单独填写。睡着、刚醒或明显疲惫时 energy 为 low。".to_string();
 
     let mut lines = vec![
         format!("角色名：{}", card.name.trim()),
@@ -1109,14 +1150,9 @@ pub(crate) fn parse_slots_from_llm(raw: &str, source: PlanSource) -> Option<Vec<
             .chars()
             .take(80)
             .collect::<String>();
-        let mood = item
-            .get("mood")
-            .and_then(Value::as_str)
-            .unwrap_or("平和自然")
-            .trim()
-            .chars()
-            .take(30)
-            .collect::<String>();
+        let mood = normalize_mood_label(
+            item.get("mood").and_then(Value::as_str).unwrap_or("平和自然"),
+        );
         slots.push(TimelineSlot {
             start_minute: start,
             end_minute: end,
@@ -1181,6 +1217,14 @@ pub(crate) fn normalize_slots(slots: &mut Vec<TimelineSlot>) {
     *slots = cleaned;
 }
 
+#[cfg(test)]
+pub(crate) fn fallback_slots_for_test(
+    card: &CharacterCardDto,
+    clock: &LocalClock,
+) -> Vec<TimelineSlot> {
+    fallback_slots(card, clock)
+}
+
 fn fallback_slots(card: &CharacterCardDto, clock: &LocalClock) -> Vec<TimelineSlot> {
     let has_scene = !card.scene.trim().is_empty();
     let home = if has_scene && card.scene.contains("公寓") {
@@ -1189,21 +1233,21 @@ fn fallback_slots(card: &CharacterCardDto, clock: &LocalClock) -> Vec<TimelineSl
         "家里"
     };
     let morning_act = if clock.is_weekend {
-        "睡到自然醒，慢慢赖床刷会手机"
+        "睡到自然醒，慢慢开启周末"
     } else {
         "洗漱吃早饭，准备开始今天的事"
     };
     let afternoon_loc = if clock.is_weekend {
-        "常去的街区咖啡馆"
+        "常去的地方或住处"
     } else if has_scene {
         "日常工作/活动区"
     } else {
-        "手边忙着事"
+        "平时常待的地方"
     };
     let afternoon_act = if clock.is_weekend {
-        "点杯喜欢的饮品散步放空"
+        "处理个人兴趣或出门转转"
     } else {
-        "处理日常正事，抽空喝水歇口气"
+        "处理日常正事，偶尔抽空歇一会儿"
     };
     vec![
         TimelineSlot {
@@ -1211,8 +1255,8 @@ fn fallback_slots(card: &CharacterCardDto, clock: &LocalClock) -> Vec<TimelineSl
             end_minute: 450, // 07:30
             label: "深夜清晨".into(),
             location: home.into(),
-            activity: "夜深休息或刚醒的迷糊时段".into(),
-            mood: "安静放松".into(),
+            activity: "夜深休息，或安静待着".into(),
+            mood: "安静平稳".into(),
             condition: CharacterCondition {
                 energy: Energy::Low,
                 ..Default::default()
@@ -1226,7 +1270,7 @@ fn fallback_slots(card: &CharacterCardDto, clock: &LocalClock) -> Vec<TimelineSl
             label: "上午".into(),
             location: home.into(),
             activity: morning_act.into(),
-            mood: "清醒舒展".into(),
+            mood: "清醒平稳".into(),
             condition: CharacterCondition::default(),
             source: PlanSource::StaticRoutine,
             group_scene: true,
@@ -1258,8 +1302,8 @@ fn fallback_slots(card: &CharacterCardDto, clock: &LocalClock) -> Vec<TimelineSl
             end_minute: 1290, // 21:30
             label: "傍晚".into(),
             location: home.into(),
-            activity: "吃晚饭、散步吹风或看喜欢的内容".into(),
-            mood: "松弛惬意".into(),
+            activity: "吃晚饭、收拾收尾或做点自己的事".into(),
+            mood: "平静松弛".into(),
             condition: CharacterCondition::default(),
             source: PlanSource::StaticRoutine,
             group_scene: true,
@@ -1269,8 +1313,8 @@ fn fallback_slots(card: &CharacterCardDto, clock: &LocalClock) -> Vec<TimelineSl
             end_minute: 1440, // 24:00
             label: "夜间".into(),
             location: home.into(),
-            activity: "洗完澡窝在床边，随时看看手机消息".into(),
-            mood: "温柔黏人".into(),
+            activity: "结束一天的事，休息或随手看看消息".into(),
+            mood: "平静放松".into(),
             condition: CharacterCondition::default(),
             source: PlanSource::StaticRoutine,
             group_scene: true,
@@ -1402,6 +1446,7 @@ pub(crate) fn apply_reactive_replan(
                             condition,
                             started_at_ms: now_ms,
                             expires_at_ms: now_ms + minutes * MINUTE_MS,
+                            from_observer: false,
                         });
                     }
                 }
@@ -1469,7 +1514,49 @@ fn replan_slots(
     }
 }
 
-/// Formats 2–3 concise lines for L3 `@ Depth 0` dynamic user-tail injection.
+/// Records a short-TTL (2h) gentle emotional aftereffect from background observation.
+/// Runs inside the caller's existing SQLite transaction so it stays atomic with memory writes.
+/// Never overrides a newer `ChatMutation` state change or an active non-observer aftereffect,
+/// never mutates slot activities/locations, and marks the aftereffect `from_observer = true`
+/// so it never leaks into group scenes.
+pub(crate) fn record_observer_aftereffect(
+    tx: &Connection,
+    card_id: &str,
+    mood: &str,
+    tone: MoodTone,
+    started_at_ms: i64,
+) -> DbResult<bool> {
+    let clean_mood: String = mood.trim().chars().take(24).collect();
+    if clean_mood.is_empty() || clean_mood.chars().any(char::is_control) {
+        return Ok(false);
+    }
+    let Some(mut live) = read_live(tx, card_id)? else {
+        return Ok(false);
+    };
+    if live.source == PlanSource::ChatMutation && live.updated_at_ms > started_at_ms {
+        return Ok(false);
+    }
+    if let Some(existing) = &live.context.aftereffect {
+        let active = existing.expires_at_ms > started_at_ms;
+        if active && (!existing.from_observer || existing.started_at_ms >= started_at_ms) {
+            return Ok(false);
+        }
+    }
+    live.context.aftereffect = Some(ChatAftereffect {
+        mood: clean_mood,
+        condition: CharacterCondition {
+            tone,
+            ..Default::default()
+        },
+        started_at_ms,
+        expires_at_ms: started_at_ms + 120 * MINUTE_MS,
+        from_observer: true,
+    });
+    write_live(tx, &live)?;
+    Ok(true)
+}
+
+/// Formats 1–2 concise natural sentences for L3 `@ Depth 0` dynamic user-tail injection.
 /// NEVER injected into the static System Prompt.
 pub(crate) fn format_live_timeline_tail(
     now_ms: i64,
@@ -1482,32 +1569,52 @@ pub(crate) fn format_live_timeline_tail(
     let condition = live.condition_at(now_ms);
     let availability = match condition.availability {
         Availability::Available => "有空",
-        Availability::Distracted => "手边有事，偶尔分心",
+        Availability::Distracted => "手边有事",
         Availability::Busy => "正忙",
     };
-    let energy = match condition.energy {
-        Energy::Low => "偏低",
-        Energy::Normal => "平常",
-        Energy::High => "充沛",
+    let loc = live.location.trim();
+    let act = live.activity.trim();
+    let where_doing = if loc.is_empty()
+        || act.starts_with(loc)
+        || act.starts_with(&format!("在{loc}"))
+        || (loc == "家里" && act.contains("在家"))
+    {
+        act.to_owned()
+    } else {
+        format!("在{loc}{act}")
     };
-    let source = match live.source {
-        PlanSource::ChatMutation => "对话更新",
-        PlanSource::MemoryPlan => "计划参考",
-        PlanSource::StaticRoutine | PlanSource::DailyPlan => "作息参考",
-    };
+    let mut meta = vec![availability];
+    match condition.energy {
+        Energy::Low => meta.push("精力偏低"),
+        Energy::Normal => {}
+        Energy::High => meta.push("精力充沛"),
+    }
+    if live.source == PlanSource::ChatMutation {
+        meta.push("刚在对话更新");
+    }
     let mut note = format!(
-        "{}\n当下状态：{source} · {} · {}（{}）｜忙闲：{availability}｜精力：{energy}",
-        clock.label(),
-        live.location,
-        live.activity,
-        live.mood_at(now_ms)
+        "{} {} {} · {where_doing}，状态{}（{}）",
+        clock.local_date,
+        clock.hhmm,
+        clock.weekday_label,
+        live.mood_at(now_ms),
+        meta.join("，"),
     );
     if include_outlook {
+        let mut extras = Vec::new();
         if let Some(next) = plan.slots.get(live.slot_index + 1) {
-            note.push_str(&format!("｜后续计划：{}", next.activity));
+            let next_act = next.activity.trim();
+            if !next_act.is_empty() {
+                extras.push(format!("待会儿打算{next_act}"));
+            }
         }
-        if !plan.weather_summary.trim().is_empty() {
-            note.push_str(&format!("\n天气参考：{}", plan.weather_summary.trim()));
+        let weather = plan.weather_summary.trim();
+        if !weather.is_empty() {
+            extras.push(format!("天气：{weather}"));
+        }
+        if !extras.is_empty() {
+            note.push('\n');
+            note.push_str(&extras.join("；"));
         }
     }
     note

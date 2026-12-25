@@ -204,6 +204,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  QuickPersonaDraftRequestDto
+  dco_decode_box_autoadd_quick_persona_draft_request_dto(dynamic raw);
+
+  @protected
   RecallDirectiveDto dco_decode_box_autoadd_recall_directive_dto(dynamic raw);
 
   @protected
@@ -883,6 +887,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ProviderConfigDto dco_decode_provider_config_dto(dynamic raw);
 
   @protected
+  QuickPersonaDraftRequestDto dco_decode_quick_persona_draft_request_dto(
+    dynamic raw,
+  );
+
+  @protected
+  QuickPersonaDraftResultDto dco_decode_quick_persona_draft_result_dto(
+    dynamic raw,
+  );
+
+  @protected
   ReasoningEffort dco_decode_reasoning_effort(dynamic raw);
 
   @protected
@@ -1146,6 +1160,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PrivateChatTimingDto sse_decode_box_autoadd_private_chat_timing_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  QuickPersonaDraftRequestDto
+  sse_decode_box_autoadd_quick_persona_draft_request_dto(
     SseDeserializer deserializer,
   );
 
@@ -2039,6 +2059,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  QuickPersonaDraftRequestDto sse_decode_quick_persona_draft_request_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  QuickPersonaDraftResultDto sse_decode_quick_persona_draft_result_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ReasoningEffort sse_decode_reasoning_effort(SseDeserializer deserializer);
 
   @protected
@@ -2368,6 +2398,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_private_chat_timing_dto(
     PrivateChatTimingDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_quick_persona_draft_request_dto(
+    QuickPersonaDraftRequestDto self,
     SseSerializer serializer,
   );
 
@@ -3502,6 +3538,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_provider_config_dto(
     ProviderConfigDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_quick_persona_draft_request_dto(
+    QuickPersonaDraftRequestDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_quick_persona_draft_result_dto(
+    QuickPersonaDraftResultDto self,
     SseSerializer serializer,
   );
 

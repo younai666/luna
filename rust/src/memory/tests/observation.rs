@@ -469,3 +469,101 @@ fn explicit_and_local_dates_are_anchored_without_inventing_years_or_weeks() {
         .grounded("请记住我答应后天来交接档案。", TODAY)
         .is_none());
 }
+
+#[test]
+fn unanchored_event_date_drops_only_date_preserving_replaces_and_aftereffect() {
+    use crate::living_timeline::MoodTone;
+    use crate::memory::observer::aftereffect_hint;
+
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    // Turn 1: seed original Saturday bookstore plan so `replaces` has a real target.
+    append(
+        &store,
+        CHAT,
+        CARD,
+        exchange(1, "2026-12-26周六下午去南山路二手书店。", TODAY),
+        10_000,
+    );
+    let plan1 = incremental(&store, CHAT, TODAY);
+    let mut old_entry = fact_entry(1, "书店行程", "2026-12-26周六下午去南山路二手书店。", 4, 0);
+    old_entry["event_date"] = json!("2026-12-26");
+    batch(&store, &plan1, json!([old_entry]), json!([]));
+    let old_id = store
+        .read_with(|db| {
+            Ok(db.query_row(
+                "SELECT note_id FROM memories WHERE card_id=?1 AND topic='书店行程' AND retired=0",
+                [CARD],
+                |r| r.get::<_, String>(0),
+            )?)
+        })
+        .unwrap();
+
+    // Turn 2: reschedule ("周日下午") + high-emotion upset ("主管当众打回") + low-importance note,
+    // all with LLM-inferred event_date values absent from literal user text.
+    let mut next = exchange(2, "去南山路二手书店那事改到周日下午了。", TODAY);
+    next.extend(exchange(
+        3,
+        "刚收到消息主管把我的方案当众打回了，心里很委屈。",
+        TODAY,
+    ));
+    next.extend(exchange(4, "顺手路过买了瓶矿泉水。", TODAY));
+    append(&store, CHAT, CARD, next, 20_000);
+
+    let plan2 = incremental(&store, CHAT, TODAY);
+    let mut reschedule = fact_entry(3, "书店行程", "去南山路二手书店那事改到周日下午了。", 4, 0);
+    reschedule["event_date"] = json!("2026-12-27");
+    reschedule["replaces"] = json!(old_id);
+    reschedule["new_value"] = json!("周日下午");
+
+    let mut upset = fact_entry(5, "方案被打回", "主管把我的方案当众打回了，心里很委屈。", 4, 5);
+    upset["event_date"] = json!("2026-12-04");
+    upset["private"] = json!(true);
+
+    let mut low_val = fact_entry(7, "买水", "顺手路过买了瓶矿泉水。", 2, 0);
+    low_val["event_date"] = json!("2026-12-04");
+
+    let observed = plan2
+        .input()
+        .validate(&json!({"entries": [reschedule, upset, low_val]}).to_string())
+        .unwrap();
+    // Low-value note is still dropped once its unanchored event_date is cleared.
+    assert_eq!(observed.notes.len(), 2, "{:?}", observed.notes);
+
+    let resched_note = observed
+        .notes
+        .iter()
+        .find(|n| n.topic == "书店行程")
+        .unwrap();
+    assert!(resched_note.event_on.is_none());
+    assert_eq!(resched_note.replaces.as_deref(), Some(old_id.as_str()));
+
+    let upset_note = observed
+        .notes
+        .iter()
+        .find(|n| n.topic == "方案被打回")
+        .unwrap();
+    assert!(upset_note.event_on.is_none());
+    assert!(upset_note.is_private);
+    assert_eq!(upset_note.emotion, 5);
+    let (_, tone, _) = aftereffect_hint(&observed.notes).expect("emotion 5 must trigger aftereffect");
+    assert_eq!(tone, MoodTone::Upset);
+
+    store
+        .commit_observation(&plan2, observed, now_ms(), None)
+        .unwrap();
+    // Confirm the old Saturday note was actually superseded by the Sunday reschedule.
+    let live_bookstore: Vec<String> = store
+        .read_with(|db| {
+            let mut stmt = db.prepare(
+                "SELECT content FROM memories WHERE card_id=?1 AND topic='书店行程' AND retired=0",
+            )?;
+            let rows = stmt
+                .query_map([CARD], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .unwrap();
+    assert_eq!(live_bookstore.len(), 1);
+    assert!(live_bookstore[0].contains("周日下午"), "{live_bookstore:?}");
+}

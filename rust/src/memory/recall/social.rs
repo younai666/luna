@@ -41,7 +41,7 @@ pub(super) fn moments(
                 hit.relevance,
                 format!(
                     "{}发的朋友圈：{}",
-                    if own { "你" } else { "用户" },
+                    if own { "你" } else { "对方" },
                     clean(&body, 140)
                 ),
             ));
@@ -128,7 +128,7 @@ pub(in crate::memory) fn search_moments(
             created_ms,
             format!(
                 "[ref: moment:{id}] {date} · {}发的朋友圈：{}",
-                if own { "你" } else { "用户" },
+                if own { "你" } else { "对方" },
                 clean(&body, 140)
             ),
         ));

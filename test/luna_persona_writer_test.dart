@@ -121,6 +121,7 @@ void main() {
       await _edit(tester, PersonaScreen.nameFieldKey, '闻溪');
       await _edit(tester, PersonaScreen.descriptionFieldKey, '海图修复师');
       await _edit(tester, PersonaScreen.promptFieldKey, seed);
+      await _edit(tester, PersonaScreen.relationshipFieldKey, '旧友，熟了才说私事');
       await _edit(tester, PersonaScreen.sceneFieldKey, '旧船坞');
       await _edit(tester, PersonaScreen.chatStyleFieldKey, '声音很轻');
       await _openWriter(tester, PersonaScreen.aiPersonaButtonKey);
@@ -134,6 +135,7 @@ void main() {
           name: '闻溪',
           description: '海图修复师',
           scene: '旧船坞',
+          relationshipBaseline: '旧友，熟了才说私事',
           chatStyle: '声音很轻',
           currentPersona: seed,
           userHint: '保留铜罗盘',
@@ -163,6 +165,10 @@ void main() {
       await tester.tap(find.byKey(PersonaScreen.saveButtonKey));
       await tester.pumpAndSettle();
       expect(LunaRustBridge.characterCard(card.id)?.characterSetting, second);
+      expect(
+        LunaRustBridge.characterCard(card.id)?.relationshipBaseline,
+        '旧友，熟了才说私事',
+      );
       expect(LunaRustBridge.sceneForCard(card.id), '旧船坞');
     },
   );

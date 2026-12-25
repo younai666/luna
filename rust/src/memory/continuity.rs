@@ -86,14 +86,14 @@ pub(super) fn current(
             &mut result.relationship
         };
         if note.id.starts_with("import:") {
-            target.push(note.wire_text());
+            target.push(note.continuity_text());
             continue;
         }
         target.push(format!(
             "{} · {}：{}",
             note.evidence_on,
             label,
-            note.wire_text()
+            note.continuity_text()
         ));
     }
     Ok(result)

@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `build_moment_prompt`, `changed`, `db`, `muted`, `public_self_events`, `publish`, `read_range`, `read`, `remove_comment`, `save`, `slot`, `validate`, `write_draft`
+// These functions are ignored because they are not marked as `pub`: `build_moment_prompt`, `changed`, `db`, `moment_system_prompt`, `muted`, `public_self_events`, `publish`, `read_range`, `read`, `remove_comment`, `save`, `slot`, `validate`, `write_draft`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`
 
 Future<List<MomentDto>> momentsBefore({PlatformInt64? before}) =>

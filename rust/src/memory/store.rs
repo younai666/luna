@@ -12,6 +12,8 @@ mod records;
 mod transfer;
 
 pub(crate) use proactive::{ProactiveMemorySummary, RoleProactiveContext};
+#[cfg(test)]
+pub(crate) use proactive::StoredChatTurn;
 
 use std::fs;
 use std::ops::{Deref, DerefMut};
@@ -29,6 +31,7 @@ use super::expressions::{select as select_expressions, ExpressionCooldowns, Expr
 use super::lifecycle::{Event, State};
 
 pub(super) use history::{background, history, recent_states, visible_threads};
+pub(in crate::memory) use maintenance::portrait_source;
 pub(in crate::memory) use records::{impression, portrait_status, Memory, ROW_FIELDS};
 
 pub(crate) type DbResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;

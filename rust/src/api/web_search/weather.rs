@@ -274,7 +274,7 @@ fn requested_place(query: &str) -> Option<(String, bool)> {
         .unwrap_or(&compact);
     let asks_rain = text.ends_with(['吗', '呢']) || question_mark;
     let text = text.trim_end_matches(['吗', '呢', '呀', '啊']);
-    let place = [
+    const WEATHER_TAILS: &[&str] = &[
         "天气怎么样",
         "天气如何",
         "天气多少度",
@@ -295,11 +295,24 @@ fn requested_place(query: &str) -> Option<(String, bool)> {
         "会下雨",
         "有没有雨",
         "是否下雨",
-    ]
-    .iter()
-    .find_map(|tail| text.strip_suffix(tail))
-    .or_else(|| asks_rain.then(|| text.strip_suffix("下雨")).flatten())?
-    .trim_end_matches('的');
+    ];
+    let has_tail = |s: &str| {
+        WEATHER_TAILS.iter().any(|tail| s.ends_with(tail)) || (asks_rain && s.ends_with("下雨"))
+    };
+    let text = if has_tail(text) {
+        text
+    } else {
+        ZH_TIME
+            .iter()
+            .find_map(|word| text.strip_suffix(word))
+            .map(|s| s.trim_end_matches('的'))
+            .unwrap_or(text)
+    };
+    let place = WEATHER_TAILS
+        .iter()
+        .find_map(|tail| text.strip_suffix(tail))
+        .or_else(|| asks_rain.then(|| text.strip_suffix("下雨")).flatten())?
+        .trim_end_matches('的');
     let place = ZH_TIME
         .iter()
         .find_map(|word| place.strip_prefix(word))
@@ -911,6 +924,9 @@ mod tests {
         }
         for (text, place) in [
             ("今天北京天气怎么样", "北京"),
+            ("杭州天气 今天", "杭州"),
+            ("北京天气 明天", "北京"),
+            ("杭州市 今日天气", "杭州市"),
             ("上海明天会不会下雨？", "上海"),
             ("东京 今天天气 温度", "东京"),
             ("will it rain in New York tomorrow?", "New York"),
