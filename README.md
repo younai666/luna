@@ -1,81 +1,72 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/luna-night.webp">
-  <img width="100%" src="docs/images/luna.webp" alt="Luna · AI character chat for Android. Two cats watch a crescent moon over the city.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/beta030/midnight.webp">
+  <img width="100%" src="docs/images/beta030/twilight.webp" alt="Luna · Two cats talking on a rooftop">
 </picture>
 
 <p align="center">
-  <a href="README_CN.md"><b>简体中文</b></a>　 · 　<a href="https://github.com/younai666/luna/releases/download/v1.0.15/Luna-1.0.15-arm64-v8a.apk"><b>Download APK · 安卓下载</b></a>　 · 　<a href="https://github.com/younai666/luna/releases/tag/v1.0.15">Beta 0.2.1</a>　 · 　<a href="docs/PRIVACY.md">Privacy</a>
-</p>
-
-**Luna is an open-source AI character chat app for Android.** Pick up a conversation from last week, introduce your characters in a group, or call one of them on the walk home. Your chats, memories and Moments live on your phone.
-
-Bring your own text model service. Providers may charge for requests. Voice and image generation are optional.
-
-## A different sky for each chat
-
-The new pink crescent on your home screen opens the same Luna. Inside, give one conversation a sunrise and another the last light on the rooftops. Open a private chat, tap the top-right settings button and choose **Chat background (聊天背景)**. Pick a photo, mix a solid color or return to your global theme.
-
-<p align="center">
-  <a href="docs/images/beta021/chat-dawn.webp"><img width="31%" src="docs/images/beta021/chat-dawn.webp" alt="Private chat against a pink sunrise"></a>
-  <a href="docs/images/beta021/preview.webp"><img width="31%" src="docs/images/beta021/preview.webp" alt="Background settings with a preview of bubbles and the composer"></a>
-  <a href="docs/images/beta021/chat-dusk.webp"><img width="31%" src="docs/images/beta021/chat-dusk.webp" alt="Private chat against a starry sky"></a>
+  <b>AI character chat for Android. Pick up where you left off.</b>
 </p>
 
 <p align="center">
-  Android 15 emulator · Beta 0.2.1<br>Save the wallpapers　<a href="https://raw.githubusercontent.com/younai666/luna/v1.0.15/docs/images/beta021/dawn.webp">Dawn</a>　 · 　<a href="https://raw.githubusercontent.com/younai666/luna/v1.0.15/docs/images/beta021/dusk.webp">Dusk</a>
+  <a href="README_CN.md"><b>简体中文</b></a>　 · 　<a href="docs/releases/v1.0.16.md">Beta 0.3.0</a>　 · 　<a href="https://github.com/younai666/luna/releases/tag/v1.0.16">Download APK · 下载</a>　 · 　<a href="docs/PRIVACY.md">Privacy</a>
 </p>
 
-## Install Luna
+Talk one-on-one, bring characters together in a group, or call one on the walk home. Luna keeps chats, memories and Moments on your phone. You supply the model service. Provider fees may apply.
 
-Android 7.0 or newer · `1.0.15+4025` · Choose **one** APK.
+> [!WARNING]
+> **Beta 0.3.0 is a major rewrite with a breaking storage change.** Before updating, export an encrypted `.luna` backup from **我 → 备份与恢复 → 本地加密备份**. Save it outside the app and keep the password. Install over Beta 0.2.1 without uninstalling. Older builds cannot open the upgraded v27 memory database. Keep your pre-upgrade backup.
 
-| Device | Download | Size |
-| :--- | :--- | ---: |
-| Most Android phones and tablets | **[arm64-v8a](https://github.com/younai666/luna/releases/download/v1.0.15/Luna-1.0.15-arm64-v8a.apk)** | 12.08 MiB |
-| Older 32-bit ARM devices | [armeabi-v7a](https://github.com/younai666/luna/releases/download/v1.0.15/Luna-1.0.15-armeabi-v7a.apk) | 11.22 MiB |
-| x86_64 Android emulators | [x86_64](https://github.com/younai666/luna/releases/download/v1.0.15/Luna-1.0.15-x86_64.apk) | 12.35 MiB |
+## What was the name of that cat who stole socks?
 
-[SHA-256 checksums](https://github.com/younai666/luna/releases/download/v1.0.15/SHA256SUMS.txt) · [Release notes in Chinese](docs/releases/v1.0.15.md) · [All releases](https://github.com/younai666/luna/releases)
+<p align="center">
+  <a href="docs/images/beta030/persona.webp"><img width="32%" src="docs/images/beta030/persona.webp" alt="Character and relationship settings"></a>
+  <a href="docs/images/beta030/memory.webp"><img width="32%" src="docs/images/beta030/memory.webp" alt="Impressions and memories"></a>
+  <a href="docs/images/beta030/search.webp"><img width="32%" src="docs/images/beta030/search.webp" alt="Searching chats for Mochi"></a>
+</p>
 
-**Upgrading?** Export an encrypted `.luna` backup under **Me → Backup & Restore** first. Install over your public build. Keep the old app installed and avoid opening upgraded data with an older version. Luna Preview is a separate app with no automatic migration.
+**Start with a little history.** Write a character’s personality, daily routine and way of speaking. Set how you met in private chat and skip the introductions.
 
-## Your first conversation
+**See what stuck.** Open Memory to review impressions, correct a detail or remove it. Search the original messages when wording matters. The cat was Mochi. The socks are still missing.
 
-1. Open the **Luna** chat. Tap the top-right settings button, then **模型 → 文本模型**. Choose an OpenAI-compatible, Anthropic or Gemini connection. Enter the endpoint, a key if required, and a model.
-2. Return to the chat and say hello. Tap **＋** on the home screen to add a character or start a group.
-3. Want to call? Set up a service and voice under **模型 → 语音模型**. Standard calls also need a text model. Some providers support real-time calls.
+**Bring the outside world in.** Quote a photo in a group, ask a character to read a public page or check trending stories, or compare tomorrow’s weather in two cities.
 
-**What leaves your phone?** Your provider receives the messages, character details, relevant memories and media needed for a request. Search and weather can contact third parties. [Read the data guide](docs/PRIVACY.md) before sharing sensitive information.
+## Install and start a conversation
 
-## The things you can come back to
+Android 7.0+ · `1.0.16+4030` · Choose one APK
 
-**“When did I say that?”** A character can show a few messages from their side of the conversation. The bubbles swap sides, and the words come from your actual chat.
+| Device | APK |
+| --- | --- |
+| Most phones and tablets | **[arm64-v8a](https://github.com/younai666/luna/releases/download/v1.0.16/Luna-1.0.16-arm64-v8a.apk)** |
+| Older 32-bit ARM devices | [armeabi-v7a](https://github.com/younai666/luna/releases/download/v1.0.16/Luna-1.0.16-armeabi-v7a.apk) |
+| x86_64 Android emulators | [x86_64](https://github.com/younai666/luna/releases/download/v1.0.16/Luna-1.0.16-x86_64.apk) |
 
-**“Can you see this?”** Share a photo on a call with a compatible service. After you hang up, one call entry stays in the chat. Keep going by text.
+[SHA-256](https://github.com/younai666/luna/releases/download/v1.0.16/SHA256SUMS.txt) · [All releases](https://github.com/younai666/luna/releases)
 
-**“We met years ago.”** Bring memories into a private chat. Preview them locally, edit individual entries and decide which to keep. Smart organization asks before sending material to your text provider.
+1. Open the **Luna** chat and tap settings at the top right, then **模型 → 文本模型**.
+2. Choose an OpenAI-compatible service, Anthropic or Gemini. Enter the endpoint and required key, select a model and send a message.
+3. Tap **＋** on the home screen to add characters or start a group. Calls need a voice service and voice selection.
+
+Model providers receive context for replies. Web tools send queries or URLs to third parties. Restoring a backup replaces data on the destination device and requires setting up keys again. Luna Preview installs separately and its data stays separate.
 
 <details>
-<summary>See perspective, calls and memory · Beta 0.2.0</summary>
+<summary>Earlier designs and wallpapers · Beta 0.2.0 / 0.2.1</summary>
 
 <p align="center">
-  <a href="docs/images/beta020/perspective.webp"><img width="31%" src="docs/images/beta020/perspective.webp" alt="Character perspective"></a>
-  <a href="docs/images/beta020/call.webp"><img width="31%" src="docs/images/beta020/call.webp" alt="Voice call with captions"></a>
-  <a href="docs/images/beta020/memories.webp"><img width="31%" src="docs/images/beta020/memories.webp" alt="Imported memories"></a>
+  <img width="31%" src="docs/images/beta021/chat-dawn.webp" alt="Dawn">
+  <img width="31%" src="docs/images/beta020/call.webp" alt="Call">
+  <img width="31%" src="docs/images/beta021/chat-dusk.webp" alt="Dusk">
 </p>
 
-Android 15 emulator with fictional data and local test replies.
+[Dawn](docs/images/beta021/dawn.webp) · [Dusk](docs/images/beta021/dusk.webp) · [Perspective](docs/images/beta020/perspective.webp) · [Memory import](docs/images/beta020/memories.webp)
 
 </details>
 
-**Moving phones?** Restoring a backup replaces local data on the destination device. Keep the password safe. Reconnect your providers and opt back into proactive messages after restoring. API keys are excluded.
+## Community and development
 
-## Community & development
+[Issues and ideas](https://github.com/younai666/luna/issues/new/choose) · [Security](SECURITY.md) · [QQ 884866057](docs/images/qq-group-884866057-qr.jpg)
 
-[Report an issue](https://github.com/younai666/luna/issues) · [Security](SECURITY.md) · QQ **884866057** [Show QR code](docs/images/qq-group-884866057-qr.jpg)<br>
-Please remove API keys, private messages and memories from screenshots and reports.
+Use fictional examples in reports. Keep keys, backups and private chats out of public issues.
 
-Flutter UI · Rust storage and model protocols · Kotlin Android integration<br>
-[Contribute](CONTRIBUTING.md) · [Architecture & tests](docs/ARCHITECTURE.md) · [Build guide](docs/HANDOFF.md) · [Development notes](docs/DEV_SUMMARY.md)
+Flutter · Rust · Kotlin　/　[Contributing](CONTRIBUTING.md) · [Architecture and tests](docs/ARCHITECTURE.md) · [Handoff](docs/HANDOFF.md) · [History](docs/DEV_SUMMARY.md) · [GPL-3.0](LICENSE)
 
-[younai666](https://github.com/younai666) · [GPL-3.0](LICENSE) · Third-party components retain their own licenses.
+Third-party components retain their respective licenses.
