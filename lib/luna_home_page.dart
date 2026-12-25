@@ -378,16 +378,19 @@ class _LunaHomePageState extends State<LunaHomePage>
     }
   }
 
-  void _openModelSetup() {
+  Future<void> _openModelSetup() async {
     FocusManager.instance.primaryFocus?.unfocus();
     final cards = LunaRustBridge.personaLibrary.value.cards;
-    Navigator.of(context).push<void>(
+    await Navigator.of(context).push<void>(
       LunaGlassPageRoute<void>(
         builder: (_) => cards.length <= 1
             ? CustomizeScreen(cardId: LunaRustBridge.activeCharacterCard.id)
             : const ModelCollectionScreen(),
       ),
     );
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   void _openRoleChat(String cardId) {

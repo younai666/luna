@@ -266,7 +266,22 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
         if contains_detailed_location(current) || private_search_text(current) {
             return ToolDecision::Blocked("不能使用包含详细地址或隐私信息的定位查询天气。");
         }
-        let Some(place) = public_weather_place(raw_query) else {
+        let place = public_weather_place(raw_query).or_else(|| {
+            if category.as_deref() != Some("weather")
+                || contains_detailed_location(raw_query)
+                || raw_query.contains("天气")
+                || raw_query.to_ascii_lowercase().contains("weather")
+            {
+                return None;
+            }
+            let wrapped = if raw_query.is_ascii() {
+                format!("weather in {raw_query}")
+            } else {
+                format!("{raw_query} 天气")
+            };
+            public_weather_place(&wrapped)
+        });
+        let Some(place) = place else {
             return ToolDecision::Blocked("查询天气需要明确的公开城市或行政区名称。");
         };
         // Authorize the public city from user dialogue, non-private memory, or
