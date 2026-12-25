@@ -36,10 +36,9 @@ class _PerspectiveSnapshot extends StatelessWidget {
               child: Container(
                 constraints: BoxConstraints(maxWidth: width * .73),
                 margin: const EdgeInsets.symmetric(vertical: 3),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 11,
-                  vertical: 7,
-                ),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 7) *
+                    theme.bubbleScale,
                 decoration: BoxDecoration(
                   color: row.isUser
                       ? theme.userBubbleColor
@@ -53,12 +52,12 @@ class _PerspectiveSnapshot extends StatelessWidget {
                             index + 1 < rows.length &&
                             rows[index + 1].isUser == row.isUser,
                       ) *
-                      .68,
+                      (.68 * theme.bubbleScale),
                 ),
                 child: Text(
                   row.text,
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: 13 * theme.messageScale,
                     height: 1.35,
                     color: row.isUser
                         ? theme.userBubbleForeground

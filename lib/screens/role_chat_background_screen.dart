@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:luna/screens/appearance/message_preview.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/luna_secure_vault.dart';
@@ -480,9 +481,8 @@ class _RoleChatBgPreview extends StatelessWidget {
                         children: [
                           Align(
                             alignment: Alignment.centerRight,
-                            child: _bubble(
-                              '晚风好温柔',
-                              effective.userBubbleColor,
+                            child: LunaMessagePreviewBubble(
+                              theme: effective,
                               isUser: true,
                               duration: motion,
                             ),
@@ -490,9 +490,8 @@ class _RoleChatBgPreview extends StatelessWidget {
                           const SizedBox(height: 8),
                           Align(
                             alignment: Alignment.centerLeft,
-                            child: _bubble(
-                              '一起出去走走？',
-                              effective.aiBubbleColor,
+                            child: LunaMessagePreviewBubble(
+                              theme: effective,
                               isUser: false,
                               duration: motion,
                             ),
@@ -554,37 +553,6 @@ class _RoleChatBgPreview extends StatelessWidget {
       ),
     );
   }
-
-  Widget _bubble(
-    String text,
-    Color fill, {
-    required bool isUser,
-    required Duration duration,
-  }) => AnimatedContainer(
-    duration: duration,
-    curve: Curves.fastOutSlowIn,
-    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-    decoration: BoxDecoration(
-      color: fill,
-      borderRadius: BorderRadius.circular(16),
-      border: Border.all(
-        color: LunaColors.bubbleBorder(fill, isUser: isUser),
-        width: 0.6,
-      ),
-    ),
-    child: Builder(
-      builder: (context) => AnimatedDefaultTextStyle(
-        duration: duration,
-        curve: Curves.fastOutSlowIn,
-        style: DefaultTextStyle.of(context).style.copyWith(
-          color: LunaColors.onFill(fill),
-          fontSize: 13.5,
-          fontWeight: FontWeight.w400,
-        ),
-        child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis),
-      ),
-    ),
-  );
 }
 
 class _BgColorChoice extends StatelessWidget {

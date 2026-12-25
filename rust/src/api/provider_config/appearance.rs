@@ -55,6 +55,10 @@ pub(super) fn save_app_settings(settings: AppSettingsDto) -> Result<AppSettingsD
     })
 }
 
+fn normalize_message_font_size(size: u8) -> u8 {
+    size.clamp(12, 22)
+}
+
 pub(super) fn load_appearance_config() -> AppearanceConfigDto {
     lock_state().appearance.clone()
 }
@@ -89,6 +93,7 @@ pub(super) fn save_appearance_config(
             normalize_seed(config.chat_wallpaper_seed)
         },
         custom_color_mask: config.custom_color_mask & VALID_CUSTOM_COLOR_MASK,
+        message_font_size: normalize_message_font_size(config.message_font_size),
     };
     update_state(|guard| {
         guard.appearance = sanitized.clone();
@@ -189,6 +194,7 @@ pub(super) fn migrate_appearance_swatches(appearance: &mut AppearanceConfigDto) 
         normalize_seed(appearance.chat_wallpaper_seed)
     };
     appearance.custom_color_mask &= VALID_CUSTOM_COLOR_MASK;
+    appearance.message_font_size = normalize_message_font_size(appearance.message_font_size);
 
     // Only legacy configurations used aliases for particular swatches. New
     // custom colors may exactly equal one of the retired ARGB values.

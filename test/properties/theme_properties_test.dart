@@ -43,6 +43,7 @@ AppearanceConfigDto _genAppearance(PropertyRandom rng, int _) {
     homeWallpaperSeed: Gen.optionalSeed(rng),
     chatWallpaperSeed: Gen.optionalSeed(rng),
     customColorMask: rng.nextInt(1 << 5),
+    messageFontSize: 12 + rng.nextInt(11),
   );
 }
 
@@ -155,9 +156,7 @@ void main() {
             preferChatWallpaper: true,
           );
 
-          final expectedFallback = cfg.isCustomColor(LunaCustomColorBit.accent)
-              ? Color(cfg.accentColor | 0xFF000000)
-              : LunaColors.sakuraPink;
+          const expectedFallback = LunaColors.sakuraPink;
 
           if (!cfg.monetEnabled) {
             expect(home.source, LunaMonetSource.fallback);

@@ -6609,6 +6609,7 @@ impl SseDecode for crate::api::provider_config::AppearanceConfigDto {
         let mut var_homeWallpaperSeed = <u32>::sse_decode(deserializer);
         let mut var_chatWallpaperSeed = <u32>::sse_decode(deserializer);
         let mut var_customColorMask = <u32>::sse_decode(deserializer);
+        let mut var_messageFontSize = <u8>::sse_decode(deserializer);
         return crate::api::provider_config::AppearanceConfigDto {
             preset_id: var_presetId,
             accent_color: var_accentColor,
@@ -6626,6 +6627,7 @@ impl SseDecode for crate::api::provider_config::AppearanceConfigDto {
             home_wallpaper_seed: var_homeWallpaperSeed,
             chat_wallpaper_seed: var_chatWallpaperSeed,
             custom_color_mask: var_customColorMask,
+            message_font_size: var_messageFontSize,
         };
     }
 }
@@ -11253,6 +11255,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::provider_config::AppearanceCo
             self.home_wallpaper_seed.into_into_dart().into_dart(),
             self.chat_wallpaper_seed.into_into_dart().into_dart(),
             self.custom_color_mask.into_into_dart().into_dart(),
+            self.message_font_size.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -14276,6 +14279,7 @@ impl SseEncode for crate::api::provider_config::AppearanceConfigDto {
         <u32>::sse_encode(self.home_wallpaper_seed, serializer);
         <u32>::sse_encode(self.chat_wallpaper_seed, serializer);
         <u32>::sse_encode(self.custom_color_mask, serializer);
+        <u8>::sse_encode(self.message_font_size, serializer);
     }
 }
 

@@ -127,6 +127,7 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     Color bubbleColor,
     Border? border,
     Color bubbleForeground,
+    LunaResolvedTheme theme,
   ) {
     final bool isStandard =
         LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
@@ -230,11 +231,15 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
                 maxWidth: maxWidth,
                 color: bubbleColor,
                 border: border,
-                radius: outgoing.radius,
+                radius: outgoing.radius * theme.bubbleScale,
+                padding: theme.messagePadding,
                 child: Text(
                   outgoing.text,
                   textWidthBasis: TextWidthBasis.longestLine,
-                  style: _bubbleTextStyle.copyWith(color: bubbleForeground),
+                  style: _bubbleTextStyle.copyWith(
+                    color: bubbleForeground,
+                    fontSize: theme.messageFontSize,
+                  ),
                 ),
               ),
       ),
@@ -335,11 +340,12 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     required Color color,
     required Border? border,
     required BorderRadius? radius,
+    required EdgeInsets padding,
     required Widget? child,
   }) => Container(
     key: key,
     constraints: BoxConstraints(maxWidth: maxWidth),
-    padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 11.0),
+    padding: padding,
     decoration: BoxDecoration(
       color: color,
       border: border,
@@ -349,7 +355,6 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
   );
 
   static const TextStyle _bubbleTextStyle = TextStyle(
-    fontSize: 16.0,
     height: 1.42,
     fontWeight: FontWeight.w400,
     letterSpacing: 0.15,
@@ -417,7 +422,11 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     );
   }
 
-  Widget _buildReplyExcerpt(Color foreground, Color bubbleColor) {
+  Widget _buildReplyExcerpt(
+    Color foreground,
+    Color bubbleColor,
+    LunaResolvedTheme theme,
+  ) {
     final onTap = widget.onJumpToReplySource;
     final bool isStandard =
         LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
@@ -438,7 +447,9 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
         borderRadius: BorderRadius.circular(10),
       ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5.5),
+        padding:
+            const EdgeInsets.symmetric(horizontal: 9, vertical: 5.5) *
+            theme.bubbleScale,
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -456,6 +467,7 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
             Flexible(
               child: LunaReplyExcerpt(
                 source: widget.replySource,
+                fontSize: 13 * theme.messageScale,
                 color: foreground,
               ),
             ),
@@ -514,7 +526,10 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     final emoji = widget.emojiCount > 0;
     final textStyle = emoji
         ? _emojiStyle(widget.emojiCount)
-        : _bubbleTextStyle.copyWith(color: foreground);
+        : _bubbleTextStyle.copyWith(
+            color: foreground,
+            fontSize: resolved.messageFontSize,
+          );
     final Border? border = isStandard
         ? ((overWallpaper || (!message.isUser && resolved.pureBlack))
               ? Border.all(
@@ -529,9 +544,17 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
             width: message.isUser ? 0.5 : 0.6,
           );
     if (message.isRecalled) {
-      return _buildRecalledBubble(maxWidth, bubbleColor, border, foreground);
+      return _buildRecalledBubble(
+        maxWidth,
+        bubbleColor,
+        border,
+        foreground,
+        resolved,
+      );
     }
 
+    final padding = resolved.messagePadding;
+    final radius = widget.borderRadius * resolved.bubbleScale;
     Widget buildBubbleCapsule({Key? key}) {
       final Widget? textChild;
       if (message.voicePath case final path?) {
@@ -550,7 +573,7 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
           style: textStyle,
           initialSelection: widget.initialSelection,
           lockedWidth: widget.lockedTextWidth,
-          maxWidth: math.max(40.0, maxWidth - 32.0),
+          maxWidth: math.max(40.0, maxWidth - padding.horizontal),
           onDismiss: widget.onDismissSelection,
           onReply: widget.onReply,
         );
@@ -558,7 +581,10 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
         textChild = Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            LunaGlyph.handset(color: foreground, size: 16),
+            LunaGlyph.handset(
+              color: foreground,
+              size: resolved.messageFontSize,
+            ),
             const SizedBox(width: 7),
             Flexible(
               child: Text(
@@ -609,12 +635,12 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
       }
       final quote = message.replyToMessageId == null
           ? null
-          : _buildReplyExcerpt(foreground, bubbleColor);
+          : _buildReplyExcerpt(foreground, bubbleColor, resolved);
 
       final Widget capsule = emoji
           ? _emojiFrame(maxWidth, textChild, key: key)
           : _GroupTransition<BorderRadius>(
-              value: widget.borderRadius,
+              value: radius,
               duration: widget.groupMotion,
               lerp: (a, b, t) => BorderRadius.lerp(a, b, t)!,
               child: quote == null
@@ -636,6 +662,7 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
                 color: bubbleColor,
                 border: border,
                 radius: radius,
+                padding: padding,
                 child: child,
               ),
             );
@@ -715,7 +742,7 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
         ],
       );
     }
-    content = _withReplyHighlight(widget.borderRadius, content);
+    content = _withReplyHighlight(radius, content);
     if (message.hasReaction ||
         message.hasGroupReactions ||
         widget.isGroupChat) {

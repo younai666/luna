@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:luna/screens/appearance/message_preview.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/luna_secure_vault.dart';
@@ -129,6 +130,7 @@ class AppearanceScreen extends StatefulWidget {
   static const Key surfaceLiquidGlassKey = Key(
     'luna_surface_style_liquid_glass',
   );
+  static const Key messageSizeKey = Key('luna_theme_message_size');
   static const Key monetSwitchKey = Key('luna_theme_monet_switch');
   static const Key colorStyleButtonKey = Key('luna_theme_color_style');
 
@@ -143,6 +145,8 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
     LunaMonetService.systemAccent,
   ]);
   ({_ColorField field, Color color})? _draft;
+
+  int? _draftMessageSize;
 
   AppearanceConfigDto get _saved => LunaRustBridge.appearanceConfig.value;
 
@@ -314,9 +318,12 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
       builder: (BuildContext context, _) {
         final AppearanceConfigDto saved = _saved;
         final draft = _draft;
-        final AppearanceConfigDto config = draft == null
+        final preview = _draftMessageSize == null
             ? saved
-            : draft.field.withCustomColor(saved, draft.color.toARGB32());
+            : saved.copyWith(messageFontSize: _draftMessageSize);
+        final AppearanceConfigDto config = draft == null
+            ? preview
+            : draft.field.withCustomColor(preview, draft.color.toARGB32());
         final LunaResolvedTheme resolved = LunaThemeResolver.resolve(
           config,
           platformBrightness: platformBrightness,
@@ -485,6 +492,23 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
                                       _ColorField.homeBackground,
                                       config,
                                       resolved,
+                                    ),
+                                    const LunaGlassCardDivider(),
+                                    _MessageSizeRow(
+                                      size: config.messageFontSize,
+                                      onChanged: (value) => setState(() {
+                                        _draftMessageSize = value;
+                                      }),
+                                      onEnd: (value) {
+                                        setState(
+                                          () => _draftMessageSize = null,
+                                        );
+                                        _save(
+                                          _saved.copyWith(
+                                            messageFontSize: value,
+                                          ),
+                                        );
+                                      },
                                     ),
                                     const LunaGlassCardDivider(),
                                     _buildColorRow(

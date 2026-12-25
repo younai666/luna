@@ -7104,8 +7104,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   AppearanceConfigDto dco_decode_appearance_config_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 16)
-      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
+    if (arr.length != 17)
+      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
     return AppearanceConfigDto(
       presetId: dco_decode_String(arr[0]),
       accentColor: dco_decode_u_32(arr[1]),
@@ -7123,6 +7123,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       homeWallpaperSeed: dco_decode_u_32(arr[13]),
       chatWallpaperSeed: dco_decode_u_32(arr[14]),
       customColorMask: dco_decode_u_32(arr[15]),
+      messageFontSize: dco_decode_u_8(arr[16]),
     );
   }
 
@@ -10048,6 +10049,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_homeWallpaperSeed = sse_decode_u_32(deserializer);
     var var_chatWallpaperSeed = sse_decode_u_32(deserializer);
     var var_customColorMask = sse_decode_u_32(deserializer);
+    var var_messageFontSize = sse_decode_u_8(deserializer);
     return AppearanceConfigDto(
       presetId: var_presetId,
       accentColor: var_accentColor,
@@ -10065,6 +10067,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       homeWallpaperSeed: var_homeWallpaperSeed,
       chatWallpaperSeed: var_chatWallpaperSeed,
       customColorMask: var_customColorMask,
+      messageFontSize: var_messageFontSize,
     );
   }
 
@@ -14056,6 +14059,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.homeWallpaperSeed, serializer);
     sse_encode_u_32(self.chatWallpaperSeed, serializer);
     sse_encode_u_32(self.customColorMask, serializer);
+    sse_encode_u_8(self.messageFontSize, serializer);
   }
 
   @protected

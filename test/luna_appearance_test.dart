@@ -52,6 +52,7 @@ const _retired = AppearanceConfigDto(
   homeWallpaperSeed: 0,
   chatWallpaperSeed: 0,
   customColorMask: _allCustomMask,
+  messageFontSize: 16,
 );
 
 const _plane = Key('luna_color_palette_plane');
@@ -847,6 +848,103 @@ void main() {
     expect(paints, greaterThan(initialPaints));
   });
 
+  testWidgets(
+    'message size previews while dragging and saves once on release',
+    (tester) async {
+      final api = await _setup(tester, lunaDefaultAppearance);
+      await _pump(tester, const AppearanceScreen());
+      final slider = find.byKey(AppearanceScreen.messageSizeKey);
+      await _ensureBuilt(tester, slider);
+      await tester.ensureVisible(slider);
+      await tester.pumpAndSettle();
+      final preview = find.byKey(const Key('luna_appearance_user_preview'));
+      final initial = tester.getSize(preview);
+      final input = find.text('发一条消息…');
+      final inputHeight = tester.getSize(input).height;
+      final drag = await tester.startGesture(tester.getCenter(slider));
+      await drag.moveBy(const Offset(180, 0));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Slider>(slider).value, 22);
+      expect(tester.getSize(preview).height, greaterThan(initial.height));
+      expect(tester.getSize(preview).width, greaterThan(initial.width));
+      expect(tester.getSize(input).height, inputHeight);
+      expect(api.writes, isEmpty);
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(
+        api.writes.single,
+        lunaDefaultAppearance.copyWith(messageFontSize: 22),
+      );
+      await _tap(tester, find.byKey(AppearanceScreen.resetButtonKey));
+      expect(api.persisted.messageFontSize, 16);
+    },
+  );
+
+  for (final group in [false, true]) {
+    testWidgets('message size reflows live bubbles and quotes (group=$group)', (
+      tester,
+    ) async {
+      await _setup(tester, lunaDefaultAppearance);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.35;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      tester.view.devicePixelRatio = 2;
+      tester.view.physicalSize = const Size(640, 1440);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.binding.setSurfaceSize(const Size(320, 720));
+      const user = LunaChatMessage(
+        id: 'short',
+        sender: LunaMessageSender.user,
+        text: '你好',
+      );
+      const ai = LunaChatMessage(
+        id: 'long',
+        sender: LunaMessageSender.ai,
+        text: '一段 **加粗文字** 和 `inline code`，在较窄的屏幕上也要自然换行。',
+        replyToMessageId: 'short',
+      );
+      await _pump(
+        tester,
+        Scaffold(
+          body: LunaChatFeed(
+            conversationId: 'size-test',
+            messages: const [user, ai],
+            groupSpeakerFor: group
+                ? (_) => (name: 'Luna', avatarPath: '')
+                : null,
+          ),
+        ),
+      );
+      final short = find.byKey(LunaChatFeed.userBubbleKey(user.id));
+      final long = find.byKey(LunaChatFeed.aiBubbleKey(ai.id));
+      final text = find.descendant(of: short, matching: find.text(user.text));
+      final quote = find.byType(LunaReplyExcerpt);
+      final original = tester.getSize(short);
+      final longHeight = tester.getSize(long).height;
+      for (final size in [22, 12, 16]) {
+        LunaRustBridge.appearanceConfig.value = lunaDefaultAppearance.copyWith(
+          messageFontSize: size,
+        );
+        await tester.pumpAndSettle();
+        expect(tester.widget<Text>(text).style!.fontSize, size);
+        expect(tester.widget<LunaReplyExcerpt>(quote).fontSize, 13 * size / 16);
+        final resized = tester.getSize(short);
+        if (size == 16) {
+          expect(resized, original);
+        } else {
+          expect(resized.width.compareTo(original.width), size.compareTo(16));
+          expect(resized.height.compareTo(original.height), size.compareTo(16));
+          expect(
+            tester.getSize(long).height.compareTo(longHeight),
+            size.compareTo(16),
+          );
+        }
+        expect(tester.getSize(long).width, lessThanOrEqualTo(320 * .78));
+        expect(tester.takeException(), isNull);
+      }
+    });
+  }
+
   testWidgets('chat message and quote text follow their actual bubble fill', (
     tester,
   ) async {
@@ -1001,6 +1099,41 @@ void main() {
       expect(monetOff.seedColor, LunaColors.sakuraPink);
     });
 
+    test('manual accent leaves default surfaces and bubbles unchanged', () {
+      const accent = Color(0xFF4FD1C5);
+      for (final monet in [false, true]) {
+        final config = lunaDefaultAppearance.copyWith(monetEnabled: monet);
+        for (final brightness in Brightness.values) {
+          final base = LunaThemeResolver.resolve(
+            config,
+            platformBrightness: brightness,
+          );
+          final changed = LunaThemeResolver.resolve(
+            config.copyWith(
+              accentColor: accent.toARGB32(),
+              customColorMask: LunaCustomColorBit.accent,
+            ),
+            platformBrightness: brightness,
+          );
+          expect(changed.accentColor, accent);
+          expect(changed.prismTheme.colorScheme.primary, accent);
+          expect(changed.prismTheme.elevatedColorScheme!.primary, accent);
+          expect(changed.prismScheme.onPrimary, LunaColors.onFill(accent));
+          expect(changed.materialTheme.colorScheme.primary, accent);
+          expect(
+            changed.materialTheme.colorScheme.surfaceTint,
+            base.materialTheme.colorScheme.surfaceTint,
+          );
+          expect(changed.materialTheme.textSelectionTheme.cursorColor, accent);
+          expect(changed.seedColor, base.seedColor);
+          expect(changed.homeBackgroundColor, base.homeBackgroundColor);
+          expect(changed.chatBackgroundColor, base.chatBackgroundColor);
+          expect(changed.userBubbleColor, base.userBubbleColor);
+          expect(changed.aiBubbleColor, base.aiBubbleColor);
+        }
+      }
+    });
+
     test('manual overrides win over Monet and restore cleanly when cleared', () {
       const systemSeed = Color(0xFF2196F3);
       final auto = LunaThemeResolver.resolve(
@@ -1150,6 +1283,38 @@ void main() {
       await tester.tap(find.byKey(AppearanceScreen.resetButtonKey));
       await tester.pumpAndSettle();
       expect(api.persisted, lunaDefaultAppearance);
+    });
+
+    testWidgets('changing size with a manual accent skips the theme fade', (
+      tester,
+    ) async {
+      Future<void> pump(int size, int accent) {
+        final theme = LunaThemeResolver.resolve(
+          lunaDefaultAppearance.copyWith(
+            messageFontSize: size,
+            accentColor: accent,
+            customColorMask: LunaCustomColorBit.accent,
+          ),
+          platformBrightness: Brightness.light,
+        );
+        return tester.pumpWidget(
+          MediaQuery(
+            data: const MediaQueryData(size: Size(360, 740)),
+            child: LunaThemeCrossFade(
+              surfaceStyle: theme.surfaceStyle,
+              prismTheme: theme.prismTheme,
+              child: ColoredBox(color: theme.accentColor),
+            ),
+          ),
+        );
+      }
+
+      await pump(16, 0xFF4FD1C5);
+      await pump(22, 0xFF4FD1C5);
+      expect(tester.binding.transientCallbackCount, 0);
+      await pump(22, 0xFF5BB8FF);
+      expect(tester.binding.transientCallbackCount, greaterThan(0));
+      await tester.pumpAndSettle();
     });
 
     testWidgets('LunaPrismHost skips snapshot cross-fade when viewport size is zero', (

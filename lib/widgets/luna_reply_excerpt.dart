@@ -11,11 +11,13 @@ class LunaReplyExcerpt extends StatelessWidget {
     required this.source,
     this.inComposer = false,
     this.color,
+    this.fontSize,
   });
 
   final LunaChatMessage? source;
   final bool inComposer;
   final Color? color;
+  final double? fontSize;
 
   static final _whitespace = RegExp(r'\s+');
 
@@ -80,7 +82,7 @@ class LunaReplyExcerpt extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: foreground,
-              fontSize: inComposer ? 14 : 13,
+              fontSize: fontSize ?? (inComposer ? 14 : 13),
               height: 1.28,
             ),
           ),

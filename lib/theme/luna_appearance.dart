@@ -30,6 +30,7 @@ const lunaDefaultAppearance = AppearanceConfigDto(
   homeWallpaperSeed: 0,
   chatWallpaperSeed: 0,
   customColorMask: 0,
+  messageFontSize: 16,
 );
 
 extension LunaAppearanceConfigExt on AppearanceConfigDto {
@@ -69,6 +70,7 @@ extension LunaAppearanceConfigExt on AppearanceConfigDto {
     int? homeWallpaperSeed,
     int? chatWallpaperSeed,
     int? customColorMask,
+    int? messageFontSize,
   }) => AppearanceConfigDto(
     presetId: presetId ?? this.presetId,
     accentColor: accentColor ?? this.accentColor,
@@ -86,6 +88,7 @@ extension LunaAppearanceConfigExt on AppearanceConfigDto {
     homeWallpaperSeed: homeWallpaperSeed ?? this.homeWallpaperSeed,
     chatWallpaperSeed: chatWallpaperSeed ?? this.chatWallpaperSeed,
     customColorMask: customColorMask ?? this.customColorMask,
+    messageFontSize: messageFontSize ?? this.messageFontSize,
   );
 }
 

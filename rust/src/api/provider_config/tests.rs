@@ -1415,6 +1415,7 @@ fn persisted_state_never_writes_api_key_to_disk() {
         monet_enabled: true,
         home_wallpaper_seed: 0x00446688,
         chat_wallpaper_seed: 0x00112233, // Cleared when chat_bg_image_path is empty
+        message_font_size: 24,
         custom_color_mask: 0xFF,         // Masked to valid 5-bit custom color flags
     })
     .unwrap();
@@ -1428,6 +1429,7 @@ fn persisted_state_never_writes_api_key_to_disk() {
     assert_eq!(saved_appearance.home_wallpaper_seed, 0xFF446688);
     assert_eq!(saved_appearance.chat_wallpaper_seed, 0);
     assert_eq!(saved_appearance.custom_color_mask, 0x1F);
+    assert_eq!(load_appearance_config().message_font_size, 22);
     assert_eq!(load_appearance_config().user_bubble_color, 0xFF143552);
 
     let _ = fs::remove_dir_all(&temp_dir);
@@ -1458,6 +1460,7 @@ fn appearance_new_theme_fields_default_cleanly_on_legacy_json() {
     assert_eq!(legacy.appearance.home_wallpaper_seed, 0);
     assert_eq!(legacy.appearance.chat_wallpaper_seed, 0);
     assert_eq!(legacy.appearance.custom_color_mask, 0);
+    assert_eq!(legacy.appearance.message_font_size, 16);
 }
 
 #[test]

@@ -131,6 +131,7 @@ class LunaResolvedTheme {
     required this.chatBackgroundColor,
     required this.userBubbleColor,
     required this.aiBubbleColor,
+    required this.messageFontSize,
     this.isCustomUserBubble = false,
     this.isCustomAiBubble = false,
   });
@@ -151,6 +152,14 @@ class LunaResolvedTheme {
   final Color chatBackgroundColor;
   final Color userBubbleColor;
   final Color aiBubbleColor;
+  final double messageFontSize;
+
+  double get messageScale =>
+      messageFontSize / lunaDefaultAppearance.messageFontSize;
+  // Let padding and corners grow more slowly than the type on narrow screens.
+  double get bubbleScale => (1 + messageScale) / 2;
+  EdgeInsets get messagePadding =>
+      const EdgeInsets.symmetric(horizontal: 16, vertical: 11) * bubbleScale;
   final bool isCustomUserBubble;
   final bool isCustomAiBubble;
 
@@ -192,6 +201,7 @@ class LunaResolvedTheme {
           other.chatBackgroundColor == chatBackgroundColor &&
           other.userBubbleColor == userBubbleColor &&
           other.aiBubbleColor == aiBubbleColor &&
+          other.messageFontSize == messageFontSize &&
           other.isCustomUserBubble == isCustomUserBubble &&
           other.isCustomAiBubble == isCustomAiBubble;
 
@@ -211,6 +221,7 @@ class LunaResolvedTheme {
     chatBackgroundColor,
     userBubbleColor,
     aiBubbleColor,
+    messageFontSize,
     isCustomUserBubble,
     isCustomAiBubble,
   );
@@ -230,6 +241,7 @@ typedef _ResolvedCacheKey = (
   prism.ColorStyle,
   bool,
   LunaMonetSource,
+  int,
   int,
   int,
   int,
@@ -264,12 +276,11 @@ class LunaThemeResolver {
     Color? systemAccent,
     bool preferChatWallpaper = false,
   }) {
-    if (!config.monetEnabled) {
-      final Color fallback = config.isCustomColor(LunaCustomColorBit.accent)
-          ? Color(config.accentColor | 0xFF000000)
-          : LunaColors.sakuraPink;
-      return (seed: fallback, source: LunaMonetSource.fallback);
-    }
+    const fallback = (
+      seed: LunaColors.sakuraPink,
+      source: LunaMonetSource.fallback,
+    );
+    if (!config.monetEnabled) return fallback;
 
     final int primaryWallpaperSeed = preferChatWallpaper
         ? config.chatWallpaperSeed
@@ -293,10 +304,7 @@ class LunaThemeResolver {
     if (systemAccent != null) {
       return (seed: systemAccent, source: LunaMonetSource.system);
     }
-    final Color fallback = config.isCustomColor(LunaCustomColorBit.accent)
-        ? Color(config.accentColor | 0xFF000000)
-        : LunaColors.sakuraPink;
-    return (seed: fallback, source: LunaMonetSource.fallback);
+    return fallback;
   }
 
   static _CachedSchemeBundle _cachedScheme(
@@ -413,6 +421,7 @@ class LunaThemeResolver {
       chatBg.toARGB32(),
       userBubble.toARGB32(),
       aiBubble.toARGB32(),
+      config.messageFontSize,
       isCustomUserBubble,
       isCustomAiBubble,
     );
@@ -424,13 +433,22 @@ class LunaThemeResolver {
       return cachedResolved;
     }
 
-    final ColorScheme materialScheme = _toMaterialColorScheme(
-      scheme,
-      accentOverride: accent,
-    );
+    // Apply the accent after palette generation so surfaces keep their tint.
+    final prism.ColorScheme accented = accent == scheme.primary
+        ? scheme
+        : scheme.copyWith(
+            primary: accent,
+            onPrimary: LunaColors.onFill(accent),
+          );
+    final prism.ThemeData prismTheme = identical(accented, scheme)
+        ? bundle.prismTheme
+        : prism.ThemeData(
+            colorScheme: accented,
+            elevatedColorScheme: accented.elevated,
+          );
     final ThemeData materialTheme = buildLunaTheme(
       accentColor: accent,
-      colorScheme: materialScheme,
+      colorScheme: _toMaterialColorScheme(accented),
       scaffoldBackgroundColor: homeBg,
     );
 
@@ -443,14 +461,15 @@ class LunaThemeResolver {
       monetEnabled: config.monetEnabled,
       monetSource: seedInfo.source,
       seedColor: seedInfo.seed,
-      prismScheme: scheme,
-      prismTheme: bundle.prismTheme,
+      prismScheme: accented,
+      prismTheme: prismTheme,
       materialTheme: materialTheme,
       accentColor: accent,
       homeBackgroundColor: homeBg,
       chatBackgroundColor: chatBg,
       userBubbleColor: userBubble,
       aiBubbleColor: aiBubble,
+      messageFontSize: config.messageFontSize.toDouble(),
       isCustomUserBubble: isCustomUserBubble,
       isCustomAiBubble: isCustomAiBubble,
     );
@@ -461,17 +480,11 @@ class LunaThemeResolver {
     return resolved;
   }
 
-  static ColorScheme _toMaterialColorScheme(
-    prism.ColorScheme s, {
-    required Color accentOverride,
-  }) {
-    final Color onPrimary = accentOverride == s.primary
-        ? s.onPrimary
-        : LunaColors.onFill(accentOverride);
+  static ColorScheme _toMaterialColorScheme(prism.ColorScheme s) {
     return ColorScheme(
       brightness: s.brightness,
-      primary: accentOverride,
-      onPrimary: onPrimary,
+      primary: s.primary,
+      onPrimary: s.onPrimary,
       primaryContainer: s.primaryContainer,
       onPrimaryContainer: s.onPrimaryContainer,
       primaryFixed: s.primaryFixed,
@@ -515,7 +528,7 @@ class LunaThemeResolver {
       inverseSurface: s.inverseSurface,
       onInverseSurface: s.onInverseSurface,
       inversePrimary: s.inversePrimary,
-      surfaceTint: accentOverride,
+      surfaceTint: s.surfaceTint,
     );
   }
 
@@ -639,7 +652,7 @@ class _LunaThemeCrossFadeState extends State<LunaThemeCrossFade>
   @override
   void didUpdateWidget(covariant LunaThemeCrossFade oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.prismTheme != widget.prismTheme ||
+    if (oldWidget.prismTheme.colorScheme != widget.prismTheme.colorScheme ||
         oldWidget.surfaceStyle != widget.surfaceStyle) {
       _capture();
     }

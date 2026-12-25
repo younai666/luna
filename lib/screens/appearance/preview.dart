@@ -109,8 +109,6 @@ class _ThemeLivePreview extends StatelessWidget {
                           );
                     final prism.ColorScheme chatScheme =
                         effectiveChat.prismScheme;
-                    final Color userFill = effectiveChat.userBubbleColor;
-                    final Color aiFill = effectiveChat.aiBubbleColor;
                     final Color accent = effectiveChat.accentColor;
                     final Color inputFill = isLiquid
                         ? ((light?.light ?? LunaColors.isLight(chatColor))
@@ -173,9 +171,8 @@ class _ThemeLivePreview extends StatelessWidget {
                                 children: <Widget>[
                                   Align(
                                     alignment: Alignment.centerRight,
-                                    child: _bubble(
-                                      '晚风好温柔',
-                                      userFill,
+                                    child: LunaMessagePreviewBubble(
+                                      theme: effectiveChat,
                                       isUser: true,
                                       duration: motion,
                                     ),
@@ -183,9 +180,8 @@ class _ThemeLivePreview extends StatelessWidget {
                                   const SizedBox(height: 8),
                                   Align(
                                     alignment: Alignment.centerLeft,
-                                    child: _bubble(
-                                      '一起出去走走？',
-                                      aiFill,
+                                    child: LunaMessagePreviewBubble(
+                                      theme: effectiveChat,
                                       isUser: false,
                                       duration: motion,
                                     ),
@@ -258,32 +254,4 @@ class _ThemeLivePreview extends StatelessWidget {
       ),
     );
   }
-
-  Widget _bubble(
-    String text,
-    Color fill, {
-    required bool isUser,
-    required Duration duration,
-  }) => AnimatedContainer(
-    key: Key(
-      isUser ? 'luna_appearance_user_preview' : 'luna_appearance_ai_preview',
-    ),
-    duration: duration,
-    curve: Curves.fastOutSlowIn,
-    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-    decoration: BoxDecoration(
-      color: fill,
-      borderRadius: BorderRadius.circular(16),
-      border: Border.all(
-        color: LunaColors.bubbleBorder(fill, isUser: isUser),
-        width: 0.6,
-      ),
-    ),
-    child: AnimatedDefaultTextStyle(
-      duration: duration,
-      curve: Curves.fastOutSlowIn,
-      style: TextStyle(color: LunaColors.onFill(fill), fontSize: 13.5),
-      child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis),
-    ),
-  );
 }

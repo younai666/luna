@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `anthropic_budget_tokens`, `append_user_identity_fields`, `append_user_identity`, `as_base_api_protocol`, `as_wire_str`, `clean_nickname`, `default_accent_color`, `default_ai_bubble_color`, `default_background_color`, `default_base_url`, `default_base_url`, `default_character_card_id`, `default_color_style`, `default_monet_enabled`, `default_persona_name`, `default_preset_id`, `default_surface_style`, `default_theme_mode`, `default_user_bubble_color`, `display_name`, `display_name`, `gemini_thinking_budget`, `openai_wire_value`, `save_user_gender`, `save_user_nickname`, `user_gender`, `user_nickname`, `valid_user_gender`
+// These functions are ignored because they are not marked as `pub`: `anthropic_budget_tokens`, `append_user_identity_fields`, `append_user_identity`, `as_base_api_protocol`, `as_wire_str`, `clean_nickname`, `default_accent_color`, `default_ai_bubble_color`, `default_background_color`, `default_base_url`, `default_base_url`, `default_character_card_id`, `default_color_style`, `default_message_font_size`, `default_monet_enabled`, `default_persona_name`, `default_preset_id`, `default_surface_style`, `default_theme_mode`, `default_user_bubble_color`, `display_name`, `display_name`, `gemini_thinking_budget`, `openai_wire_value`, `save_user_gender`, `save_user_nickname`, `user_gender`, `user_nickname`, `valid_user_gender`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Initializes Rust's local non-sensitive configuration directory and loads saved state.
@@ -341,6 +341,7 @@ class AppearanceConfigDto {
   final int homeWallpaperSeed;
   final int chatWallpaperSeed;
   final int customColorMask;
+  final int messageFontSize;
 
   const AppearanceConfigDto({
     required this.presetId,
@@ -359,6 +360,7 @@ class AppearanceConfigDto {
     required this.homeWallpaperSeed,
     required this.chatWallpaperSeed,
     required this.customColorMask,
+    required this.messageFontSize,
   });
 
   static Future<AppearanceConfigDto> default_() =>
@@ -381,7 +383,8 @@ class AppearanceConfigDto {
       monetEnabled.hashCode ^
       homeWallpaperSeed.hashCode ^
       chatWallpaperSeed.hashCode ^
-      customColorMask.hashCode;
+      customColorMask.hashCode ^
+      messageFontSize.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -403,7 +406,8 @@ class AppearanceConfigDto {
           monetEnabled == other.monetEnabled &&
           homeWallpaperSeed == other.homeWallpaperSeed &&
           chatWallpaperSeed == other.chatWallpaperSeed &&
-          customColorMask == other.customColorMask;
+          customColorMask == other.customColorMask &&
+          messageFontSize == other.messageFontSize;
 }
 
 /// Structured AI roleplay character card (inspired by AAswordman/Operit CharacterCard,

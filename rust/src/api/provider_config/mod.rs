@@ -528,6 +528,12 @@ pub struct AppearanceConfigDto {
     pub chat_wallpaper_seed: u32,
     #[serde(default)]
     pub custom_color_mask: u32,
+    #[serde(default = "default_message_font_size")]
+    pub message_font_size: u8,
+}
+
+fn default_message_font_size() -> u8 {
+    16
 }
 
 fn default_preset_id() -> String {
@@ -585,6 +591,7 @@ impl Default for AppearanceConfigDto {
             home_wallpaper_seed: 0,
             chat_wallpaper_seed: 0,
             custom_color_mask: 0,
+            message_font_size: default_message_font_size(),
         }
     }
 }

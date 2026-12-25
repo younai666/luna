@@ -397,6 +397,78 @@ class _SurfaceStyleCard extends StatelessWidget {
   }
 }
 
+class _MessageSizeRow extends StatelessWidget {
+  const _MessageSizeRow({
+    required this.size,
+    required this.onChanged,
+    required this.onEnd,
+  });
+
+  final int size;
+  final ValueChanged<int> onChanged;
+  final ValueChanged<int> onEnd;
+
+  @override
+  Widget build(BuildContext context) {
+    final foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final accent = LunaColors.accentOnGlass(
+      context,
+      LunaThemeScope.of(context).accentColor,
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+      child: Row(
+        children: [
+          LunaGlyph.chatTab(size: 20, color: foreground),
+          const SizedBox(width: 12),
+          Text(
+            '消息字号',
+            style: TextStyle(
+              color: foreground,
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          Expanded(
+            child: Semantics(
+              label: '消息字号',
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 4,
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 8,
+                  ),
+                  showValueIndicator: ShowValueIndicator.never,
+                ),
+                child: Slider(
+                  key: AppearanceScreen.messageSizeKey,
+                  activeColor: accent,
+                  inactiveColor: foreground.withValues(alpha: 0.16),
+                  min: 12,
+                  max: 22,
+                  divisions: 10,
+                  value: size.toDouble(),
+                  semanticFormatterCallback: (value) => '${value.round()}',
+                  onChanged: (value) => onChanged(value.round()),
+                  onChangeEnd: (value) => onEnd(value.round()),
+                ),
+              ),
+            ),
+          ),
+          Text(
+            '$size',
+            style: TextStyle(
+              color: foreground,
+              fontSize: 15,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _ThemeToggleRow extends StatelessWidget {
   const _ThemeToggleRow({
     required this.switchKey,
