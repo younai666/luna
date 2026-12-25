@@ -188,15 +188,15 @@ fn unscoped(keywords: &str) -> SearchQuery {
 fn only_the_appropriate_locale_gets_a_regional_fallback() {
     use SearchEngine::*;
     let chinese = select_engine_plan(&unscoped("安阳甲骨文简介"));
-    assert_eq!(chinese[0], &[BingCn, Baidu, BraveHtml]);
-    assert_eq!(chinese[1], &[SogouHtml, ChineseReference, WikipediaApi]);
+    assert_eq!(chinese[0], &[BingCn, TavilyKeyless, BraveHtml]);
+    assert_eq!(chinese[1], &[Baidu, SogouHtml, ChineseReference]);
     assert_eq!(chinese.last().copied(), Some(&[So360Html][..]));
     assert!(!chinese.iter().any(|wave| wave.contains(&YahooJpHtml)));
     for query in ["今天最新AI新闻", "今天中国的热点新闻", "今天苹果发布会"] {
         let waves = select_engine_plan(&unscoped(query));
         assert_eq!(
             waves[0],
-            &[BingNewsZh, GoogleNewsRssZh, BraveHtml],
+            &[BingNewsZh, GoogleNewsRssZh, TavilyKeyless],
             "{query}"
         );
         assert_eq!(waves.last().copied(), Some(&[So360Html][..]));

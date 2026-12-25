@@ -4,14 +4,68 @@ use tokio::task::JoinSet;
 use url::{form_urlencoded, Url};
 
 use super::{
-    cache_request, is_engine_ready, mark_engine_outcome, parsers, ranking, result_formats,
-    transport, FailureKind, SearchEngine, SearchQuery, WebSearchHit, MAX_ARTICLE_CHARS,
+    ai_engines, cache_request, is_engine_ready, mark_engine_outcome, parsers, platforms, ranking,
+    result_formats, transport, x_channel, FailureKind, SearchEngine, SearchQuery, WebSearchHit,
+    MAX_ARTICLE_CHARS,
 };
 
 const LOCAL_ARTICLE_BUDGET: Duration = Duration::from_millis(1_600);
 const READER_BUDGET: Duration = Duration::from_millis(2_800);
 const MIN_READER_BUDGET: Duration = Duration::from_millis(650);
+const MIN_EXA_FETCH_BUDGET: Duration = Duration::from_millis(900);
 const READER_BODY_BYTES: usize = 64 * 1024;
+const RAW_ARTICLE_CACHE_CHARS: usize = 8_000;
+pub(crate) const DEFAULT_READ_URL_CHARS: usize = 3_600;
+
+#[flutter_rust_bridge::frb(ignore)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ReadMode {
+    #[default]
+    Auto,
+    Post,
+    Thread,
+    Comments,
+}
+
+impl ReadMode {
+    pub(crate) fn from_str_name(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "post" => Self::Post,
+            "thread" => Self::Thread,
+            "comments" => Self::Comments,
+            _ => Self::Auto,
+        }
+    }
+
+    fn as_x_mode(self) -> x_channel::XReadMode {
+        match self {
+            Self::Auto => x_channel::XReadMode::Auto,
+            Self::Post => x_channel::XReadMode::Post,
+            Self::Thread => x_channel::XReadMode::Thread,
+            Self::Comments => x_channel::XReadMode::Comments,
+        }
+    }
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReadUrlRequest {
+    pub url: Url,
+    pub mode: ReadMode,
+    pub focus: Option<String>,
+    pub max_chars: usize,
+}
+
+impl ReadUrlRequest {
+    pub(crate) fn default_for(url: Url) -> Self {
+        Self {
+            url,
+            mode: ReadMode::Auto,
+            focus: None,
+            max_chars: DEFAULT_READ_URL_CHARS,
+        }
+    }
+}
 
 pub(super) fn article_request_allowed(url: &Url) -> bool {
     url.as_str().len() <= 2_048
@@ -24,12 +78,24 @@ pub(super) fn article_request_allowed(url: &Url) -> bool {
         && !url.query_pairs().any(|(key, value)| {
             sensitive_label(&key)
                 || value.contains("://")
-                || value.contains('@')
+                || looks_like_email_value(&value)
                 || value.starts_with("sk-")
         })
         && !url.path_segments().into_iter().flatten().any(|segment| {
             form_urlencoded::parse(segment.as_bytes()).any(|(key, _)| sensitive_label(&key))
         })
+}
+
+fn looks_like_email_value(value: &str) -> bool {
+    let Some((local, domain)) = value.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
 }
 
 fn sensitive_label(input: &str) -> bool {
@@ -44,8 +110,7 @@ fn sensitive_label(input: &str) -> bool {
         || label.ends_with("password")
         || matches!(
             label.as_str(),
-            "key"
-                | "apikey"
+            "apikey"
                 | "auth"
                 | "authorization"
                 | "secret"
@@ -57,8 +122,6 @@ fn sensitive_label(input: &str) -> bool {
                 | "session"
                 | "sessionid"
                 | "sid"
-                | "code"
-                | "ticket"
                 | "credential"
                 | "credentials"
                 | "oauth"
@@ -66,8 +129,6 @@ fn sensitive_label(input: &str) -> bool {
                 | "reset"
                 | "resetpassword"
                 | "invitation"
-                | "invite"
-                | "private"
                 | "jwt"
                 | "redirect"
                 | "redirecturl"
@@ -75,11 +136,9 @@ fn sensitive_label(input: &str) -> bool {
                 | "returnurl"
                 | "sharekey"
                 | "passcode"
-                | "account"
                 | "email"
                 | "phone"
                 | "refreshtoken"
-                | "policy"
                 | "keypairid"
         )
 }
@@ -94,7 +153,32 @@ pub(crate) fn public_article_url(raw: &str) -> Option<Url> {
 }
 
 pub(crate) async fn read_url_silently(url: &Url) -> Vec<WebSearchHit> {
-    read_url_silently_bounded(url, Instant::now() + super::SEARCH_BUDGET).await
+    read_url_request_silently(&ReadUrlRequest::default_for(url.clone())).await
+}
+
+pub(crate) async fn read_url_request_silently(req: &ReadUrlRequest) -> Vec<WebSearchHit> {
+    let deadline = Instant::now() + super::SEARCH_BUDGET;
+    let key = format!("article|{:?}|{}", req.mode, req.url);
+    let mut hits = tokio::time::timeout_at(
+        deadline.into(),
+        cache_request(key, false, |cutoff| {
+            let url = req.url.clone();
+            let mode = req.mode;
+            async move {
+                read_article_dispatched(url, mode, RAW_ARTICLE_CACHE_CHARS, deadline.min(cutoff))
+                    .await
+                    .into_iter()
+                    .collect()
+            }
+        }),
+    )
+    .await
+    .unwrap_or_default();
+    let max_chars = req.max_chars.clamp(800, RAW_ARTICLE_CACHE_CHARS);
+    for hit in &mut hits {
+        apply_focus_and_budget(hit, req.focus.as_deref(), max_chars);
+    }
+    hits
 }
 
 pub(super) async fn enrich_top_articles(
@@ -158,8 +242,8 @@ pub(super) async fn enrich_top_articles(
 async fn read_url_silently_bounded(url: &Url, deadline: Instant) -> Vec<WebSearchHit> {
     tokio::time::timeout_at(
         deadline.into(),
-        cache_request(format!("article|{url}"), false, |cutoff| async move {
-            read_article(url.clone(), deadline.min(cutoff))
+        cache_request(format!("article|Auto|{url}"), false, |cutoff| async move {
+            read_article_dispatched(url.clone(), ReadMode::Auto, MAX_ARTICLE_CHARS, deadline.min(cutoff))
                 .await
                 .into_iter()
                 .collect()
@@ -169,7 +253,38 @@ async fn read_url_silently_bounded(url: &Url, deadline: Instant) -> Vec<WebSearc
     .unwrap_or_default()
 }
 
-async fn read_article(url: Url, deadline: Instant) -> Option<WebSearchHit> {
+async fn read_article_dispatched(
+    url: Url,
+    mode: ReadMode,
+    limit_chars: usize,
+    deadline: Instant,
+) -> Option<WebSearchHit> {
+    // Structured zero-login platform readers run first when the URL matches.
+    if let Some(x_target) = x_channel::parse_x_url(&url) {
+        if let Ok(hit) = x_channel::read_x_target(&url, &x_target, mode.as_x_mode(), deadline).await
+        {
+            return Some(hit);
+        }
+    }
+    if let Some(platform_target) = platforms::detect_platform_target(&url) {
+        match platforms::read_platform_target(&url, &platform_target, deadline).await {
+            Ok(hit) => return Some(hit),
+            Err(FailureKind::HardWall)
+                if matches!(platform_target, platforms::PlatformTarget::RedditPost) =>
+            {
+                return None;
+            }
+            Err(_) => {}
+        }
+    }
+    read_article_generic(url, limit_chars, deadline).await
+}
+
+async fn read_article_generic(
+    url: Url,
+    limit_chars: usize,
+    deadline: Instant,
+) -> Option<WebSearchHit> {
     let local_deadline = deadline.min(Instant::now() + LOCAL_ARTICLE_BUDGET);
     let local = transport::fetch_article(
         url.as_str(),
@@ -177,15 +292,25 @@ async fn read_article(url: Url, deadline: Instant) -> Option<WebSearchHit> {
         transport::MAX_SEARCH_BODY_BYTES,
     )
     .await;
-    resolve_article(local, |resolved| async move {
-        let reader = SearchEngine::JinaReader;
-        let now = Instant::now();
-        if deadline.saturating_duration_since(now) < MIN_READER_BUDGET
-            || !is_engine_ready(reader, now)
-        {
+    let Ok((resolved, page)) = local else {
+        return None;
+    };
+    if let Some(page) = page.as_deref() {
+        if access_gate_title(page) {
             return None;
         }
-        // Only relay a destination reached through the guarded direct connector.
+        if let Some(article) = parse_local_bounded(&resolved, page, limit_chars) {
+            if !platforms::is_reddit_block_page(&resolved, &article.snippet) {
+                return Some(article);
+            }
+            return None;
+        }
+    }
+    // Tier 2: Jina Reader (same-origin verified, anti-bot filtered).
+    let now = Instant::now();
+    if deadline.saturating_duration_since(now) >= MIN_READER_BUDGET
+        && is_engine_ready(SearchEngine::JinaReader, now)
+    {
         let reader_url = format!("https://r.jina.ai/{resolved}");
         let response = transport::fetch_reader(
             &reader_url,
@@ -194,19 +319,47 @@ async fn read_article(url: Url, deadline: Instant) -> Option<WebSearchHit> {
         )
         .await;
         let article = match response {
-            Ok(raw) => parse_reader(&resolved, &raw).ok_or(FailureKind::SilentEmpty),
+            Ok(raw) => {
+                if let Some(hit) = parse_reader_bounded(&resolved, &raw, limit_chars) {
+                    if platforms::is_reddit_block_page(&resolved, &hit.snippet) {
+                        mark_engine_outcome(SearchEngine::JinaReader, Ok(()), Instant::now());
+                        return None;
+                    }
+                    Ok(hit)
+                } else {
+                    Err(FailureKind::SilentEmpty)
+                }
+            }
             Err(error) => Err(error),
         };
         mark_engine_outcome(
-            reader,
+            SearchEngine::JinaReader,
             article.as_ref().map(|_| ()).map_err(|error| *error),
             Instant::now(),
         );
-        article.ok()
-    })
-    .await
+        if let Ok(hit) = article {
+            return Some(hit);
+        }
+    }
+    // Tier 3: Exa `web_fetch_exa` fallback for reached public pages with JS shells or anti-bot walls.
+    let now = Instant::now();
+    if deadline.saturating_duration_since(now) >= MIN_EXA_FETCH_BUDGET
+        && is_engine_ready(SearchEngine::ExaMcp, now)
+    {
+        let res = ai_engines::fetch_exa_article(&resolved, limit_chars, deadline).await;
+        mark_engine_outcome(
+            SearchEngine::ExaMcp,
+            res.as_ref().map(|_| ()).map_err(|e| *e),
+            Instant::now(),
+        );
+        if let Ok(hit) = res {
+            return Some(hit);
+        }
+    }
+    None
 }
 
+#[cfg(test)]
 async fn resolve_article<F>(
     local: Result<(Url, Option<String>), FailureKind>,
     reader: impl FnOnce(Url) -> F,
@@ -219,7 +372,7 @@ where
         if access_gate_title(page) {
             return None;
         }
-        if let Some(article) = parse_local(&url, page) {
+        if let Some(article) = parse_local_bounded(&url, page, MAX_ARTICLE_CHARS) {
             return Some(article);
         }
     }
@@ -252,7 +405,7 @@ fn access_gate_title(page: &str) -> bool {
     })
 }
 
-fn parse_local(url: &Url, page: &str) -> Option<WebSearchHit> {
+fn parse_local_bounded(url: &Url, page: &str, max_chars: usize) -> Option<WebSearchHit> {
     let (title, snippet, pub_date) = if page
         .trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}')
         .starts_with('<')
@@ -261,11 +414,11 @@ fn parse_local(url: &Url, page: &str) -> Option<WebSearchHit> {
             .map(|title| result_formats::clean_snippet(title, 140));
         (
             title,
-            parsers::article_excerpt(page)?,
+            parsers::article_excerpt_bounded(page, max_chars)?,
             parsers::publication_date(page, ""),
         )
     } else {
-        (None, excerpt_text(page)?, None)
+        (None, excerpt_text_bounded(page, max_chars)?, None)
     };
     Some(WebSearchHit {
         title: title
@@ -278,7 +431,12 @@ fn parse_local(url: &Url, page: &str) -> Option<WebSearchHit> {
     })
 }
 
+#[cfg(test)]
 fn parse_reader(url: &Url, raw: &str) -> Option<WebSearchHit> {
+    parse_reader_bounded(url, raw, MAX_ARTICLE_CHARS)
+}
+
+fn parse_reader_bounded(url: &Url, raw: &str, max_chars: usize) -> Option<WebSearchHit> {
     let (headers, content) = raw.split_once("Markdown Content:")?;
     let field = |name| {
         headers
@@ -312,20 +470,20 @@ fn parse_reader(url: &Url, raw: &str) -> Option<WebSearchHit> {
         .join("\n");
     Some(WebSearchHit {
         title,
-        snippet: excerpt_text(&pieces)?,
+        snippet: excerpt_text_bounded(&pieces, max_chars)?,
         url: url.to_string(),
         pub_date: field("Published Time:").and_then(parsers::display_date),
         source: "jina_reader",
     })
 }
 
-fn excerpt_text(text: &str) -> Option<String> {
+fn excerpt_text_bounded(text: &str, max_chars: usize) -> Option<String> {
     let excerpt: String = text
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
-        .take(MAX_ARTICLE_CHARS)
+        .take(max_chars)
         .collect();
     (excerpt
         .chars()
@@ -334,6 +492,85 @@ fn excerpt_text(text: &str) -> Option<String> {
         .count()
         >= 85)
         .then_some(excerpt)
+}
+
+/// Zero-latency local focus extraction: preserves the opening ~30% lead and fills
+/// remaining budget with the highest-scoring paragraphs in original document order.
+pub(super) fn apply_focus_and_budget(
+    hit: &mut WebSearchHit,
+    focus: Option<&str>,
+    max_chars: usize,
+) {
+    let total_chars = hit.snippet.chars().count();
+    if total_chars <= max_chars {
+        return;
+    }
+    let Some(tokens) = focus
+        .map(ranking::extract_subject_tokens)
+        .filter(|t| !t.is_empty())
+    else {
+        let mut clipped: String = hit.snippet.chars().take(max_chars.saturating_sub(24)).collect();
+        clipped.push_str(&format!("\n[节选：原文约 {total_chars} 字]"));
+        hit.snippet = clipped;
+        return;
+    };
+    let paragraphs: Vec<&str> = hit
+        .snippet
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if paragraphs.len() <= 2 {
+        let mut clipped: String = hit.snippet.chars().take(max_chars.saturating_sub(24)).collect();
+        clipped.push_str(&format!("\n[节选：原文约 {total_chars} 字]"));
+        hit.snippet = clipped;
+        return;
+    }
+    let lead_budget = (max_chars * 3) / 10;
+    let body_reserve = 32usize;
+    let usable = max_chars.saturating_sub(body_reserve);
+    let mut picked = std::collections::BTreeSet::new();
+    let mut used = 0usize;
+    for (idx, p) in paragraphs.iter().enumerate() {
+        let len = p.chars().count() + 2;
+        if idx == 0 || used + len <= lead_budget {
+            picked.insert(idx);
+            used += len;
+        } else {
+            break;
+        }
+    }
+    let mut scored: Vec<(usize, usize)> = paragraphs
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| !picked.contains(idx))
+        .map(|(idx, p)| {
+            let score = tokens
+                .iter()
+                .filter(|tok| ranking::contains_subject(p, tok))
+                .count();
+            (idx, score)
+        })
+        .filter(|(_, score)| *score > 0)
+        .collect();
+    scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    for (idx, _) in scored {
+        let len = paragraphs[idx].chars().count() + 2;
+        if used + len <= usable {
+            picked.insert(idx);
+            used += len;
+        }
+    }
+    let mut out = picked
+        .into_iter()
+        .map(|idx| paragraphs[idx])
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if out.chars().count() > usable {
+        out = out.chars().take(usable).collect();
+    }
+    out.push_str(&format!("\n[节选：已围绕焦点筛选，原文约 {total_chars} 字]"));
+    hit.snippet = out;
 }
 
 fn label(url: &Url) -> String {
@@ -443,5 +680,38 @@ mod tests {
         )
         .await
         .is_none());
+    }
+
+    #[test]
+    fn landing_page_fallback_reads_homepage_and_focus_crops_in_order() {
+        let home_url = public_article_url("https://www.rust-lang.org/").unwrap();
+        let homepage = r#"<!doctype html><html><head>
+            <title>Rust Programming Language</title>
+            <meta name="description" content="A language empowering everyone to build reliable and efficient software.">
+        </head><body>
+            <header><nav><a href="/learn">Learn</a></nav></header>
+            <main><h1>Rust</h1><h2>Why Rust?</h2><p>Performance</p><p>Reliability</p><p>Productivity</p></main>
+        </body></html>"#;
+        let hit = parse_local_bounded(&home_url, homepage, 2_400).unwrap();
+        assert_eq!(hit.title, "Rust Programming Language");
+        assert!(hit.snippet.contains("reliable and efficient software"));
+        assert!(!hit.snippet.contains("Learn"));
+
+        let mut long_hit = WebSearchHit {
+            title: "Guide".into(),
+            snippet: format!(
+                "Intro lead paragraph.\n\n{}\n\nTarget ownership borrow checker explanation here.\n\n{}",
+                "Unrelated filler text sentence. ".repeat(30),
+                "Trailing notes paragraph. ".repeat(30),
+            ),
+            url: home_url.to_string(),
+            pub_date: None,
+            source: "direct_article",
+        };
+        apply_focus_and_budget(&mut long_hit, Some("ownership borrow"), 520);
+        assert!(long_hit.snippet.starts_with("Intro lead paragraph."));
+        assert!(long_hit.snippet.contains("ownership borrow checker"));
+        assert!(long_hit.snippet.contains("已围绕焦点筛选"));
+        assert!(long_hit.snippet.chars().count() <= 520);
     }
 }

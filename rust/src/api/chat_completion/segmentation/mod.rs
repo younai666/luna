@@ -2,7 +2,7 @@
 mod layout;
 mod llm;
 use super::{ai_reply_quote, RecallDirectiveDto, ReplySegmentQuoteDto, ReplyTargets};
-pub(super) use layout::{group_brief_end, group_clause_cut, preserves_layout};
+pub(super) use layout::{group_clause_cut, preserves_layout};
 pub(crate) use layout::Fence;
 pub(super) use llm::{MAX_OUTPUT_TOKENS, SYSTEM};
 

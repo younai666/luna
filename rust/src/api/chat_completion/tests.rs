@@ -199,7 +199,7 @@ fn protocol_sections_are_static_and_turn_override_stays_in_depth0_context() {
         let prefix = compose_role_system_prompt(
             &card,
             false,
-            &chat_protocols_block(image_ready, false, false),
+            &chat_protocols_block(image_ready, false, false, true),
         );
         assert!(prefix.starts_with("<character_card>"));
         let proto_end = prefix.find("</system_protocols>").unwrap();
@@ -259,7 +259,7 @@ fn protocol_sections_are_static_and_turn_override_stays_in_depth0_context() {
         let with_stickers = compose_role_system_prompt(
             &card,
             false,
-            &chat_protocols_block(image_ready, true, true),
+            &chat_protocols_block(image_ready, true, true, true),
         );
         assert!(with_stickers.contains("sticker_exchange 为 true"));
         assert!(with_stickers.contains("[[VOICE]]"));
@@ -279,7 +279,7 @@ fn dm_prompt_includes_relationship_start_and_anti_overacting_without_short_time_
             include_user_identity: true,
             include_private_relationship: true,
         },
-        &chat_protocols_block(false, false, false),
+        &chat_protocols_block(false, false, false, true),
     );
     assert!(dm_system.contains("<relationship_start>刚认识不久，熟起来会互相推荐书。</relationship_start>"));
     assert!(dm_system.contains("像在手机上和熟人聊天一样自然回应"));
@@ -794,45 +794,63 @@ async fn mixed_preflight_keeps_local_memory_available() {
     use std::cell::Cell;
     use std::future::ready;
 
+    // Under Decision #4, mixed memory+web turns stay in the full native tool loop
+    // (no MemoryOnly lockdown) so the model can call both memory_search and web_search.
     let current = "对照上次说好的预算，联网查一下苏州博物馆最新票价";
     let turns = [plain_turn("user", current)];
+    assert!(search_grounding::plan_preflight_for_tools(&turns, current).is_none());
     let rounds = Cell::new(0);
     let web_calls = Cell::new(0);
     let memory_calls = Cell::new(0);
     let (reply, used_web) = complete_native_routed_fields(
-        search_grounding::plan_preflight_for_tools(&turns, current),
+        None,
         None,
         false,
         protocol::ToolSet::WebAndMemory,
-        |_, _| panic!("prefetched turn must not authorize more web searches"),
-        |_| panic!("prefetched turn must not authorize reading URLs"),
+        |args, taint| {
+            search_grounding::from_web_search_tool_with_taint(
+                args,
+                current,
+                &turns,
+                &DialogueContext::default(),
+                taint,
+            )
+        },
+        |args| search_grounding::from_read_url_tool(args, current, &turns),
         None::<fn(&str) -> Option<Lookup>>,
         Some(|_: MemorySearch| {
             memory_calls.set(memory_calls.get() + 1);
             ready(Some(vec!["[ref: msg:fixture:5] 2026-12-23 · 对方说「预算 BUDGET-J7」".into()]))
         }),
-        |fields, tools, choice, exchanges| {
+        |_fields, tools, choice, exchanges| {
             let round = rounds.replace(rounds.get() + 1);
-            let fields = fields.unwrap();
-            let evidence = fields["turn"]["search_results"].as_str().unwrap();
-            assert!(evidence.contains("TICKET-P6"));
             let reply = if round == 0 {
-                assert_eq!(tools, protocol::ToolSet::MemoryOnly);
-                assert_eq!(choice, protocol::ToolChoice::Auto, "preflight disables the required memory tool");
+                assert_eq!(tools, protocol::ToolSet::WebAndMemory);
+                assert_eq!(choice, protocol::ToolChoice::Auto);
                 protocol::ModelTurn {
                     text: String::new(),
-                    tool_calls: vec![protocol::NativeToolCall {
-                        id: "budget-1".into(),
-                        provider_id: None,
-                        name: "memory_search".into(),
-                        arguments: serde_json::json!({"keyword":"预算"}),
-                    }],
+                    tool_calls: vec![
+                        protocol::NativeToolCall {
+                            id: "budget-1".into(),
+                            provider_id: None,
+                            name: "memory_search".into(),
+                            arguments: serde_json::json!({"keyword":"预算"}),
+                        },
+                        protocol::NativeToolCall {
+                            id: "ticket-1".into(),
+                            provider_id: None,
+                            name: "web_search".into(),
+                            arguments: serde_json::json!({"query":"苏州博物馆最新票价"}),
+                        },
+                    ],
                     raw_assistant_turn: None,
                 }
             } else {
                 assert_eq!(exchanges.len(), 1);
                 assert_eq!(exchanges[0].results[0].call_id, "budget-1");
                 assert!(exchanges[0].results[0].content.contains("BUDGET-J7"));
+                assert_eq!(exchanges[0].results[1].call_id, "ticket-1");
+                assert!(exchanges[0].results[1].content.contains("TICKET-P6"));
                 protocol::ModelTurn::text_only("已对照约定和公开票价。".into())
             };
             ready(Ok((200, reply, None)))
@@ -905,9 +923,15 @@ async fn native_memory_search_allows_two_calls_for_retry_or_around_ref() {
                         raw_assistant_turn: None,
                     }
                 }
+                2 => {
+                    // Round 2 still allows a 3rd tool round (MAX_TOOL_ROUNDS = 3),
+                    // while memory_search itself is capped at MAX_MEMORY_CALLS = 2.
+                    assert_eq!(choice, protocol::ToolChoice::Auto);
+                    assert_eq!(exchanges.len(), 2);
+                    protocol::ModelTurn::text_only("是『深夜一碗』呀。".into())
+                }
                 _ => {
                     assert_eq!(choice, protocol::ToolChoice::None);
-                    assert_eq!(exchanges.len(), 2);
                     protocol::ModelTurn::text_only("是『深夜一碗』呀。".into())
                 }
             };
@@ -982,12 +1006,12 @@ fn reaction_dampening_requires_two_consecutive_reactions_and_yields_to_recall() 
         (0..=u8::MAX)
             .filter(|&roll| keep_reaction(2, false, Some(roll), false))
             .count(),
-        128
+        256
     );
     assert!(keep_reaction(2, false, None, false));
     assert!(!keep_reaction(2, true, None, false));
     assert!(keep_reaction(2, false, Some(8), true));
-    assert!(!keep_reaction(2, false, Some(0), true));
+    assert!(keep_reaction(2, false, Some(0), true));
 }
 
 #[test]
@@ -1538,11 +1562,27 @@ async fn native_tool_loop_supports_retry_refinement_and_text_fallback_with_fille
                         raw_assistant_turn: Some(serde_json::json!({"role":"assistant","content":null})),
                     }
                 }
-                _ => {
+                2 => {
                     assert_eq!(tool_set, protocol::ToolSet::WebAndMemory);
-                    assert_eq!(tool_choice, protocol::ToolChoice::None);
+                    assert_eq!(tool_choice, protocol::ToolChoice::Auto);
                     assert_eq!(exchanges.len(), 2);
                     assert!(exchanges[1].results[0].content.contains("吹笛子"));
+                    protocol::ModelTurn {
+                        text: String::new(),
+                        tool_calls: vec![protocol::NativeToolCall {
+                            id: "c3".into(),
+                            provider_id: None,
+                            name: "web_search".into(),
+                            arguments: serde_json::json!({"query": "Animal Well 兔子 结局", "category": "wiki"}),
+                        }],
+                        raw_assistant_turn: Some(serde_json::json!({"role":"assistant","content":null})),
+                    }
+                }
+                _ => {
+                    assert_eq!(tool_set, protocol::ToolSet::WebAndMemory);
+                    // With MAX_TOOL_ROUNDS=5, round 3 still permits tool calls (Auto).
+                    assert_eq!(tool_choice, protocol::ToolChoice::Auto);
+                    assert_eq!(exchanges.len(), 3);
                     protocol::ModelTurn::text_only("对着雕像吹笛子就能触发隐藏兔子。".into())
                 }
             };
@@ -1566,7 +1606,7 @@ async fn native_tool_loop_supports_retry_refinement_and_text_fallback_with_fille
     )
     .await;
     assert!(used_web);
-    assert_eq!((rounds.get(), searches.get()), (3, 2));
+    assert_eq!((rounds.get(), searches.get()), (4, 3));
     assert_eq!(reply.unwrap().1, "对着雕像吹笛子就能触发隐藏兔子。");
 
     // 2. Fallback model without native tools: text `[[WEB_SEARCH:...]]` with brief filler still runs.
@@ -2300,7 +2340,7 @@ async fn live_e2e_persona_prompt_suite() {
     card.chat_style = "爱用简短口语、偶尔连发两三条气泡，称呼用户为「笨蛋」或「喂」。".into();
     card.advanced_prompt = "兜底要求：如果对方半夜还没睡，一定要毫不客气地催对方赶紧去睡觉，不要客气端着，也不要像客服一样列建议清单。".into();
 
-    let dm_system = compose_role_system_prompt(&card, false, &chat_protocols_block(false, true, true));
+    let dm_system = compose_role_system_prompt(&card, false, &chat_protocols_block(false, true, true, true));
     eprintln!(
         "\n[PROMPT STATS] DM system chars={} bytes={} (custom_rules at tail={})",
         dm_system.chars().count(),
@@ -2752,6 +2792,8 @@ fn read_url_tool_matches_uppercase_scheme_prefix_with_cjk_offset() {
         ),
         search_grounding::ToolDecision::Run(SearchTarget::Article(_))
     ));
+    // Under Decision #5, read_url accepts any credential-free public HTTPS URL;
+    // private/local URLs and explicit suppression stay blocked.
     let http_turns = [plain_turn("user", "前缀文本HTTP://example.org/notes")];
     assert!(matches!(
         search_grounding::from_read_url_tool(
@@ -2759,7 +2801,7 @@ fn read_url_tool_matches_uppercase_scheme_prefix_with_cjk_offset() {
             &http_turns[0].content,
             &http_turns,
         ),
-        search_grounding::ToolDecision::Blocked(_)
+        search_grounding::ToolDecision::Run(SearchTarget::Article(_))
     ));
 }
 
@@ -2894,7 +2936,7 @@ async fn four_parallel_native_tool_calls_return_all_matching_results_across_prot
         )
         .await;
         assert_eq!(reply.unwrap().1, "四条都对齐了。", "{protocol:?}");
-        assert_eq!(exec_count.get(), 3, "{protocol:?}: only first 3 calls execute");
+        assert_eq!(exec_count.get(), 4, "{protocol:?}: all 4 calls execute under MAX_TOOL_CALLS_PER_ROUND=4");
         let reqs = server.await.unwrap();
         let second = &reqs[1];
         match protocol {
@@ -2917,7 +2959,7 @@ async fn four_parallel_native_tool_calls_return_all_matching_results_across_prot
                     .collect();
                 assert_eq!(assistant_ids, expected_ids);
                 assert_eq!(tool_ids, expected_ids);
-                assert!(tool_msgs[3]["content"].as_str().unwrap().contains("已达上限（3次）"));
+                assert!(tool_msgs[3]["content"].as_str().unwrap().contains("命中"));
             }
             ApiProtocol::Anthropic => {
                 let msgs = second["messages"].as_array().unwrap();
@@ -2938,7 +2980,7 @@ async fn four_parallel_native_tool_calls_return_all_matching_results_across_prot
                     .collect();
                 assert_eq!(assistant_ids, expected_ids);
                 assert_eq!(result_ids, expected_ids);
-                assert!(results[3]["content"].as_str().unwrap().contains("已达上限（3次）"));
+                assert!(results[3]["content"].as_str().unwrap().contains("命中"));
             }
             ApiProtocol::Gemini => {
                 let contents = second["contents"].as_array().unwrap();
@@ -2961,7 +3003,7 @@ async fn four_parallel_native_tool_calls_return_all_matching_results_across_prot
                 assert!(responses[3]["functionResponse"]["response"]["result"]
                     .as_str()
                     .unwrap()
-                    .contains("已达上限（3次）"));
+                    .contains("命中"));
             }
         }
     }

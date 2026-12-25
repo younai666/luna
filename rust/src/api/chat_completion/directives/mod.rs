@@ -178,16 +178,34 @@ impl ParsedSilentDirectives {
 
 pub(super) const SNAP: &str = "[[SNAP]]";
 
+fn strip_snap_outside_fences(raw: &str) -> Cow<'_, str> {
+    if !raw.contains(SNAP) {
+        return Cow::Borrowed(raw);
+    }
+    let mut fence = crate::api::chat_completion::segmentation::Fence::default();
+    let mut out = String::with_capacity(raw.len());
+    let mut changed = false;
+    for line in raw.split_inclusive('\n') {
+        let inside = fence.inside();
+        let delim = fence.consume(line);
+        if !inside && !delim && line.contains(SNAP) {
+            out.push_str(&line.replace(SNAP, ""));
+            changed = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    if changed {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(raw)
+    }
+}
+
 pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
     // Strip echoes before parsing other tags so their payloads cannot inherit the note.
-    let cleaned;
-    let raw = if raw.contains(SNAP) {
-        cleaned = raw.replace(SNAP, "");
-        &cleaned
-    } else {
-        raw
-    };
-    let without_background = strip_background_echoes(raw, None);
+    let raw = strip_snap_outside_fences(raw);
+    let without_background = strip_background_echoes(raw.as_ref(), None);
     let (without_request_context, mut markers) = strip_context(&without_background, true);
     let without_bare_memory =
         strip_bare_memory_commands(&without_request_context, &mut markers.quotes);

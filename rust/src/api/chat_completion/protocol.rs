@@ -268,7 +268,7 @@ impl ChatModel<'_> {
 
     pub(super) async fn complete_group_director(&self, system: &str, input: &str, capacity: usize) -> Option<String> {
         debug_assert_eq!(self.effort, ReasoningEffort::Off);
-        self.complete_json_once(system, input, 384, capacity).await
+        self.complete_json_once(system, input, 1024, capacity).await
     }
 
     #[cfg(test)]
@@ -325,8 +325,12 @@ impl ChatModel<'_> {
             .await
     }
 
-    fn group_output(tool_set: ToolSet, has_tool_history: bool) -> u32 {
-        if tool_set != ToolSet::None || has_tool_history { 640 } else { 384 }
+    fn group_output(capacity: usize) -> u32 {
+        if capacity >= 16_384 {
+            (capacity / 8).clamp(2048, 4096) as u32
+        } else {
+            (capacity / 8).clamp(512, 1024) as u32
+        }
     }
 
     fn openai_reasoning_allowance(&self) -> u32 {
@@ -349,7 +353,7 @@ impl ChatModel<'_> {
         tool_choice: ToolChoice,
         exchanges: &[ToolExchange],
     ) -> Value {
-        let group_output = Self::group_output(tool_set, !exchanges.is_empty());
+        let group_output = Self::group_output(16_384);
         if self.protocol != ApiProtocol::Anthropic {
             if let Some(tail) = followup_tail {
                 append_followup_tail(self.protocol, &mut wire, tail);
@@ -377,7 +381,7 @@ impl ChatModel<'_> {
                 if let Some(budget) = budget {
                     body["thinking"] = json!({"type":"enabled","budget_tokens":budget});
                     if !group {
-                        body["max_tokens"] = json!(budget + 2048);
+                        body["max_tokens"] = json!(budget + ANTHROPIC_CHAT_TOKENS);
                     }
                 }
                 body

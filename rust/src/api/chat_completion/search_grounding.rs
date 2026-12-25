@@ -3,10 +3,12 @@ use std::borrow::Cow;
 use super::message_flow::{normalize_turns, BubbleKind, CanonicalTurn};
 use super::{ChatTurnInput, ReplyQuoteSource};
 use crate::api::web_search::{
-    asks_for_weather, contains_detailed_location, contains_other_weather_city, currency_code, current_date_ymd,
-    has_freshness_cue, has_known_weather_place, has_meme_cue, has_niche_cue, public_article_url,
-    public_weather_place, read_url_silently, sanitize_search_query, search_web_silently,
-    topical_query, SearchQuery, SocialPlatform, WebSearchHit,
+    asks_for_weather, contains_detailed_location, contains_other_weather_city, currency_code,
+    current_date_ymd, fetch_trends_silently, has_freshness_cue, has_known_weather_place,
+    has_meme_cue, has_niche_cue, normalize_region_slug, public_article_url, public_weather_place,
+    read_url_request_silently, read_url_silently, sanitize_search_query, search_web_silently,
+    topical_query, ReadMode, ReadUrlRequest, SearchQuery, SocialPlatform, TrendsRequest,
+    TrendsSource, WebSearchHit,
 };
 use crate::memory::{asks_about_chat, DialogueContext};
 use crate::stickers::without_captions;
@@ -31,6 +33,8 @@ pub(super) enum NativeLookup {
 pub(super) enum SearchTarget {
     Query(SearchQuery),
     Article(Url),
+    Read(ReadUrlRequest),
+    Trends(TrendsRequest),
 }
 
 impl SearchTarget {
@@ -38,6 +42,8 @@ impl SearchTarget {
         match self {
             Self::Query(query) => search_web_silently(&query).await,
             Self::Article(url) => read_url_silently(&url).await,
+            Self::Read(req) => read_url_request_silently(&req).await,
+            Self::Trends(req) => fetch_trends_silently(&req).await,
         }
     }
 
@@ -45,6 +51,8 @@ impl SearchTarget {
         match self {
             Self::Query(query) => &query.keywords,
             Self::Article(url) => url.as_str(),
+            Self::Read(req) => req.url.as_str(),
+            Self::Trends(req) => req.source.label(),
         }
     }
 }
@@ -123,6 +131,18 @@ const PLATFORM_NAMES: &[(SocialPlatform, &[&str])] = &[
     (
         SocialPlatform::Douyin,
         &["site:douyin.com", "douyin", "抖音"],
+    ),
+    (
+        SocialPlatform::GitHub,
+        &["site:github.com", "github"],
+    ),
+    (
+        SocialPlatform::V2ex,
+        &["site:v2ex.com", "v2ex"],
+    ),
+    (
+        SocialPlatform::Reddit,
+        &["site:reddit.com", "reddit"],
     ),
 ];
 const MEME_SUFFIXES: &[&str] = &[
@@ -926,6 +946,17 @@ fn literal_name(text: &str) -> bool {
         .any(|cue| text.contains(cue))
 }
 
+pub(super) fn is_prose_query(text: &str, platform: Option<SocialPlatform>) -> bool {
+    let prose_words = text.split_whitespace().count();
+    let github_prose = platform == Some(SocialPlatform::GitHub)
+        && (prose_words >= 3
+            || ["项目", "最火", "热门", "一个", "推荐", "开源"]
+                .iter()
+                .any(|w| text.contains(w)));
+    let mixed_sentence = prose_words >= 3 && text.chars().any(|c| !c.is_ascii());
+    github_prose || mixed_sentence
+}
+
 fn make_query(
     target: &str,
     platform: Option<SocialPlatform>,
@@ -956,7 +987,8 @@ fn make_query(
         if contains_detailed_location(target) || (platform.is_none() && asks_for_weather(target)) {
             return None;
         }
-        let strict = strict && release.is_none() && !topical_query(target);
+        let strict =
+            strict && release.is_none() && !topical_query(target) && !is_prose_query(target, platform);
         let keywords = if strict {
             sanitize_search_query(target)
         } else {
@@ -1004,10 +1036,36 @@ impl<'a> SearchCommand<'a> {
 }
 
 pub(super) fn lookup_suppressed(current: &str) -> bool {
-    matches!(
-        search_command(&without_captions(current)),
-        SearchCommand::Suppressed
-    )
+    let clean = without_captions(current);
+    matches!(search_command(&clean), SearchCommand::Suppressed)
+        || article_suppressed(&clean)
+}
+
+pub(super) fn article_suppressed(current: &str) -> bool {
+    clauses(current).rev().any(|clause| {
+        let lower = clause.to_ascii_lowercase();
+        let request = strip_prefix(&lower, CANCELLATION_PREFIXES)
+            .unwrap_or(&lower)
+            .trim_start();
+        [
+            "不用看",
+            "别看",
+            "不要看",
+            "不必看",
+            "不用打开",
+            "别打开",
+            "不要打开",
+            "不用读",
+            "别读",
+            "不要读",
+            "don't open",
+            "do not open",
+            "don't read",
+            "do not read",
+        ]
+        .iter()
+        .any(|prefix| request.starts_with(prefix))
+    })
 }
 
 fn search_command(text: &str) -> SearchCommand<'_> {
@@ -1289,10 +1347,10 @@ fn correction_clue(text: &str) -> Option<&str> {
 #[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
 mod tool_auth;
 #[cfg(test)]
-pub(super) use tool_auth::from_web_search_tool;
+pub(super) use tool_auth::{from_read_url_tool, from_web_search_tool};
 pub(super) use tool_auth::{
-    from_read_url_tool, from_web_search_tool_with_taint, plan_preflight_for_tools,
-    MemoryTaintContext, ToolDecision,
+    from_read_url_tool_with_refs, from_web_search_tool_with_taint, from_web_trends_tool,
+    plan_preflight_for_tools, DiscoveredRefs, MemoryTaintContext, ToolDecision,
 };
 mod subject;
 use subject::{

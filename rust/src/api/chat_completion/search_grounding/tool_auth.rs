@@ -16,30 +16,64 @@ pub(in crate::api::chat_completion) struct MemoryTaintContext {
     pub memory_lines: Vec<String>,
 }
 
+/// Per-turn allowlist of top-level public URLs returned by `web_search` or
+/// `web_trends`, exposed to the model solely as opaque handles (`"web:1"`).
+/// Links embedded inside `read_url` bodies are never registered here.
+#[flutter_rust_bridge::frb(ignore)]
+#[derive(Clone, Debug, Default)]
+pub(in crate::api::chat_completion) struct DiscoveredRefs {
+    urls: Vec<Url>,
+}
+
+impl DiscoveredRefs {
+    const MAX_REFS: usize = 32;
+
+    pub(in crate::api::chat_completion) fn register_hits(
+        &mut self,
+        hits: &[WebSearchHit],
+    ) -> Vec<Option<String>> {
+        hits.iter()
+            .map(|hit| {
+                let url = public_article_url(&hit.url)?;
+                if let Some(pos) = self.urls.iter().position(|u| u == &url) {
+                    return Some(format!("web:{}", pos + 1));
+                }
+                if self.urls.len() >= Self::MAX_REFS {
+                    return None;
+                }
+                self.urls.push(url);
+                Some(format!("web:{}", self.urls.len()))
+            })
+            .collect()
+    }
+
+    pub(in crate::api::chat_completion) fn resolve(&self, ref_id: &str) -> Option<Url> {
+        let num = ref_id.trim().strip_prefix("web:")?.parse::<usize>().ok()?;
+        let idx = num.checked_sub(1)?;
+        let url = self.urls.get(idx)?;
+        public_article_url(url.as_str())
+    }
+}
+
 /// Fast-path preflight for native-tool sessions: only run zero-RTT lookups for
-/// explicit search commands and pasted public HTTPS links; let the model decide
-/// naturally via native tools for everything else.
+/// pasted public HTTPS links and empty-subject search prompts; leave text
+/// queries (including mixed memory turns) to native tools guarded by
+/// `MemoryTaintContext` so the model can freely combine recall and web lookup.
 pub(in crate::api::chat_completion) fn plan_preflight_for_tools(
     turns: &[ChatTurnInput],
     current: &str,
 ) -> Option<NativeLookup> {
     let lookup = plan(turns, current);
     let authored = without_captions(current);
-    if references_chat_memory(&authored) {
-        return match lookup {
-            Some(allowed @ (Lookup::Explicit(_) | Lookup::Article(_))) => {
-                Some(NativeLookup::PublicThenMemory(allowed))
-            }
-            _ if !normalize_turns(turns).last().is_some_and(has_human_text) => None,
-            _ if !lookup_suppressed(&authored) && weather_question(&authored) => {
-                Some(NativeLookup::WeatherFromMemory)
-            }
-            _ => Some(NativeLookup::MemoryOnly),
-        };
+    if !lookup_suppressed(&authored) && references_chat_memory(&authored) && weather_question(&authored)
+        && normalize_turns(turns).last().is_some_and(has_human_text)
+    {
+        return Some(NativeLookup::WeatherFromMemory);
     }
     match lookup? {
-        Lookup::Automatic(_) => None,
-        explicit_or_article => Some(NativeLookup::Public(explicit_or_article)),
+        article @ Lookup::Article(_) => Some(NativeLookup::Public(article)),
+        missing @ Lookup::MissingSubject => Some(NativeLookup::Public(missing)),
+        Lookup::Explicit(_) | Lookup::Automatic(_) => None,
     }
 }
 
@@ -131,12 +165,12 @@ fn has_tainted_leak(query: &str, current_user: &str, memory_lines: &[String]) ->
             if s_norm.is_empty() {
                 continue;
             }
-            // Block any verbatim private quote span overlap (>=4 CJK or >=6 ASCII chars)
+            // Block verbatim private quote span overlap (>=6 CJK or >=10 ASCII chars)
             // that was not already authored by the user in the current turn.
             let win = if s_norm.is_ascii() && q_norm.is_ascii() {
-                6
+                10
             } else {
-                4
+                6
             };
             if q_chars.len() >= win {
                 for chunk in q_chars.windows(win) {
@@ -171,17 +205,8 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
     taint: &MemoryTaintContext,
 ) -> ToolDecision {
     let authored = without_captions(current);
-    let has_visual_context = authored.len() != current.len() || turns.last().is_some_and(|turn| {
-        super::super::message_flow::turn_has_images(turn)
-            || turn.content.contains("[表情包")
-            || turn.bubbles.iter().flatten().any(|bubble| {
-                bubble.photo_caption.is_some() || bubble.sticker_caption.is_some()
-            })
-    });
     let current = authored.trim();
-    if current.is_empty()
-        || has_visual_context && !asks_for_public_fact(current) && !weather_question(current)
-    {
+    if current.is_empty() {
         return ToolDecision::Blocked("需要用户原话中的公开查询主题。");
     }
     if lookup_suppressed(current) {
@@ -218,6 +243,9 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
             "bilibili" | "b站" => Some(SocialPlatform::Bilibili),
             "x" | "twitter" => Some(SocialPlatform::X),
             "douyin" | "抖音" => Some(SocialPlatform::Douyin),
+            "github" => Some(SocialPlatform::GitHub),
+            "v2ex" => Some(SocialPlatform::V2ex),
+            "reddit" => Some(SocialPlatform::Reddit),
             _ => None,
         })
         .or_else(|| find_platform(raw_query));
@@ -235,9 +263,6 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
         .unwrap_or(false);
 
     if category.as_deref() == Some("weather") || (platform.is_none() && asks_for_weather(raw_query)) {
-        if references_chat_memory(current) && !weather_question(current) {
-            return ToolDecision::Blocked("本轮只检索聊天原话，无需查询天气。");
-        }
         if contains_detailed_location(current) || private_search_text(current) {
             return ToolDecision::Blocked("不能使用包含详细地址或隐私信息的定位查询天气。");
         }
@@ -318,10 +343,6 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
             platform: None,
             refresh,
         }));
-    }
-
-    if references_chat_memory(current) {
-        return ToolDecision::Blocked("只能查用户明确提出的独立公开主题，不得用本地原话补充公网查询。");
     }
 
     // Taint / Anti-Leak Guard: once `memory_search` has run in this turn, block
@@ -419,10 +440,33 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
             }
             final_exact = None;
         }
+        Some("market") if platform.is_none() => {
+            let lower = keywords.to_ascii_lowercase();
+            if !keywords.contains("股价")
+                && !keywords.contains("汇率")
+                && !keywords.contains("行情")
+                && !lower.contains("stock")
+                && !lower.contains("exchange rate")
+            {
+                keywords = sanitize_search_query(&format!(
+                    "{keywords} {}",
+                    if keywords.is_ascii() { "stock price" } else { "股价" }
+                ));
+            }
+            final_exact = None;
+        }
         _ => {}
     }
 
     if release.is_some() {
+        final_exact = None;
+    }
+    // Models sometimes echo an entire multi-word prose query into `exact_subject`,
+    // which over-filters valid hits on repository/web searches.
+    if final_exact
+        .as_deref()
+        .is_some_and(|subj| is_prose_query(subj, platform))
+    {
         final_exact = None;
     }
 
@@ -435,17 +479,129 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
     }))
 }
 
-/// Authorize a native `read_url` tool call. A recall request requires an
-/// independent link explicitly requested in the current user turn.
-pub(in crate::api::chat_completion) fn from_read_url_tool(
+/// Authorize a native `read_url` tool call via either a user-supplied link or
+/// an opaque `ref_id` (`"web:N"`) registered by `web_search`/`web_trends` this turn.
+pub(in crate::api::chat_completion) fn from_read_url_tool_with_refs(
     args: &serde_json::Value,
     current: &str,
     turns: &[ChatTurnInput],
+    discovered_refs: &DiscoveredRefs,
+    max_chars: usize,
+) -> ToolDecision {
+    let authored = without_captions(current);
+    let current_trimmed = authored.trim();
+    if current_trimmed.is_empty() {
+        return ToolDecision::Blocked("本轮没有可用的公开链接或引用编号。");
+    }
+    if lookup_suppressed(current_trimmed) {
+        return ToolDecision::Blocked("用户明确要求本轮不联网搜索或读取网页。");
+    }
+    let mode = args
+        .get("mode")
+        .and_then(serde_json::Value::as_str)
+        .map(ReadMode::from_str_name)
+        .unwrap_or_default();
+    let focus = args
+        .get("focus")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().chars().filter(|c| !c.is_control()).take(80).collect::<String>())
+        .filter(|s| {
+            !s.is_empty()
+                && !private_search_text(s)
+                && !contains_detailed_location(s)
+                && !references_chat_memory(s)
+        });
+    if let Some(ref_id) = args
+        .get("ref_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let Some(url) = discovered_refs.resolve(ref_id) else {
+            return ToolDecision::Blocked("该 ref_id 不在本轮搜索或热榜返回范围内。");
+        };
+        return ToolDecision::Run(SearchTarget::Read(ReadUrlRequest {
+            url,
+            mode,
+            focus,
+            max_chars,
+        }));
+    }
+    match from_read_url_tool(args, current, turns) {
+        ToolDecision::Run(SearchTarget::Article(url)) => {
+            ToolDecision::Run(SearchTarget::Read(ReadUrlRequest {
+                url,
+                mode,
+                focus,
+                max_chars,
+            }))
+        }
+        other => other,
+    }
+}
+
+/// Authorize a native `web_trends` tool call (public hot lists & X trends).
+pub(in crate::api::chat_completion) fn from_web_trends_tool(
+    args: &serde_json::Value,
+    current: &str,
+) -> ToolDecision {
+    let authored = without_captions(current);
+    let current_trimmed = authored.trim();
+    if current_trimmed.is_empty() {
+        return ToolDecision::Blocked("本轮没有明确的公开热榜查询请求。");
+    }
+    if lookup_suppressed(current_trimmed) {
+        return ToolDecision::Blocked("用户明确要求本轮不联网查询。");
+    }
+    let Some(source) = args
+        .get("source")
+        .and_then(serde_json::Value::as_str)
+        .and_then(TrendsSource::from_str_name)
+    else {
+        return ToolDecision::Blocked("不支持的热榜来源，请使用枚举内规定的 source。");
+    };
+    let region = match args.get("region").and_then(serde_json::Value::as_str) {
+        Some(raw) if source == TrendsSource::XTrends => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty()
+                || matches!(
+                    trimmed.to_ascii_lowercase().as_str(),
+                    "worldwide" | "global" | "all"
+                )
+            {
+                None
+            } else {
+                let Some(slug) = normalize_region_slug(trimmed) else {
+                    return ToolDecision::Blocked("region 仅支持合法地区 slug，如 japan、united-states。");
+                };
+                Some(slug)
+            }
+        }
+        _ => None,
+    };
+    let limit = args
+        .get("limit")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(15)
+        .clamp(1, 25) as usize;
+    ToolDecision::Run(SearchTarget::Trends(TrendsRequest {
+        source,
+        region,
+        limit,
+    }))
+}
+
+/// Authorize a native `read_url` tool call for any credential-free public HTTPS
+/// URL (still SSRF-guarded by `public_article_url` + `PublicWebDns`).
+pub(in crate::api::chat_completion) fn from_read_url_tool(
+    args: &serde_json::Value,
+    current: &str,
+    _turns: &[ChatTurnInput],
 ) -> ToolDecision {
     let authored = without_captions(current);
     let current = authored.trim();
     if current.is_empty() {
-        return ToolDecision::Blocked("本轮没有用户明确提供的独立公开链接。");
+        return ToolDecision::Blocked("本轮没有用户原话内容。");
     }
     if lookup_suppressed(current) {
         return ToolDecision::Blocked("用户明确要求本轮不联网搜索或读取网页。");
@@ -458,52 +614,5 @@ pub(in crate::api::chat_completion) fn from_read_url_tool(
     let Some(parsed) = public_article_url(raw_url) else {
         return ToolDecision::Blocked("仅支持读取不含凭据或私密参数的公开 HTTPS 链接。");
     };
-    let canonical = normalize_turns(turns);
-    if references_chat_memory(current) {
-        let approved = canonical.last().is_some_and(has_human_text)
-            && authored_url(current)
-                .and_then(|link| current_public_article(current, link))
-                .is_some_and(|url| url == parsed);
-        return if approved {
-            ToolDecision::Run(SearchTarget::Article(parsed))
-        } else {
-            ToolDecision::Blocked("本轮没有用户明确提供的独立公开链接。")
-        };
-    }
-    let normalize_for_match = |mut url: Url| {
-        url.set_fragment(None);
-        let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
-        let path = url.path().trim_end_matches('/').to_owned();
-        let query = url.query().unwrap_or_default().to_owned();
-        (url.scheme().to_ascii_lowercase(), host, url.port_or_known_default(), path, query)
-    };
-    let target_key = normalize_for_match(parsed.clone());
-    let recent = recent_human_turn_texts(&canonical, 6);
-    let user_provided = std::iter::once(current)
-        .chain(recent.iter().map(|text| text.as_ref()))
-        .any(|text| {
-            let clean = without_captions(text);
-            clean.split_whitespace().any(|token| {
-                let trimmed = token.trim_matches(|ch: char| {
-                    matches!(
-                        ch,
-                        '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | '，' | '。' | '；' | ';' | '!' | '！' | '？'
-                    )
-                });
-                let lower = trimmed.to_ascii_lowercase();
-                let Some(start) = ["https://", "http://"]
-                    .iter()
-                    .filter_map(|scheme| lower.find(scheme))
-                    .min()
-                else {
-                    return false;
-                };
-                public_article_url(&trimmed[start..])
-                    .is_some_and(|candidate| normalize_for_match(candidate) == target_key)
-            })
-        });
-    if !user_provided {
-        return ToolDecision::Blocked("只能读取用户对话中实际提供的公开链接。");
-    }
     ToolDecision::Run(SearchTarget::Article(parsed))
 }

@@ -102,6 +102,7 @@ impl Rate {
         .flatten()?;
         let result = self.try_providers(&encoded, providers, label).await;
         if result.is_none() {
+            eprintln!("[stickers] tagging failed for key={key:?}; backing off 30m");
             self.attempts
                 .insert(key, Instant::now() + Duration::from_secs(30 * 60));
         }

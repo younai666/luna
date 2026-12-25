@@ -148,10 +148,13 @@ fn hide_bare_runtime_context(raw: &str) -> Option<String> {
     let mut clean = String::new();
     let mut line_start = 0;
     let mut copied = 0;
+    let mut fence = Fence::default();
     for line in raw.split_inclusive('\n') {
         let start = line_start;
         line_start += line.len();
-        if start < copied {
+        let inside_fence = fence.inside();
+        let is_delim = fence.consume(line);
+        if start < copied || inside_fence || is_delim {
             continue;
         }
         let rest = line.trim_start_matches([' ', '\t', '\x60']);

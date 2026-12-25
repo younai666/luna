@@ -381,7 +381,13 @@ class LiveConversation extends VoiceSocket {
           _respondToPhoto();
           return;
         }
-        fail('实时服务拒绝请求，请检查模型、音色与权限');
+        final msg = e['error']?['message'];
+        final detail = msg is String ? msg.trim() : '';
+        fail(
+          detail.isEmpty
+              ? '实时服务拒绝请求，请检查模型、音色与权限'
+              : '实时服务拒绝请求：${detail.length > 300 ? detail.substring(0, 300) : detail}',
+        );
       case 'input_audio_buffer.speech_started':
         _speaking = true;
         _photoReady = false;

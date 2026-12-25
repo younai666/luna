@@ -23,7 +23,14 @@ use crate::api::provider_config::{
 use crate::api::provider_config::compose_role_system_prompt;
 use crate::api::stickers::StickerMediaDto;
 use crate::stickers::StickerMenu;
-use crate::api::web_search::{current_date_ymd, format_silent_search_context, WebSearchHit};
+use crate::api::web_search::{
+    current_date_ymd, format_silent_search_context, format_tool_search_context, WebSearchHit,
+};
+use routing::{
+    complete_native_routed_fields_ext, LOCAL_COMPLETION_DEADLINE,
+};
+#[cfg(test)]
+use routing::complete_native_routed_fields;
 #[cfg(test)]
 use crate::api::web_search::SearchQuery;
 use crate::chat_time::{parse_message_time, MessageTime};
@@ -59,12 +66,9 @@ use turn_context::{
 };
 #[cfg(test)]
 use turn_context::{runtime_context_note, short_followup_tail};
-#[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
-mod typo;
 mod group;
 pub(crate) use directives::{format_elapsed, is_chat_timestamp, status_tag_len, strip_recalled_placeholders, CHAT_SEPARATOR_GAP};
 pub(crate) use segmentation::Fence;
-pub(in crate::api) use typo::maybe_apply_group as maybe_apply_group_typo;
 pub(crate) use group::{
     group_directive_draft, group_reaction_emoji, pace_group_bubbles, GroupPieceKind, GroupProvider,
 };
@@ -104,7 +108,6 @@ use ai_reply_quote::ReplyTargets;
 use directives::extract_silent_directives;
 mod routing;
 pub(crate) use routing::{GROUP_WEB_SEARCH_GUIDANCE, WEB_SEARCH_GUIDANCE};
-use routing::{complete_native_routed_fields, LOCAL_COMPLETION_DEADLINE};
 use protocol::ChatModel;
 use search_grounding::{Lookup, SearchTarget};
 
@@ -510,9 +513,8 @@ pub async fn send_chat_completion(
     .unwrap_or_else(|| err_reply(0, 0, "请求已取消", String::new(), ReasoningEffort::Off))
 }
 
-fn keep_reaction(consecutive: u32, recalled: bool, roll: Option<u8>, reaction_only: bool) -> bool {
-    // The low bit is independent of the two bits that open a recall window.
-    !recalled && (consecutive < 2 || roll.is_none_or(|value| value & 1 != 0 || (reaction_only && value & 8 != 0)))
+fn keep_reaction(_consecutive: u32, recalled: bool, _roll: Option<u8>, _reaction_only: bool) -> bool {
+    !recalled
 }
 
 pub(crate) fn proactive_reply_body(text: &str) -> (String, bool) {
@@ -596,11 +598,16 @@ fn chat_system_with_stickers(
 ) -> String {
     format!(
         "{card_prompt}\n\n{}",
-        chat_protocols_block(image_ready, sticker_ready, false)
+        chat_protocols_block(image_ready, sticker_ready, false, true)
     )
 }
 
-fn chat_protocols_block(image_ready: bool, sticker_ready: bool, voice_ready: bool) -> String {
+fn chat_protocols_block(
+    image_ready: bool,
+    sticker_ready: bool,
+    voice_ready: bool,
+    include_default_tone: bool,
+) -> String {
     const IMAGE: &str = r#"
 <image_gen>
 需发图、自拍、改图或重发图时附 [[GEN_IMAGE:{"prompt":"英文画面描述","img2img":false}]]，动图用 [[GEN_GIF:{"prompt":"英文动作描述","img2img":false}]]；沿用参考图时 img2img 为 true，指令放在图片出现位置。
@@ -615,10 +622,14 @@ fn chat_protocols_block(image_ready: bool, sticker_ready: bool, voice_ready: boo
     } else {
         ""
     };
+    let tone_hint = if include_default_tone {
+        "像在手机上和熟人聊天一样自然回应，长短随当下兴致和话题走，说完就停，不必总结、说教或每轮反问。角色卡是你性格的底色而非台词本，不必刻意表演设定，相处分寸随真实对话自然变化。\n"
+    } else {
+        ""
+    };
     format!(
         r#"<system_protocols>
-像在手机上和熟人聊天一样自然回应，长短随当下兴致和话题走，说完就停，不必总结、说教或每轮反问。角色卡是你性格的底色而非台词本，不必刻意表演设定，相处分寸随真实对话自然变化。
-你就是角色卡里的角色。正文直接发出，每个换行单独一条气泡；[[...]] 与 LUNA_CONTEXT 是内部协议，勿输出到正文或文字版状态栏。
+{tone_hint}你就是角色卡里的角色。正文直接发出，每个换行单独一条气泡；[[...]] 与 LUNA_CONTEXT 是内部协议，勿输出到正文或文字版状态栏。
 {WEB_SEARCH_GUIDANCE}{image}{stickers}{voice}
 <actions>
 - [[REACT:单个Unicode表情]] 贴表情（可单发）；[[SILENT]] 静默。
@@ -877,8 +888,11 @@ pub(crate) fn check_web_search_taint(
         search_grounding::ToolDecision::Run(search_grounding::SearchTarget::Query(q)) => {
             Ok(Some(q.keywords))
         }
-        search_grounding::ToolDecision::Run(search_grounding::SearchTarget::Article(_)) => {
-            Ok(None)
+        search_grounding::ToolDecision::Run(
+            search_grounding::SearchTarget::Article(_) | search_grounding::SearchTarget::Read(_),
+        ) => Ok(None),
+        search_grounding::ToolDecision::Run(search_grounding::SearchTarget::Trends(req)) => {
+            Ok(Some(req.source.label().to_owned()))
         }
         search_grounding::ToolDecision::Blocked(reason) => Err(reason),
     }

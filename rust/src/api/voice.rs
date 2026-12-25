@@ -156,7 +156,7 @@ impl Service {
     }
 }
 
-async fn receive(req: reqwest::RequestBuilder, raw_pcm: bool) -> Result<Vec<u8>, String> {
+async fn receive(req: reqwest::RequestBuilder, raw_pcm: bool, secret: &str) -> Result<Vec<u8>, String> {
     let mut response = req.send().await.map_err(|error| {
         if error.is_timeout() {
             "语音请求超时"
@@ -165,11 +165,29 @@ async fn receive(req: reqwest::RequestBuilder, raw_pcm: bool) -> Result<Vec<u8>,
         }
     })?;
     if !response.status().is_success() {
-        return Err(match response.status().as_u16() {
+        let code = response.status().as_u16();
+        let html = super::provider_config::is_html_content_type(
+            response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok()),
+        );
+        let body = super::provider_config::read_bounded_bytes(&mut response, 4096)
+            .await
+            .ok()
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default();
+        let (_, detail) = super::provider_config::upstream_status_message(code, &body, secret, html);
+        let hint = match code {
             401 | 403 => "请检查语音密钥和模型权限".into(),
             404 => "请检查语音地址和模型名称".into(),
             429 => "语音服务受限，请检查额度或稍后再试".into(),
             status => format!("语音服务 HTTP {status}"),
+        };
+        return Err(if detail.is_empty() || detail.starts_with("上游返回状态码") {
+            hint
+        } else {
+            format!("{hint}：{detail}")
         });
     }
     if raw_pcm {
@@ -193,7 +211,7 @@ async fn receive(req: reqwest::RequestBuilder, raw_pcm: bool) -> Result<Vec<u8>,
 
 pub async fn voice_models(base: String, key: String) -> Result<Vec<String>, String> {
     let service = Service::new(base, key)?;
-    let raw = receive(service.request("models")?, false).await?;
+    let raw = receive(service.request("models")?, false, service.key.trim()).await?;
     parse_voice_models(service.provider, &raw)
 }
 
@@ -303,7 +321,12 @@ pub async fn synthesize_voice(
         return Err("检查音色、语速或文字长度".into());
     }
     let req = synthesis_request(&service, &model, &voice, speed, &text)?;
-    let raw = receive(req, matches!(p, Provider::DeepSeek | Provider::Eleven | Provider::Breeze)).await?;
+    let raw = receive(
+        req,
+        matches!(p, Provider::DeepSeek | Provider::Eleven | Provider::Breeze),
+        service.key.trim(),
+    )
+    .await?;
     decode_speech(p, raw)
 }
 fn synthesis_request(
@@ -439,7 +462,7 @@ pub async fn transcribe_voice(
         return Err("无效录音或模型".into());
     }
     let req = recognition_request(&service, &model, audio)?;
-    let raw = receive(req, false).await?;
+    let raw = receive(req, false, service.key.trim()).await?;
     let root: Value = serde_json::from_slice(&raw).map_err(|_| "转写接口响应无效")?;
     transcript(p, &root)
 }

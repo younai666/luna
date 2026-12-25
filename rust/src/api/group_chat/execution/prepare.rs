@@ -427,30 +427,6 @@ pub(super) async fn prepare_current(
                     social::mention_ranges(text, &card, &details)
                 });
             }
-            if !voice && !plan.self_followup
-                && !user_msg.is_system_event
-                && !pieces.iter().any(|piece| piece.recalled)
-            {
-                if let Ok(roll) = ring::rand::generate::<[u8; 1]>(&ring::rand::SystemRandom::new()) {
-                    let mut blocked: Vec<&str> = details
-                        .members
-                        .iter()
-                        .map(|member| member.nickname.as_str())
-                        .collect();
-                    blocked.extend([
-                        persona.name.as_str(),
-                        persona.remark_name.as_str(),
-                        details.effective_user_name.as_str(),
-                    ]);
-                    crate::api::chat_completion::maybe_apply_group_typo(
-                        &group,
-                        &user_msg.content,
-                        &blocked,
-                        &mut pieces,
-                        roll.expose()[0],
-                    );
-                }
-            }
             let pending_reaction = reaction.and_then(|(emoji, target)| {
                 let id = target.as_ref().into_iter().chain(pieces.iter().filter_map(|piece| piece.reply_to.as_ref()))
                     .find(|target| messages_window.iter().chain(quote_msg.as_ref()).any(|row| row.message_id == **target && row.sender_card_id.as_deref() != Some(&card)))

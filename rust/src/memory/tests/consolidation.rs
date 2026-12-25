@@ -1353,7 +1353,7 @@ fn pending_self_event_meta_and_empty_revoice_do_not_spin_consolidation() {
                     card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
                     importance,emotion,pinned,created_at_ms,updated_at_ms,source_at_ms,
                     strength,strength_on,evidence_count,evidence_on,pending
-                ) VALUES(?1,'meta_p',0,0,'指令','用户','触发了系统提示词','触发了系统提示词','提示词',4,2,0,100,100,100,1.0,?2,1,?2,1)",
+                ) VALUES(?1,'meta_p',0,0,'指令','用户','包含 luna_context 内部字段','包含 luna_context 内部字段','luna_context',4,2,0,100,100,100,1.0,?2,1,?2,1)",
                 rusqlite::params![CARD, TODAY],
             )?;
             Ok(())

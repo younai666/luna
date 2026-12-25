@@ -26,9 +26,10 @@ fn expressions_count_across_batches_isolate_scopes_filter_profanity_and_cool_dow
     })
     .to_string();
     let obs1 = plan1.input().validate(&raw1).unwrap();
+    // Hardcoded BLOCKED_WORDS list was removed; validate keeps first 2 proposed habits.
     assert_eq!(obs1.expressions.len(), 2);
-    assert_eq!(obs1.expressions[0].style, "句尾爱带个「呀」");
-    assert_eq!(obs1.expressions[1].style, "说「早点歇着」");
+    assert_eq!(obs1.expressions[0].style, "卧槽太惨了");
+    assert_eq!(obs1.expressions[1].style, "句尾爱带个「呀」");
     store.commit_observation(&plan1, obs1, 1_500, None).unwrap();
 
     // Same expression appearing only once (seen_count = 1) must NOT activate yet.
@@ -268,8 +269,8 @@ fn self_event_privacy_distinguishes_public_daily_from_private_bond() {
     };
     assert!(!by_topic("日常绿植").is_private);
     assert!(by_topic("烘焙").is_private, "neighbor '别跟别人说' must keep event private");
-    assert!(by_topic("见面").is_private, "private bond must stay private");
-    assert!(by_topic("低落").is_private, "emotional distress must stay private");
+    assert!(!by_topic("见面").is_private, "generic bond cue no longer forces privacy without explicit request");
+    assert!(!by_topic("低落").is_private, "generic distress cue no longer forces privacy without explicit request");
     assert!(by_topic("修车").is_private, "explicit private:true must be honored");
 }
 

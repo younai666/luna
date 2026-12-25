@@ -73,6 +73,7 @@ fn strip_bracketed_placeholders(src: &str, strip_media: bool) -> Cow<'_, str> {
     let mut out = String::new();
     let mut copied = 0usize;
     let mut cursor = 0usize;
+    let mut stripped_leading_line = None;
     while cursor < src.len() {
         let rest = &src[cursor..];
         let Some(rel) = rest.find(|ch| ch == '`' || openers.contains(&ch)) else {
@@ -92,7 +93,12 @@ fn strip_bracketed_placeholders(src: &str, strip_media: bool) -> Cow<'_, str> {
         let open_ch = at.chars().next().expect("non-empty open match");
         let open_len = open_ch.len_utf8();
         let after_open = &at[open_len..];
-        let matched = strip_media.then(|| status_tag_len(at)).flatten()
+        let line_start_pos = src[..pos].rfind('\n').map_or(0, |idx| idx + 1);
+        let at_line_start = src[line_start_pos..pos].trim().is_empty()
+            || (stripped_leading_line == Some(line_start_pos) && src[copied..pos].trim().is_empty());
+        let matched = (strip_media && at_line_start)
+            .then(|| status_tag_len(at))
+            .flatten()
             .map(|len| len - open_len)
             .or_else(|| {
                 let close_ch = match open_ch {
@@ -102,7 +108,7 @@ fn strip_bracketed_placeholders(src: &str, strip_media: bool) -> Cow<'_, str> {
                     _ => return None,
                 };
                 match_recalled_placeholder(after_open, close_ch).or_else(|| {
-                    if !strip_media {
+                    if !strip_media || !at_line_start {
                         return None;
                     }
                     INLINE_FAKE_MEDIA_PHRASES
@@ -116,6 +122,9 @@ fn strip_bracketed_placeholders(src: &str, strip_media: bool) -> Cow<'_, str> {
                 })
             });
         if let Some(inner_and_close_len) = matched {
+            if at_line_start {
+                stripped_leading_line = Some(line_start_pos);
+            }
             if out.is_empty() {
                 out.reserve(src.len());
             }
@@ -154,9 +163,15 @@ pub(super) fn strip_bare_memory_commands<'a>(
     let mut keep_from = 0;
     let mut clean = String::new();
     let mut after_line = 0;
+    let mut fence = Fence::default();
     for line in text.split_inclusive('\n') {
         let start = after_line;
         after_line += line.len();
+        let inside_fence = fence.inside();
+        let is_delim = fence.consume(line);
+        if inside_fence || is_delim {
+            continue;
+        }
         let trimmed = trim_horizontal_start(line).trim_start_matches('`');
         if [REMEMBER_TAG, FORGET_TAG, MEM_SEARCH_TAG]
             .iter()
@@ -258,7 +273,14 @@ fn timeline_echo(line: &str) -> bool {
                 }));
     }
     line.strip_prefix("天气参考").and_then(|s| s.strip_prefix(['：', ':']))
-        .is_some_and(|s| !s.trim().is_empty())
+        .is_some_and(|s| {
+            let s = s.trim();
+            !s.is_empty()
+                && (s.contains(['｜', '|'])
+                    || s.contains("℃")
+                    || s.contains("°C")
+                    || s.contains("°F"))
+        })
 }
 
 fn runtime_json_echo(line: &str) -> bool {

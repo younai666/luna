@@ -106,16 +106,6 @@ pub(crate) async fn complete_chat_internal(
         "{}\n{}",
         active_card.chat_style, active_card.advanced_prompt
     );
-    let careful = [
-        "严谨",
-        "不打错字",
-        "不用错别字",
-        "无错别字",
-        "不发错别字",
-        "不使用错别字",
-    ]
-    .iter()
-    .any(|cue| style.contains(cue));
     if followup.is_some()
         && clean_turns
             .last()
@@ -351,6 +341,8 @@ pub(crate) async fn complete_chat_internal(
             is_image_provider_ready_internal(&card_id),
             sticker_ready,
             voice_available,
+            timeline_card.chat_style.trim().is_empty()
+                && timeline_card.advanced_prompt.trim().is_empty(),
         ),
     );
     if followup.is_some() {
@@ -467,7 +459,14 @@ pub(crate) async fn complete_chat_internal(
             protocol::ToolSet::WebAndMemory
         };
         let memory_ref = &memory;
-        complete_native_routed_fields(
+        let max_read_chars = if context_length <= 8_192 {
+            2_400
+        } else if context_length >= 16_384 {
+            4_200
+        } else {
+            crate::api::web_search::DEFAULT_READ_URL_CHARS
+        };
+        complete_native_routed_fields_ext(
             lookup,
             initial_fields,
             prefers_english,
@@ -481,7 +480,16 @@ pub(crate) async fn complete_chat_internal(
                     taint,
                 )
             },
-            |args| search_grounding::from_read_url_tool(args, query, &clean_turns),
+            |args, refs| {
+                search_grounding::from_read_url_tool_with_refs(
+                    args,
+                    query,
+                    &clean_turns,
+                    refs,
+                    max_read_chars,
+                )
+            },
+            |args| search_grounding::from_web_trends_tool(args, query),
             (!history_recall && !memory_command).then_some(|raw: &str| {
                 search_grounding::from_directive(raw, query, &clean_turns, memory_ref)
             }),
@@ -524,6 +532,7 @@ pub(crate) async fn complete_chat_internal(
                 .await
             },
             SearchTarget::run,
+            max_read_chars.max(4_000),
         )
         .await
     };
@@ -543,9 +552,6 @@ pub(crate) async fn complete_chat_internal(
             let requested_sticker = parsed.sticker_keyword.is_some();
             if let Some(state) = followup {
                 parsed.restrict_followup(state.wrap_up);
-            }
-            if searched {
-                parsed.image_gen_request = None;
             }
             if history_recall
                 && !searched
@@ -643,7 +649,7 @@ pub(crate) async fn complete_chat_internal(
                 parsed.post_image,
                 parsed.image_quote_slot,
                 image_gen_request.is_some() || sticker.is_some(),
-                parsed.recall.filter(|_| allow_recall && !searched),
+                parsed.recall.filter(|_| allow_recall),
             );
             if !voice {
                 plan.refine(request_id, |input| async move {
@@ -655,26 +661,7 @@ pub(crate) async fn complete_chat_internal(
                     ).await
                 }).await;
             }
-            let mut delivery = plan.finish(&reply_targets);
-            if followup.is_none()
-                && !memory_command
-                && !history_recall
-                && !searched
-                && !closing
-                && !voice
-                && !careful
-                && delivery.recall_directive.is_none()
-            {
-                if let Some(roll) = interaction_roll {
-                    let user_nick = crate::api::provider_config::user_nickname();
-                    let blocked = [
-                        timeline_card.name.as_str(),
-                        timeline_card.remark_name.as_str(),
-                        user_nick.as_str(),
-                    ];
-                    typo::maybe_apply_dm(&card_id, query, &blocked, &mut delivery, roll);
-                }
-            }
+            let delivery = plan.finish(&reply_targets);
             let segmentation::Delivery {
                 segments,
                 post_image_segments,

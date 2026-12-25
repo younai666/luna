@@ -148,8 +148,13 @@ fn prop_fake_media_placeholders_stripped() {
                 if !out.contains(ph) {
                     return fail(format!("fenced placeholder dropped: out={out:?}"));
                 }
-            } else if out.contains(ph) {
-                return fail(format!("fake media placeholder leaked: in={input:?}, out={out:?}"));
+            } else if *standalone {
+                if out.contains(ph) {
+                    return fail(format!("standalone fake media placeholder leaked: in={input:?}, out={out:?}"));
+                }
+            } else if !out.contains(ph) {
+                // Under Decision #8, mid-sentence bracketed phrases are preserved as normal prose.
+                return fail(format!("mid-sentence bracketed phrase stripped: in={input:?}, out={out:?}"));
             }
             if !out.contains(before) || !out.contains(after) {
                 return fail(format!("surrounding prose lost: in={input:?}, out={out:?}"));

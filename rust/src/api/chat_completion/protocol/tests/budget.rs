@@ -399,7 +399,7 @@ async fn request_budget_preserves_only_the_quoted_group_photo_when_cropping_hist
     for protocol in PROTOCOLS {
         let (endpoint, server) = provider_fixture(vec![budget_fixture_reply(protocol, None); 2]).await;
         let model = chat(protocol, &endpoint);
-        for capacity in [4096, CAPACITY] {
+        for capacity in [4096, CAPACITY + 512] {
             let (_, reply, _) = model
                 .complete_bounded_turn(
                     "S-450",
@@ -420,7 +420,7 @@ async fn request_budget_preserves_only_the_quoted_group_photo_when_cropping_hist
         }
 
         let requests = server.await.unwrap();
-        for ((_, payload, _), capacity) in requests.iter().zip([4096, CAPACITY]) {
+        for ((_, payload, _), capacity) in requests.iter().zip([4096, CAPACITY + 512]) {
             let wire = payload.to_string();
             let messages = match protocol {
                 ApiProtocol::Gemini => &payload["contents"],
@@ -438,7 +438,7 @@ async fn request_budget_preserves_only_the_quoted_group_photo_when_cropping_hist
             assert_eq!(latest.contains(message_flow::FALLBACK_LABEL_QUOTED_HISTORY), cropped);
             assert!(payload.get("tools").is_some());
             let image_units = window::IMAGE_UNITS * if cropped { 1 } else { 2 };
-            assert!(budget_fixture_units(payload) + image_units + 640 <= capacity);
+            assert!(budget_fixture_units(payload) + image_units + 512 <= capacity);
         }
     }
 }

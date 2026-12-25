@@ -1,7 +1,7 @@
 //! Local timeline. A post is private to the device until the user explicitly
 //! invites a role. No private chat, contact marks or other roles' prompts enter it.
 use super::provider_config::{
-    character_reply_context, compose_role_system_prompt_with, strip_thinking_blocks,
+    character_reply_context, compose_role_system_prompt_with,
     RolePromptOptions,
 };
 use crate::memory::{now_ms, DbResult, Store};
@@ -402,14 +402,15 @@ pub async fn invite_moment_author(
         None,
         &system,
         &input,
-        320,
+        800,
         0.75,
     )
     .await
     .map_err(|(msg, _)| msg)?;
-    let text = strip_thinking_blocks(&raw);
-    if text.contains("[[") || text.contains("LUNA_CONTEXT") {
-        return Err("动态内容格式异常".into());
+    let (cleaned, _) = super::chat_completion::proactive_reply_body(&raw);
+    let text = cleaned.trim().to_owned();
+    if text.is_empty() {
+        return Err("动态内容为空".into());
     }
     save(&card_id, post, None, &text, None)
 }

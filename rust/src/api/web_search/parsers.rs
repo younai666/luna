@@ -1,3 +1,4 @@
+#[cfg(test)]
 use super::MAX_ARTICLE_CHARS;
 use super::{
     clean_snippet, decode_xml_entities, extract_tag_inner_between, extract_xml_tag, is_domain,
@@ -611,7 +612,12 @@ pub(super) fn parse_arxiv(feed: &str, limit: usize) -> Vec<WebSearchHit> {
         .collect()
 }
 
+#[cfg(test)]
 pub(super) fn article_excerpt(html: &str) -> Option<String> {
+    article_excerpt_bounded(html, MAX_ARTICLE_CHARS)
+}
+
+pub(super) fn article_excerpt_bounded(html: &str, max_chars: usize) -> Option<String> {
     let body = ["<article", "<main", "<body"]
         .iter()
         .find_map(|tag| {
@@ -627,7 +633,7 @@ pub(super) fn article_excerpt(html: &str) -> Option<String> {
         .unwrap_or(html);
     let trimmed = remove_non_content(body);
     let mut excerpt = String::new();
-    let mut remaining = MAX_ARTICLE_CHARS;
+    let mut remaining = max_chars;
     for part in trimmed.split("<p").skip(1) {
         if !part.starts_with(|c: char| c.is_ascii_whitespace() || c == '>') {
             continue;
@@ -647,12 +653,61 @@ pub(super) fn article_excerpt(html: &str) -> Option<String> {
             remaining -= 1;
         }
         excerpt.extend(paragraph.chars().take(remaining));
-        remaining = MAX_ARTICLE_CHARS - excerpt.chars().count();
+        remaining = max_chars - excerpt.chars().count();
         if remaining < 34 {
             break;
         }
     }
-    (excerpt.chars().count() >= 90).then_some(excerpt)
+    if excerpt.chars().count() >= 90 {
+        return Some(excerpt);
+    }
+    landing_page_excerpt(html, &trimmed, max_chars)
+}
+
+/// Fallback extractor for homepages and landing pages (e.g. rust-lang.org)
+/// whose hero copy uses meta descriptions, headings, short `<p>`, and `<li>`.
+fn landing_page_excerpt(raw_html: &str, cleaned_body: &str, max_chars: usize) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    fn push_unique(parts: &mut Vec<String>, candidate: String) {
+        if candidate.chars().count() < 10 {
+            return;
+        }
+        if parts.iter().any(|p| p == &candidate || p.contains(&candidate)) {
+            return;
+        }
+        parts.push(candidate);
+    }
+
+    for (_, tag) in html_tags(raw_html).filter(|(_, tag)| has_tag_name(&tag[1..], "meta")) {
+        let name = attribute_value(tag, "name")
+            .or_else(|| attribute_value(tag, "property"))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if matches!(name.as_str(), "description" | "og:description" | "twitter:description") {
+            if let Some(content) = extract_attr(tag, "content") {
+                push_unique(&mut parts, clean_snippet(&content, 280));
+            }
+        }
+    }
+    for elem in ["h1", "h2", "h3", "p", "li"] {
+        if parts.len() >= 14 {
+            break;
+        }
+        for (start, tag) in opening_tags(cleaned_body, elem) {
+            if parts.len() >= 14 {
+                break;
+            }
+            if let Some(inner) = element_content(cleaned_body, start, tag, elem) {
+                let text = clean_snippet(inner, 280);
+                if text.chars().count() >= 10 {
+                    push_unique(&mut parts, text);
+                }
+            }
+        }
+    }
+    let joined: String = parts.join(" · ").chars().take(max_chars).collect();
+    let alnum = joined.chars().filter(|ch| ch.is_alphanumeric()).count();
+    (joined.chars().count() >= 40 && alnum >= 25).then_some(joined)
 }
 
 fn end_of_tag(raw: &str) -> Option<usize> {

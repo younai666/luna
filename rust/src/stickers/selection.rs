@@ -86,17 +86,18 @@ pub(crate) fn playful_context(text: &str) -> bool {
             "别收藏",
             "别偷",
             "不要存",
-            "别再发",
+            "别再发表情",
             "别发表情",
             "不要发表情",
             "不用发表情",
             "no sticker",
+            "don't send sticker",
+            "don't use sticker",
             "严肃点",
             "请认真",
             "求救",
             "去世",
             "don't save",
-            "don't use",
             "be serious",
             "passed away",
         ],
@@ -111,8 +112,30 @@ fn persona_text(card: &CharacterCardDto) -> String {
     .to_lowercase()
 }
 
+fn has_unnegated_cue(text: &str, cues: &[&str]) -> bool {
+    for clause in text.split(['。', '！', '？', '；', '，', '.', ';', ',', '\n']) {
+        for cue in cues {
+            let mut search = clause;
+            while let Some(pos) = search.find(cue) {
+                let prefix = search[..pos].trim_end();
+                let negated = [
+                    "不", "并不", "不是", "并非", "算不上", "一点也不", "毫不", "没那么", "never ",
+                    "not ", "isn't ", "aren't ", "no longer ",
+                ]
+                .iter()
+                .any(|neg| prefix.ends_with(neg));
+                if !negated {
+                    return true;
+                }
+                search = &search[pos + cue.len()..];
+            }
+        }
+    }
+    false
+}
+
 fn temperament(persona: &str) -> (bool, f64) {
-    let cold = mentions(
+    let cold = has_unnegated_cue(
         persona,
         &[
             "高冷",
@@ -124,7 +147,7 @@ fn temperament(persona: &str) -> (bool, f64) {
             "stoic",
         ],
     );
-    let playful = mentions(
+    let playful = has_unnegated_cue(
         persona,
         &["活泼", "俏皮", "爱开玩笑", "搞怪", "斗图", "playful"],
     );
@@ -175,11 +198,6 @@ fn derive_taste(card: &CharacterCardDto) -> Taste {
     }
     if cold {
         preferred.insert("冷淡极简".to_owned());
-        for vibe in ["土味", "抽象熊猫头"] {
-            if !preferred.contains(vibe) {
-                avoid.insert(vibe.to_owned());
-            }
-        }
     }
     if soft && !cold {
         preferred.insert("软萌猫狗".to_owned());
@@ -466,10 +484,12 @@ fn rank(
         let related_style = query_vibe != "其他" && vibe == query_vibe;
         // A visual style or a shared object alone cannot establish the joke.
         let sensitive = matches!(vibe.as_str(), "抽象熊猫头" | "阴阳怪气" | "土味");
+        let sensitive_penalty = if sensitive && sticker.description.as_deref() != Some(keyword.as_str()) {
+            1.2
+        } else {
+            0.0
+        };
         if !suggesting {
-            if sensitive && sticker.description.as_deref() != Some(keyword.as_str()) {
-                continue;
-            }
             let tier = if exact_label || phrase_match {
                 3
             } else if related_emotion {
@@ -510,13 +530,15 @@ fn rank(
             0.0
         };
         let mood_bias = mood_adjustment(mood, &emotion, &vibe, suggesting);
-        if suggesting
+        let upset_penalty = if suggesting
             && mood.is_some_and(|m| m.tone == crate::living_timeline::MoodTone::Upset)
             && (matches!(vibe.as_str(), "抽象熊猫头" | "阴阳怪气" | "土味")
                 || mentions(&emotion, &["开心", "高兴", "兴奋", "偷笑", "笑死", "哈哈", "大笑", "得意"]))
         {
-            continue;
-        }
+            2.0
+        } else {
+            0.0
+        };
         let score = 3.0
             + lexical
             + variety
@@ -525,7 +547,9 @@ fn rank(
             + mood_bias
             + f64::from(taste.preferred.contains(&vibe))
             + style.get(&vibe).copied().unwrap_or_default()
-            - cooldown;
+            - cooldown
+            - sensitive_penalty
+            - upset_penalty;
         let usage = tags.into_iter().find(|tag| {
             tag != &emotion
                 && tag.chars().count() <= 6

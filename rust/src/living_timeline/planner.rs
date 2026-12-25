@@ -108,7 +108,7 @@ pub(crate) async fn ensure_daily_plan_and_live_state(
                 None,
                 &system,
                 &user,
-                500,
+                1500,
                 0.4,
             )
             .await
@@ -152,11 +152,22 @@ where
         night_chat,
         offset_minutes,
     );
-    let mut slots = runner(system, user)
-        .await
-        .ok()
-        .and_then(|raw| parse_slots_from_llm(&raw, PlanSource::DailyPlan))
-        .unwrap_or_else(|| fallback_slots(card, &clock));
+    let mut slots = match runner(system, user).await {
+        Ok(raw) => match parse_slots_from_llm(&raw, PlanSource::DailyPlan) {
+            Some(parsed) => parsed,
+            None => {
+                eprintln!(
+                    "[living_timeline] daily plan parse failed or truncated (len={}); using fallback slots",
+                    raw.len()
+                );
+                fallback_slots(card, &clock)
+            }
+        },
+        Err(err) => {
+            eprintln!("[living_timeline] daily plan request failed ({err}); using fallback slots");
+            fallback_slots(card, &clock)
+        }
+    };
     if role_ctx.memories.is_empty()
         && role_ctx.continuity.self_events.is_empty()
         && role_ctx.impression.trim().is_empty()

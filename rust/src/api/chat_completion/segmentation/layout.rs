@@ -347,28 +347,6 @@ pub(super) fn overlong_split(text: &str) -> Option<Vec<String>> {
     (parts.len() > 1).then_some(parts)
 }
 
-pub(in super::super) fn group_brief_end(
-    text: &str,
-    limit: usize,
-    mention_ranges: impl FnOnce(&str) -> Vec<Range<usize>>,
-) -> Option<usize> {
-    let cuts = group_pauses(text)?;
-    let mentions = mention_ranges(text);
-    cuts.into_iter()
-        .filter_map(|cut| {
-            let end = text[..cut].trim_end_matches(['，', ',']).len();
-            (end > 0 && !inside_mention(end, &mentions)).then_some((cut, end))
-        })
-        .min_by_key(|&(cut, _)| {
-            if cut <= limit {
-                (false, !sentence_pause(text, cut), limit - cut)
-            } else {
-                (true, false, cut - limit)
-            }
-        })
-        .map(|(_, end)| end)
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::local_bubbles;

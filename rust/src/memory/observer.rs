@@ -257,22 +257,6 @@ pub(super) fn explicitly_private(text: &str) -> bool {
     )
 }
 
-pub(super) fn mentions_private_bond(text: &str) -> bool {
-    let lower = text.to_lowercase().replace('’', "'");
-    super::input::has(
-        &lower,
-        &[
-            "我们", "咱们", "彼此", "俩", "和你", "跟你", "陪你", "想你", "爱你",
-            "喜欢你", "想念你", "答应你", "答应了", "约好", "约定", "见面", "秘密",
-            "暗号", "私聊", "私下", "悄悄", "只跟你说", "只对你说", "亲密", "抱抱",
-            "亲亲", "拥抱", "牵手", "表白", "哄你", "心事", "吵架", "和好", "委屈",
-            "崩溃", "哭了", "倾诉", "吐槽你", "吐槽用户", "用户", "小名", "专属称呼",
-            "secret", "between us", "promise", "with you", "miss you", "love you",
-            "hug", "kiss", "intimate", "confess", "whisper", "private chat",
-        ],
-    )
-}
-
 impl Plan {
     pub(super) fn input(&self) -> Input<'_> {
         let mut sources = BTreeMap::new();
@@ -690,7 +674,6 @@ impl Input<'_> {
             !is_private
                 && context.is_none()
                 && entry.kind == Kind::Fact
-                && entry.emotion < 4
                 && safe_field(summary, 3..=96)
                 && !super::input::question(summary)
                 && grounded(summary, &[&user.text])
@@ -812,9 +795,7 @@ impl Input<'_> {
         let terms = index(&[&role.text, &text, &entry.topic, &entities.join(" "), &tags]);
         let is_private = entry.is_private
             || explicitly_private(&crate::stickers::without_captions(&role.message.content))
-            || explicitly_private(&text)
-            || mentions_private_bond(&role.text)
-            || mentions_private_bond(&text);
+            || explicitly_private(&text);
         Some(Note {
             phase: entry
                 .phase
@@ -912,21 +893,12 @@ impl Input<'_> {
 }
 
 fn clean_tags(raw: &[String]) -> String {
-    const BANNED_TAGS: &[&str] = &[
-        "开心", "难过", "伤心", "委屈", "生气", "累了", "好累", "很累", "无聊", "心情", "情绪",
-        "回家", "吃饭", "睡觉", "今天", "昨天", "明天", "觉得", "感觉", "真的", "生活", "日常",
-        "工作", "聊天", "事情", "喜欢", "最近",
-    ];
     let mut seen = BTreeSet::new();
     let mut kept = Vec::new();
     for tag in raw {
         let tag = tag.trim();
         let norm = normalize(tag);
-        if !safe_field(tag, 2..=24)
-            || BANNED_TAGS.iter().any(|banned| norm == *banned)
-            || terms(tag).is_empty()
-            || !seen.insert(norm)
-        {
+        if !safe_field(tag, 2..=24) || terms(tag).is_empty() || !seen.insert(norm) {
             continue;
         }
         kept.push(tag);

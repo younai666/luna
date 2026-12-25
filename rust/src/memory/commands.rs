@@ -108,7 +108,7 @@ impl RememberNote {
 pub(crate) fn asks_to_remember(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase().replace('’', "'");
     if meta(text)
-        || lower.contains(['\r', '\n', '?', '？', '[', '［', '【', '`', '|', '｜'])
+        || lower.contains(['?', '？'])
         || [
             "别记住",
             "不要记住",
@@ -272,14 +272,11 @@ impl<'a> ForgetTarget<'a> {
             .unwrap_or(text)
             .trim();
         let normalized = normalize(text);
-        if normalized.chars().count() < if text.is_ascii() { 4 } else { 2 }
+        if normalized.chars().count() < 2
             || text.chars().count() > 180
             || meta(text)
             || question(text)
             || text.chars().any(char::is_control)
-            || text.contains([
-                '|', '｜', '<', '>', '[', ']', '【', '】', '［', '］', '`', ',', '，', ';', '；',
-            ])
             || matches!(
                 normalized.as_str(),
                 "全部"

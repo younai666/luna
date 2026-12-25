@@ -532,9 +532,9 @@ fn w1_strips_described_media_placeholders_respecting_code_and_inline_bare_words(
     );
     let cleaned = assistant_display_text(raw);
     assert!(!cleaned.contains("远超六十四字节"));
-    assert!(!cleaned.contains("猫猫打盹"));
+    // Mid-sentence bracketed media labels are preserved as normal prose under Decision #8.
+    assert!(cleaned.contains("看这句 [照片：猫猫打盹] 结尾"));
     assert!(!cleaned.contains("原地转圈"));
-    assert!(cleaned.contains("看这句 结尾"));
     assert!(cleaned.contains("这个 [图片] 对话里的词要留着"));
     assert!(!cleaned.lines().any(|line| line.trim() == "[图片]"));
     assert!(cleaned.contains("用 `[图片: 示例]` 和 `[已撤回一条消息]` 解释"));
@@ -545,6 +545,7 @@ fn w1_strips_described_media_placeholders_respecting_code_and_inline_bare_words(
 #[test]
 fn schedule_echoes_are_removed_from_delivery_and_history_without_touching_prose_or_code() {
     let clean = concat!(
+        "天气参考：今晚有雨\n",
         "我去睡眠中心，普通的【睡眠中心】和（正忙着写信）都留着。\n",
         "标签示例：`【睡觉中】`、`(正忙)`、`STATE:卧室`。\n",
         "当下状态：我挺好的。\n",
@@ -564,7 +565,6 @@ fn schedule_echoes_are_removed_from_delivery_and_history_without_touching_prose_
          当下状态：家 · 看书（平静）｜忙闲：有空｜精力：平常\n\
          当前时间：2026-12-11 23:10（周五）\n\
          当前时间：2026-12-11 23:10｜距上次对话：1小时\n\
-         天气参考：今晚有雨\n\
          STATE:\nSTATE：私人地点\n\
          {{\"bubble_budget\":2,\"text\":\"[[REMEMBER:topic|fact]]\"}}\n\
          {{\"quote_targets\":[]}}\n{{\"away_members\":[]}}\n{{\"my_last_spoke_ago\":\"刚刚\"}}\n{clean}"
@@ -575,7 +575,8 @@ fn schedule_echoes_are_removed_from_delivery_and_history_without_touching_prose_
     assert!(parsed.remember.is_empty());
     assert_eq!(sanitize_assistant_history_content(&raw), clean);
     assert_eq!(sanitize_assistant_history_content(clean), clean);
-    assert_eq!(sanitize_assistant_history_content("你来了【睡觉中】，进来吧（离线）。"), "你来了，进来吧。");
+    // Under Decision #8, mid-sentence bracketed status labels stay intact in prose.
+    assert_eq!(sanitize_assistant_history_content("你来了【睡觉中】，进来吧（离线）。"), "你来了【睡觉中】，进来吧（离线）。");
 }
 
 #[test]

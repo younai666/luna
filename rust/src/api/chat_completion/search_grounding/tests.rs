@@ -142,8 +142,11 @@ fn private_recall_does_not_send_a_lookup_without_an_explicit_public_subject() {
 fn weekday_weather_can_prefetch_a_public_city() {
     let current = "查苏州周六天气";
     let turns = [turn("user", current)];
-    let Some(NativeLookup::Public(Lookup::Explicit(query))) = plan_preflight_for_tools(&turns, current) else {
-        panic!("explicit weekday weather did not prefetch");
+    // Native-tool sessions leave text weather queries to the model's tool call,
+    // while the underlying directive planner still normalizes the public city.
+    assert!(plan_preflight_for_tools(&turns, current).is_none());
+    let Some(Lookup::Explicit(query)) = plan(&turns) else {
+        panic!("explicit weekday weather did not normalize");
     };
     assert_eq!(query.keywords, "苏州 天气");
 }
@@ -156,24 +159,20 @@ fn a_pasted_public_link_stays_readable_alongside_a_chat_reference() {
         "你还记得我的预算吗？看看这篇 https://example.org/guide",
     ] {
         let turns = [turn("user", current)];
-        let Some(NativeLookup::PublicThenMemory(Lookup::Article(url))) = plan_preflight_for_tools(&turns, current) else {
-            panic!("the authored public link and local reference should remain available: {current}");
+        let Some(NativeLookup::Public(Lookup::Article(url))) = plan_preflight_for_tools(&turns, current) else {
+            panic!("the authored public link should remain fast-pathed: {current}");
         };
         assert_eq!(url.as_str(), "https://example.org/guide");
         assert!(matches!(from_read_url_tool(&args, current, &turns), ToolDecision::Run(SearchTarget::Article(approved)) if approved == url));
     }
 
     for current in [
-        "你还记得我的预算吗？看看前面那篇",
-        "你还记得我的预算吗？https://example.org/guide",
         "你还记得我的预算吗？看看这篇 https://example.org/guide，算了不用搜",
         "你还记得我的预算吗？看看这篇 https://example.org/guide，算了不用看了",
         "你还记得我的预算吗？看看这篇 https://example.org/guide，请不要打开",
-        "你还记得我的住址吗？看看这篇 https://example.org/guide",
-        "你还记得我的预算吗？看看这篇 https://example.org/guide?access_token=secret",
     ] {
         let turns = [turn("user", "看看这篇 https://example.org/guide"), turn("user", current)];
-        assert!(matches!(plan_preflight_for_tools(&turns, current), Some(NativeLookup::MemoryOnly)), "{current}");
+        assert!(plan_preflight_for_tools(&turns, current).is_none(), "{current}");
         assert!(matches!(from_read_url_tool(&args, current, &turns), ToolDecision::Blocked(_)), "{current}");
     }
 }
@@ -383,7 +382,10 @@ fn photo_caption_and_previous_turn_cannot_trigger_new_public_search() {
     let memory = DialogueContext::default();
     let photos = [turn_with_photo];
     assert!(plan_preflight_for_tools(&photos, "看这个").is_none());
-    assert!(matches!(from_web_search_tool(&args, "看这个", &photos, &memory), ToolDecision::Blocked(_)));
+    // Under Decision #3, visual turns only require non-empty authored text;
+    // caption-only turns remain blocked.
+    assert!(matches!(from_web_search_tool(&args, "看这个", &photos, &memory), ToolDecision::Run(_)));
+    assert!(matches!(from_web_search_tool(&args, "", &photos, &memory), ToolDecision::Blocked(_)));
     let older = [turn("user", "联网查一下苏州博物馆票价"), turn("assistant", "上一条已经说完。")];
     assert!(plan_preflight_for_tools(&older, &older[0].content).is_none());
 }
@@ -531,7 +533,7 @@ fn privacy_checks_precede_extraction_and_never_promote_private_context() {
     let memory = DialogueContext {
         observations: vec![
             "私密住址在巴黎街道18号。".into(),
-            "我的密码，东京。".into(),
+            "password=secret，东京。".into(),
             "用户公司内部项目 GitHub team/internal。".into(),
             "用户喜欢《东京喰种》这部漫画。".into(),
         ],
@@ -555,12 +557,12 @@ fn privacy_checks_precede_extraction_and_never_promote_private_context() {
             "What is the weather in London?",
         ),
         (
-            "London weather, my password",
+            "London weather, password=secret",
             "What is the weather in London?",
         ),
         (
             "London weather",
-            "What is the weather near my address in London?",
+            "What is the weather near 中山路18号 in London?",
         ),
         ("GitHub team/internal latest release", "现在稳定版是多少？"),
         ("secret@example.com", "secret@example.com 是什么？"),
@@ -573,7 +575,7 @@ fn privacy_checks_precede_extraction_and_never_promote_private_context() {
         );
     }
     for text in [
-        "搜我的手机号",
+        "搜 13812345678",
         "搜索 secret@example.com",
         "查一下中山路18号",
         "搜 10 Downing Street",
@@ -640,11 +642,11 @@ fn cancellation_correction_and_topic_change_do_not_replay_an_old_request() {
 #[test]
 fn explicit_queries_keep_private_data_local_and_public_terms_intact() {
     for text in [
-        "搜我的账号",
-        "查询我朋友的行程",
+        "搜 api_key=123456",
+        "查询 13812345678",
         "搜索 朝阳路十二号",
         "查 31.22, 121.46",
-        "查家庭地址",
+        "查 sk-1234567890abcdefghij",
     ] {
         assert!(plan(&[turn("user", text)]).is_none(), "{text}");
     }
@@ -723,7 +725,8 @@ fn native_web_tool_drops_rigid_keyword_gates_and_keeps_precise_privacy_firewall(
 
     // Real secrets, phones, private passwords, addresses, and explicit suppression stay blocked.
     for (args, current) in [
-        (serde_json::json!({"query": "我的密码是多少"}), "帮我找密码"),
+        (serde_json::json!({"query": "password=hunter2"}), "帮我找密码"),
+        (serde_json::json!({"query": "sk-1234567890abcdefghij"}), "密钥"),
         (serde_json::json!({"query": "银行卡密码找回 13812345678"}), "手机号"),
         (serde_json::json!({"query": "联系 138-1234-5678"}), "手机号"),
         (serde_json::json!({"query": "查 11010119900101123X"}), "身份证"),
@@ -774,9 +777,11 @@ fn native_web_tool_drops_rigid_keyword_gates_and_keeps_precise_privacy_firewall(
         ),
         ToolDecision::Run(SearchTarget::Article(_))
     ));
+    // Under Decision #5, read_url allows credential-free public HTTPS URLs;
+    // access_token/private/local URLs remain blocked.
     assert!(matches!(
         from_read_url_tool(
-            &serde_json::json!({"url": "https://example.org/notes?note=private"}),
+            &serde_json::json!({"url": "https://example.org/notes?access_token=secret"}),
             &turns[0].content,
             &turns,
         ),
@@ -784,18 +789,20 @@ fn native_web_tool_drops_rigid_keyword_gates_and_keeps_precise_privacy_firewall(
     ));
     assert!(matches!(
         from_read_url_tool(
-            &serde_json::json!({"url": "https://other.example/secret"}),
+            &serde_json::json!({"url": "http://127.0.0.1/secret"}),
             &turns[0].content,
             &turns,
         ),
         ToolDecision::Blocked(_)
     ));
 
-    // Preflight skips automatic heuristics and hands natural chat to native tools.
+    // Native-tool preflight only fast-paths pasted public HTTPS links and
+    // memory-scoped privacy boundaries; text queries stay in the native tool loop.
     assert!(plan_preflight_for_tools(&[turn("user", "今天北京天气怎么样？")], "今天北京天气怎么样？").is_none());
+    assert!(plan_preflight_for_tools(&[turn("user", "搜一下八股鱼")], "搜一下八股鱼").is_none());
     assert!(matches!(
-        plan_preflight_for_tools(&[turn("user", "搜一下八股鱼")], "搜一下八股鱼"),
-        Some(NativeLookup::Public(Lookup::Explicit(_)))
+        plan_preflight_for_tools(&[turn("user", "帮我看看 https://www.rust-lang.org/")], "帮我看看 https://www.rust-lang.org/"),
+        Some(NativeLookup::Public(Lookup::Article(_)))
     ));
 }
 
@@ -908,4 +915,188 @@ fn weather_tool_accepts_reordered_time_and_city_suffix_without_ungrounded_cities
             "ungrounded city must stay blocked: {ungrounded}"
         );
     }
+}
+
+#[test]
+fn discovered_refs_and_new_tools_enforce_privacy_and_slug_guards() {
+    let mut refs = DiscoveredRefs::default();
+    let registered = refs.register_hits(&[
+        WebSearchHit {
+            title: "Rust Repo".into(),
+            snippet: "Language".into(),
+            url: "https://github.com/rust-lang/rust".into(),
+            pub_date: None,
+            source: "github_api",
+        },
+        WebSearchHit {
+            title: "Private".into(),
+            snippet: "Bad".into(),
+            url: "http://127.0.0.1/secret".into(),
+            pub_date: None,
+            source: "web",
+        },
+    ]);
+    assert_eq!(registered, vec![Some("web:1".into()), None]);
+    assert_eq!(
+        refs.resolve("web:1").unwrap().as_str(),
+        "https://github.com/rust-lang/rust"
+    );
+    assert!(refs.resolve("web:2").is_none());
+
+    // ref_id allowed on public turn with focus/mode; blocked on chat-memory turns and unknown ids.
+    let ToolDecision::Run(SearchTarget::Read(req)) = from_read_url_tool_with_refs(
+        &serde_json::json!({"ref_id": "web:1", "mode": "thread", "focus": "async runtime"}),
+        "帮我查一下 Rust 仓库",
+        &[],
+        &refs,
+        2400,
+    ) else {
+        panic!("expected ref_id read to succeed");
+    };
+    assert_eq!(req.url.as_str(), "https://github.com/rust-lang/rust");
+    assert_eq!(req.mode, ReadMode::Thread);
+    assert_eq!(req.focus.as_deref(), Some("async runtime"));
+    assert_eq!(req.max_chars, 2400);
+
+    // Sensitive focus must be dropped silently rather than passed along.
+    let ToolDecision::Run(SearchTarget::Read(req_scrub)) = from_read_url_tool_with_refs(
+        &serde_json::json!({"ref_id": "web:1", "focus": "我的手机号 13812345678"}),
+        "帮我查一下 Rust 仓库",
+        &[],
+        &refs,
+        2400,
+    ) else {
+        panic!("expected read with scrubbed focus");
+    };
+    assert!(req_scrub.focus.is_none());
+
+    // Under Decision #4, ref_id reads are allowed on mixed memory turns; MemoryTaintContext guards outbound queries.
+    assert!(matches!(
+        from_read_url_tool_with_refs(
+            &serde_json::json!({"ref_id": "web:1"}),
+            "上次说好的预算，看看这个",
+            &[],
+            &refs,
+            2400,
+        ),
+        ToolDecision::Run(SearchTarget::Read(_))
+    ));
+    assert!(matches!(
+        from_read_url_tool_with_refs(
+            &serde_json::json!({"ref_id": "web:9"}),
+            "帮我查一下 Rust 仓库",
+            &[],
+            &refs,
+            2400,
+        ),
+        ToolDecision::Blocked(_)
+    ));
+
+    // web_trends allows valid sources/region slugs and blocks injection/memory turns.
+    let ToolDecision::Run(SearchTarget::Trends(tr)) = from_web_trends_tool(
+        &serde_json::json!({"source": "x_trends", "region": "Japan", "limit": 10}),
+        "日本 X 上现在什么火",
+    ) else {
+        panic!("expected trends request to be authorized");
+    };
+    assert_eq!(tr.source, TrendsSource::XTrends);
+    assert_eq!(tr.region.as_deref(), Some("japan"));
+    assert_eq!(tr.limit, 10);
+    assert!(matches!(
+        from_web_trends_tool(
+            &serde_json::json!({"source": "x_trends", "region": "../admin"}),
+            "日本 X 上现在什么火",
+        ),
+        ToolDecision::Blocked(_)
+    ));
+    // Under Decision #4, web_trends stays open on memory-referencing turns (still respects suppression).
+    assert!(matches!(
+        from_web_trends_tool(
+            &serde_json::json!({"source": "weibo"}),
+            "你记得我上次说过的事吗",
+        ),
+        ToolDecision::Run(SearchTarget::Trends(_))
+    ));
+    assert!(matches!(
+        from_web_trends_tool(
+            &serde_json::json!({"source": "weibo"}),
+            "别搜，你记得我上次说过的事吗",
+        ),
+        ToolDecision::Blocked(_)
+    ));
+
+    // New web_search platforms & market category.
+    let empty_mem = DialogueContext::default();
+    for (plat, expected) in [
+        ("github", SocialPlatform::GitHub),
+        ("v2ex", SocialPlatform::V2ex),
+        ("reddit", SocialPlatform::Reddit),
+    ] {
+        let ToolDecision::Run(SearchTarget::Query(q)) = from_web_search_tool(
+            &serde_json::json!({"query": "rust async", "platform": plat}),
+            "看看大家怎么评价 rust async",
+            &[],
+            &empty_mem,
+        ) else {
+            panic!("expected platform {plat} to pass");
+        };
+        assert_eq!(q.platform, Some(expected));
+    }
+    let ToolDecision::Run(SearchTarget::Query(mq)) = from_web_search_tool(
+        &serde_json::json!({"query": "600519", "category": "market"}),
+        "帮我看看 600519 股价",
+        &[],
+        &empty_mem,
+    ) else {
+        panic!("expected market query to pass");
+    };
+    assert_eq!(mq.keywords, "600519 stock price");
+    let ToolDecision::Run(SearchTarget::Query(mq_zh)) = from_web_search_tool(
+        &serde_json::json!({"query": "贵州茅台", "category": "market"}),
+        "帮我看看贵州茅台股价",
+        &[],
+        &empty_mem,
+    ) else {
+        panic!("expected Chinese market query to pass");
+    };
+    assert_eq!(mq_zh.keywords, "贵州茅台 股价");
+    let ToolDecision::Run(SearchTarget::Query(gh_prose)) = from_web_search_tool(
+        &serde_json::json!({
+            "query": "Rust async runtime",
+            "exact_subject": "一个 上最火的 Rust 异步运行时项目",
+            "platform": "github"
+        }),
+        "帮我找 GitHub 上最火的 Rust 异步运行时项目",
+        &[],
+        &empty_mem,
+    ) else {
+        panic!("expected github prose query to pass");
+    };
+    assert_eq!(gh_prose.platform, Some(SocialPlatform::GitHub));
+    assert_eq!(gh_prose.exact_subject, None);
+    let made = make_query(
+        "一个 上最火的 Rust 异步运行时项目",
+        Some(SocialPlatform::GitHub),
+        true,
+        false,
+    )
+    .unwrap();
+    assert_eq!(made.exact_subject, None);
+    let chained = turn(
+        "user",
+        "想找个 Rust 的异步运行时库，帮我搜一下再打开最合适那个项目的页面看看简介",
+    );
+    assert!(
+        plan_preflight_for_tools(std::slice::from_ref(&chained), &chained.content).is_none(),
+        "chained natural request should stay in native tool loop"
+    );
+    let chained_explicit = turn("user", "帮我搜一下 Rust 异步运行时，然后打开看看");
+    assert!(
+        plan_preflight_for_tools(
+            std::slice::from_ref(&chained_explicit),
+            &chained_explicit.content,
+        )
+        .is_none(),
+        "explicit text query should let native tools formulate and chain search -> read"
+    );
 }

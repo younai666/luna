@@ -323,16 +323,9 @@ extension _LunaChatDispatch on LunaChatEngine {
       );
     }
 
-    final String latestUserTurnText =
-        timeContext?.currentUserText ??
-        (latestUserMessages.isNotEmpty
-            ? latestUserMessages.join('\n')
-            : (allMessages
-                      .where((m) => m.isUser && !m.isRecalled)
-                      .lastOrNull
-                      ?.text ??
-                  allMessages.last.text));
-
+    final bool autoGenerateImage = LunaRustBridge.isImageProviderReadyFor(
+      card.id,
+    );
     final interactionContext = _replyInteractionContext(
       allMessages,
       turn,
@@ -350,11 +343,6 @@ extension _LunaChatDispatch on LunaChatEngine {
               message.replyTurnId == null &&
               interjectedDuring.contains(message.replyGroupId),
         );
-    final bool userAskedForGif =
-        turn.followup == null && _looksLikeGifRequest(latestUserTurnText);
-    final bool autoGenerateImage = LunaRustBridge.isImageProviderReadyFor(
-      card.id,
-    );
     if (hasCompletedInterjection) {
       turn.systemPromptOverride = LunaChatEngine._interjectionContext;
     }
@@ -380,7 +368,7 @@ extension _LunaChatDispatch on LunaChatEngine {
         interactionContext: interactionContext,
         timeContext: timeContext,
         userMessageId: userMsgId,
-        userAskedForGif: userAskedForGif,
+        userAskedForGif: false,
         autoGenerateImage: autoGenerateImage,
       );
       turn.detachedJobId = jobId;
@@ -443,31 +431,10 @@ extension _LunaChatDispatch on LunaChatEngine {
     turn.checkinDelivery = live.checkinDelivery;
     turn.rhythm = live.typingRhythm;
 
-    ImageGenDirectiveDto? imageDirective = live.imageGenRequest;
+    final ImageGenDirectiveDto? imageDirective = live.imageGenRequest;
     final sticker = live.sticker == null
         ? null
         : LunaStickerAttachment.fromMedia(live.sticker!);
-    if (autoGenerateImage && sticker == null) {
-      if (imageDirective != null && userAskedForGif && !imageDirective.isGif) {
-        imageDirective = ImageGenDirectiveDto(
-          prompt: imageDirective.prompt,
-          isGif: true,
-          useImg2Img: imageDirective.useImg2Img,
-        );
-      } else if (imageDirective == null && userAskedForGif) {
-        final String cardHint = card.description.trim();
-        final String fallbackPrompt =
-            'Cute expressive character animation, ${cardHint.isNotEmpty ? '$cardHint, ' : ''}'
-            'user request: ${latestUserTurnText.trim()}, warm aesthetic lighting';
-        imageDirective = ImageGenDirectiveDto(
-          prompt: fallbackPrompt,
-          isGif: true,
-          useImg2Img: allMessages.any(
-            (m) => m.isUser && m.replyTurnId == turn.id && m.photos.isNotEmpty,
-          ),
-        );
-      }
-    }
     final bool hasImageTask =
         imageDirective != null &&
         LunaRustBridge.isImageProviderReadyFor(card.id);

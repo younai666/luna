@@ -19,8 +19,13 @@ pub(super) fn hide_history_notes(raw: &str) -> String {
 }
 
 pub(super) fn sanitize_error_detail(detail: &str) -> String {
-    let clean = super::parse_model_reply(detail).visible.text;
-    if clean.is_empty() {
+    let clean: String = detail
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\r' | '\t'))
+        .take(600)
+        .collect();
+    if clean.trim().is_empty() {
         "模型请求失败".to_string()
     } else {
         clean
@@ -198,7 +203,7 @@ mod tests {
         assert_eq!(echoed_context.visible.text, "说回刚才");
         assert_eq!(
             sanitize_error_detail("请求失败 [[RECALL:typo]]"),
-            "请求失败"
+            "请求失败 [[RECALL:typo]]"
         );
     }
 

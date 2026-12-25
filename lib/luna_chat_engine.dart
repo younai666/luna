@@ -87,10 +87,6 @@ class LunaChatEngine extends ChangeNotifier {
   static const _mergeSendDelay = Duration(milliseconds: 2200);
   static const _mergeTypingDelay = Duration(milliseconds: 1500);
   static const _mergeSendLimit = Duration(milliseconds: 6500);
-  static final RegExp _gifIntentRegex = RegExp(
-    r'(动图|动态图|表情包动图|\bgif\b|animated\s+gif)',
-    caseSensitive: false,
-  );
 
   final LunaChatCompletion? chatCompletion;
   final void Function(String message, {bool isError})? onToast;

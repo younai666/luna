@@ -160,17 +160,12 @@ impl ChatModel<'_> {
         &self,
         payload: &mut Value,
         request: &BoundedChat,
-        tool_set: ToolSet,
-        has_history: bool,
+        _tool_set: ToolSet,
+        _has_history: bool,
     ) -> usize {
         let group = request.mode == ChatMode::Group;
         let visible = (request.capacity / 8).clamp(512, 8192) as u32;
-        let actual_tools = if payload.get("tools").is_some() {
-            tool_set
-        } else {
-            ToolSet::None
-        };
-        let group_output = Self::group_output(actual_tools, has_history);
+        let group_output = Self::group_output(request.capacity);
         match self.protocol {
             ApiProtocol::Anthropic => {
                 let thinking = payload["thinking"]["budget_tokens"]
@@ -179,11 +174,7 @@ impl ChatModel<'_> {
                 let visible = if group {
                     group_output
                 } else {
-                    visible.min(if thinking > 0 {
-                        2048
-                    } else {
-                        ANTHROPIC_CHAT_TOKENS
-                    })
+                    visible.min(ANTHROPIC_CHAT_TOKENS)
                 };
                 payload["max_tokens"] = json!(visible + thinking);
                 (visible + thinking) as usize

@@ -259,7 +259,7 @@ async fn assert_group_api_commit_order() {
     assert_eq!(next.speakers.len(), 1);
     assert_eq!(tokio::time::timeout(Duration::from_secs(2), old).await.unwrap().unwrap().status, GroupReplyStatus::Superseded);
     let wires = tokio::time::timeout(Duration::from_secs(2), server).await.unwrap().unwrap();
-    assert_eq!(wires[0]["max_tokens"], 384);
+    assert_eq!(wires[0]["max_tokens"], 1024);
     assert_eq!(wires[0]["reasoning_effort"], "none");
     assert_eq!(wires[0]["enable_thinking"], false);
     assert_eq!(wires[1]["reasoning_effort"], "low");
@@ -490,12 +490,12 @@ fn quick_card_writer_prompt_and_json_parsing_work_cleanly() {
 
     let huge = format!(
         r#"{{"description":"简介","character_setting":"人设","relationship_baseline":"{}"}}"#,
-        "长".repeat(3_000)
+        "长".repeat(9_000)
     );
     let truncated_rel = parse_quick_persona_json(&huge)
         .unwrap()
         .relationship_baseline;
-    assert_eq!(truncated_rel.chars().count(), 2 * 1024 + 1);
+    assert_eq!(truncated_rel.chars().count(), 8 * 1024 + 1);
     assert!(truncated_rel.ends_with('…'));
 }
 
@@ -590,10 +590,10 @@ fn role_prompt_options_isolate_private_relationship_by_scene() {
     );
     assert!(!empty_rel.contains("<relationship_start>"));
 
-    // Sanitization trims and truncates relationship_baseline at 2048 chars (+ ellipsis).
-    card.relationship_baseline = format!("  {}  ", "界".repeat(2_200));
+    // Sanitization trims and truncates relationship_baseline at 8192 chars (+ ellipsis).
+    card.relationship_baseline = format!("  {}  ", "界".repeat(9_000));
     let sanitized = sanitize_character_card(card);
-    assert_eq!(sanitized.relationship_baseline.chars().count(), 2 * 1024 + 1);
+    assert_eq!(sanitized.relationship_baseline.chars().count(), 8 * 1024 + 1);
     assert!(sanitized.relationship_baseline.ends_with('…'));
 }
 

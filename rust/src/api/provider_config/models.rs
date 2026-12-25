@@ -24,7 +24,7 @@ use super::{
 
 const MAX_MODEL_ID_BYTES: usize = 160;
 
-const MAX_MODELS_CATALOG: usize = 256;
+const MAX_MODELS_CATALOG: usize = 1024;
 
 pub(crate) fn memory_context_threshold(card_id: &str) -> Result<u32, String> {
     lock_state()
@@ -379,7 +379,7 @@ pub(super) fn test_provider_connection(
                 serde_json::json!({
                     "model": clean_model,
                     "messages": [{"role": "user", "content": "ping"}],
-                    "max_tokens": 1,
+                    "max_tokens": 16,
                     "stream": false
                 }),
             ),
@@ -388,14 +388,14 @@ pub(super) fn test_provider_connection(
                 serde_json::json!({
                     "model": clean_model,
                     "messages": [{"role": "user", "content": "ping"}],
-                    "max_tokens": 1
+                    "max_tokens": 16
                 }),
             ),
             ApiProtocol::Gemini => (
                 endpoint.chat_endpoint.replace("{model}", &clean_model),
                 serde_json::json!({
                     "contents": [{"parts": [{"text": "ping"}]}],
-                    "generationConfig": {"maxOutputTokens": 1}
+                    "generationConfig": {"maxOutputTokens": 16}
                 }),
             ),
         };

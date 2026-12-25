@@ -1,82 +1,14 @@
 use super::*;
 
+/// Structural high-risk secret/PII filter for outbound web queries:
+/// blocks API keys, emails, credential assignments, control/protocol markers,
+/// and Chinese mobile / resident-ID / bank-card number patterns without
+/// overblocking ordinary Chinese/English prose words.
 pub(super) fn private_search_text(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    [
-        "住址",
-        "家庭地址",
-        "我住在",
-        "我的地址",
-        "我的手机号",
-        "我的电话号码",
-        "身份证号",
-        "我的密码",
-        "密码是",
-        "登录密码",
-        "登陆密码",
-        "开机密码",
-        "支付密码",
-        "银行卡密码",
-        "账号密码",
-        "帐号密码",
-        "wifi密码",
-        "锁屏密码",
-        "门禁密码",
-        "取款密码",
-        "改密码",
-        "忘密码",
-        "门禁编号",
-        "聊天记录",
-        "聊天紀錄",
-        "我跟你说过",
-        "我跟你說過",
-        "私密",
-        "保密",
-        "我的秘密",
-        "我们之间",
-        "我們之間",
-        "公司内部",
-        "公司內部",
-        "尚未公开",
-        "未公开",
-        "未公開",
-        "代号",
-        "my address",
-        "home address",
-        "street address",
-        "my password",
-        "my phone number",
-        "my api key",
-        "our chat history",
-        "our private chat",
-        "private chat",
-        "private conversation",
-        "private project",
-        "access_token=",
-        "api_key=",
-        "password=",
-        "我家",
-        "我朋友",
-        "我同事",
-        "我同学",
-        "我家人",
-        "我的账号",
-        "我的帐号",
-        "我公司",
-        "那个人的手机号",
-        "私下说",
-        "只告诉你",
-        "只告訴你",
-        "不想让别人知道",
-        "my friend",
-        "my co-worker",
-        "my coworker",
-        "my classmate",
-        "my family",
-        "my account",
-    ]
-    .iter()
-    .any(|marker| lower.contains(marker))
+    ["access_token=", "api_key=", "password=", "secret=", "bearer "]
+        .iter()
+        .any(|marker| lower.contains(marker))
         || text
             .chars()
             .any(|ch| ch.is_control() && !matches!(ch, '\r' | '\n' | '\t'))
@@ -84,27 +16,43 @@ pub(super) fn private_search_text(text: &str) -> bool {
         || text.contains("［［")
         || text.contains("【【")
         || text.split_whitespace().any(|word| {
-            word.to_ascii_lowercase().contains("sk-") && word.len() >= 20
-                || word.contains('@')
-                    && word
-                        .split_once('@')
+            let w = word.to_ascii_lowercase();
+            (w.contains("sk-") && w.len() >= 20)
+                || w.contains('@')
+                    && w.split_once('@')
                         .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'))
         })
-        || text
-            .split(|ch: char| !ch.is_ascii_digit() && !matches!(ch, '０'..='９'))
-            .any(|digits| {
-                let count = digits.chars().count();
-                // Block phone/ID/card-length numeric sequences (10+ digits) without
-                // overblocking public 7-9 digit IDs, dates or catalog numbers.
-                count >= 10
-            })
-        || has_separated_phone_or_id(text)
+        || has_structured_pii_number(text)
 }
 
-fn has_separated_phone_or_id(text: &str) -> bool {
+fn has_structured_pii_number(text: &str) -> bool {
+    // Check contiguous numeric runs (normalizing full-width digits).
+    let mut digits = String::new();
+    let check_run = |run: &str| {
+        let len = run.len();
+        // 11-digit Chinese mobile, 15/18-digit resident ID, or 16-19 digit bank card.
+        (len == 11 && run.starts_with('1') && matches!(run.as_bytes()[1], b'3'..=b'9'))
+            || len == 15
+            || (16..=19).contains(&len)
+    };
+    for ch in text.chars() {
+        if let Some(d) = ch.to_digit(10) {
+            digits.push(char::from(b'0' + d as u8));
+        } else if ('０'..='９').contains(&ch) {
+            digits.push(char::from(b'0' + (ch as u32 - '０' as u32) as u8));
+        } else {
+            if check_run(&digits) {
+                return true;
+            }
+            digits.clear();
+        }
+    }
+    if check_run(&digits) {
+        return true;
+    }
+    // Check separated mobile (138-1234-5678 / 138 1234 5678), 18-char ID ending in X/x,
+    // and space/hyphen-grouped 16-19 digit bank card numbers.
     let bytes = text.as_bytes();
-    // Catch 11-digit Chinese mobile numbers with spaces/hyphens (e.g. 138-1234-5678 / 138 1234 5678)
-    // and 18-char resident IDs ending in X/x (e.g. 11010119900101123X).
     for i in 0..bytes.len() {
         if bytes[i] == b'1'
             && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
@@ -127,6 +75,23 @@ fn has_separated_phone_or_id(text: &str) -> bool {
             && (i + 18 == bytes.len() || !bytes[i + 18].is_ascii_alphanumeric())
         {
             return true;
+        }
+        if bytes[i].is_ascii_digit() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+            let mut count = 0usize;
+            let mut j = i;
+            let mut has_sep = false;
+            while j < bytes.len() && (bytes[j].is_ascii_digit() || matches!(bytes[j], b'-' | b' '))
+            {
+                if bytes[j].is_ascii_digit() {
+                    count += 1;
+                } else {
+                    has_sep = true;
+                }
+                j += 1;
+            }
+            if has_sep && (16..=19).contains(&count) {
+                return true;
+            }
         }
     }
     false

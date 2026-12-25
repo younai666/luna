@@ -223,7 +223,7 @@ fn schema_v1_to_v4_upgrade_keeps_index_pins_and_manual_impression() {
         let store = fixture.open();
         let vault = store.vault(CARD, "月亮", TODAY).unwrap();
         assert_eq!(vault.summary, "我的手写印象。");
-        assert_eq!(vault.entries.len(), 2, "v{version}");
+        assert_eq!(vault.entries.len(), 3, "v{version}");
         assert!(vault
             .entries
             .iter()

@@ -19,15 +19,20 @@ use url::{form_urlencoded, Url};
 
 use crate::provider_endpoint::ProviderDns;
 
+#[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
+mod ai_engines;
+#[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
 mod article;
 #[cfg(test)]
 mod live;
 mod parsers;
 #[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
+mod platforms;
+#[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
 mod query_cues;
 pub(crate) use query_cues::{
-    format_silent_search_context, has_freshness_cue, has_meme_cue, has_niche_cue,
-    is_international_news, sanitize_search_query, topical_query,
+    format_silent_search_context, format_tool_search_context, has_freshness_cue, has_meme_cue,
+    has_niche_cue, is_international_news, sanitize_search_query, topical_query,
 };
 use query_cues::{
     contains_cjk, explicitly_global_news, has_kana, is_current_year, news_terms,
@@ -42,10 +47,22 @@ mod sources;
 #[cfg(test)]
 mod tests;
 mod transport;
+#[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
+mod trends;
+pub(crate) use trends::{
+    fetch_trends_silently, normalize_region_slug, TrendsRequest, TrendsSource,
+};
 mod weather;
+#[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
+mod x_channel;
+#[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
+mod x_graphql;
 
 use article::{article_request_allowed, enrich_top_articles};
-pub(crate) use article::{public_article_url, read_url_silently};
+pub(crate) use article::{
+    public_article_url, read_url_request_silently, read_url_silently, DEFAULT_READ_URL_CHARS,
+    ReadMode, ReadUrlRequest,
+};
 use parsers::{
     extract_attr, parse_arxiv, parse_baidu_html, parse_bing_html, parse_ddg_lite_html,
     parse_hacker_news, parse_wikipedia_json, unwrap_search_link,
@@ -164,6 +181,13 @@ pub(crate) enum SearchEngine {
     Frankfurter,
     Gdelt,
     Reddit,
+    ExaMcp,
+    TavilyKeyless,
+    YouMcp,
+    NitterPool,
+    GitHubApi,
+    V2exApi,
+    TencentQuote,
     JinaReader,
     OpenMeteo,
     Wttr,
@@ -282,12 +306,39 @@ fn select_engine_plan(query: &SearchQuery) -> Vec<&'static [SearchEngine]> {
             &[Baidu, SogouHtml, DuckDuckGoLite],
             &[So360Html],
         ]
+    } else if query.platform == Some(SocialPlatform::X) {
+        vec![
+            &[TavilyKeyless, ExaMcp, NitterPool],
+            &[BraveHtml, DuckDuckGoLite, BingCn],
+            &[Baidu],
+        ]
+    } else if query.platform == Some(SocialPlatform::GitHub) {
+        if let Some((GitHubReleases, _)) = sources::registry_query(keywords) {
+            vec![&[GitHubReleases], &[GitHubApi, BraveHtml, BingCn]]
+        } else {
+            vec![
+                &[GitHubApi, BraveHtml, DuckDuckGoLite],
+                &[ExaMcp, BingCn],
+            ]
+        }
+    } else if query.platform == Some(SocialPlatform::V2ex) {
+        vec![
+            &[V2exApi, BraveHtml, BingCn],
+            &[TavilyKeyless, Baidu],
+        ]
+    } else if query.platform == Some(SocialPlatform::Reddit) {
+        vec![
+            &[Reddit, ExaMcp, BraveHtml],
+            &[DuckDuckGoLite, BingCn],
+        ]
     } else if query.platform.is_some() {
         vec![
             &[BraveHtml, BingCn, Baidu],
             &[DuckDuckGoLite, SogouHtml],
             &[So360Html],
         ]
+    } else if platforms::stock_query_term(keywords).is_some() {
+        vec![&[TencentQuote], &[BingCn, Baidu, BraveHtml]]
     } else if let Some((engine, _)) = sources::registry_query(keywords) {
         let primary: &'static [SearchEngine] = match engine {
             GitHubReleases => &[GitHubReleases],
@@ -359,16 +410,17 @@ fn select_engine_plan(query: &SearchQuery) -> Vec<&'static [SearchEngine]> {
             &[BingCn, SogouHtml, Baidu]
         };
         vec![
-            &[BingNewsZh, GoogleNewsRssZh, BraveHtml],
+            &[BingNewsZh, GoogleNewsRssZh, TavilyKeyless],
+            &[BraveHtml, ExaMcp, BingCn],
             supporting,
             &[DuckDuckGoLite, WikipediaApi],
             &[So360Html],
         ]
     } else if is_international_news(keywords) {
         vec![
-            &[BingNews, GoogleNewsRss, BraveHtml],
-            &[HackerNews, Gdelt, DuckDuckGoLite],
-            &[WikipediaApi],
+            &[BingNews, GoogleNewsRss, ExaMcp],
+            &[TavilyKeyless, BraveHtml, HackerNews],
+            &[Gdelt, DuckDuckGoLite, WikipediaApi],
         ]
     } else if japanese {
         vec![
@@ -397,19 +449,20 @@ fn select_engine_plan(query: &SearchQuery) -> Vec<&'static [SearchEngine]> {
     } else if has_niche_cue(keywords) || query.exact_subject.is_some() {
         vec![
             &[BraveHtml, WikipediaSummary, Reddit],
-            &[DuckDuckGoLite, WikipediaApi],
+            &[ExaMcp, DuckDuckGoLite, WikipediaApi],
         ]
     } else if contains_cjk(keywords) {
         vec![
-            &[BingCn, Baidu, BraveHtml],
-            &[SogouHtml, ChineseReference, WikipediaApi],
-            &[DuckDuckGoLite, BilibiliJson],
+            &[BingCn, TavilyKeyless, BraveHtml],
+            &[Baidu, SogouHtml, ChineseReference],
+            &[WikipediaApi, DuckDuckGoLite, BilibiliJson],
             &[So360Html],
         ]
     } else {
         vec![
-            &[BraveHtml, DuckDuckGoLite, WikipediaApi],
-            &[BingNews, HackerNews, BingCn],
+            &[TavilyKeyless, ExaMcp, BraveHtml],
+            &[DuckDuckGoLite, WikipediaApi, BingNews],
+            &[YouMcp, HackerNews, BingCn],
             &[Baidu, SogouHtml],
         ]
     }
@@ -420,6 +473,9 @@ pub(crate) enum SocialPlatform {
     Bilibili,
     X,
     Douyin,
+    GitHub,
+    V2ex,
+    Reddit,
 }
 
 impl SocialPlatform {
@@ -428,6 +484,9 @@ impl SocialPlatform {
             Self::Bilibili => "bilibili.com",
             Self::X => "x.com",
             Self::Douyin => "douyin.com",
+            Self::GitHub => "github.com",
+            Self::V2ex => "v2ex.com",
+            Self::Reddit => "reddit.com",
         }
     }
 }
@@ -456,6 +515,9 @@ impl SearchQuery {
             _ => self.keywords.clone(),
         };
         if let Some(platform) = self.platform {
+            if engine == SearchEngine::ExaMcp && platform == SocialPlatform::X {
+                return keywords;
+            }
             return format!("{keywords} site:{}", platform.domain());
         }
         if let Some(release) = &self.release {
@@ -632,7 +694,9 @@ async fn search_uncached(query: &SearchQuery, deadline: Instant) -> Vec<WebSearc
             break;
         }
     }
-    if !signals.quality_gate(&hits) {
+    if query.platform == Some(SocialPlatform::X) && !hits.is_empty() {
+        x_channel::enrich_x_hits_fxembed(&mut hits, deadline - Duration::from_millis(20)).await;
+    } else if !signals.quality_gate(&hits) {
         enrich_top_articles(query, &mut hits, deadline - Duration::from_millis(20)).await;
     }
     if has_freshness_cue(&query.keywords) && !topical_query(&query.keywords) {
@@ -724,10 +788,17 @@ fn engine_weight(engine: SearchEngine) -> f64 {
     match engine {
         SearchEngine::BilibiliJson => 2.0,
         SearchEngine::Frankfurter
+        | SearchEngine::TencentQuote
+        | SearchEngine::GitHubApi
+        | SearchEngine::V2exApi
         | SearchEngine::GitHubReleases
         | SearchEngine::PyPi
         | SearchEngine::Npm
         | SearchEngine::CratesIo => WEIGHT_DIRECT_CLAIMANT,
+        SearchEngine::ExaMcp
+        | SearchEngine::TavilyKeyless
+        | SearchEngine::YouMcp
+        | SearchEngine::NitterPool => 1.8,
         SearchEngine::MoeWiki | SearchEngine::WikipediaSummary => 2.0,
         SearchEngine::Arxiv | SearchEngine::HuggingFacePapers | SearchEngine::EuropePmc => 2.5,
         SearchEngine::BingCn
@@ -977,6 +1048,13 @@ async fn run_single_engine(
             let body = fetch_bounded_text(&url, APP_UA, deadline).await?;
             parse_arxiv(&body, limit)
         }
+        SearchEngine::ExaMcp => ai_engines::search_exa(query, limit, deadline).await?,
+        SearchEngine::TavilyKeyless => ai_engines::search_tavily(query, limit, deadline).await?,
+        SearchEngine::YouMcp => ai_engines::search_you(query, limit, deadline).await?,
+        SearchEngine::NitterPool => x_channel::search_nitter_pool(query, limit, deadline).await?,
+        SearchEngine::GitHubApi => platforms::search_github(query, limit, deadline).await?,
+        SearchEngine::V2exApi => platforms::search_v2ex_node_or_hot(query, limit, deadline).await?,
+        SearchEngine::TencentQuote => platforms::search_stock_quote(query, deadline).await?,
         SearchEngine::BraveHtml
         | SearchEngine::BilibiliJson
         | SearchEngine::SogouHtml
@@ -1003,6 +1081,9 @@ async fn run_single_engine(
     let hits = if matches!(
         engine,
         SearchEngine::Frankfurter
+            | SearchEngine::TencentQuote
+            | SearchEngine::GitHubApi
+            | SearchEngine::V2exApi
             | SearchEngine::GitHubReleases
             | SearchEngine::PyPi
             | SearchEngine::Npm

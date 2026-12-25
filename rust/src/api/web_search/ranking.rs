@@ -20,7 +20,15 @@ pub(super) fn relevant_hits(query: &SearchQuery, hits: Vec<WebSearchHit>) -> Vec
                 return None;
             }
             if query.platform.is_some_and(|platform| {
-                social_content_key(&url).is_none_or(|(source, _)| source != platform)
+                if platform == SocialPlatform::Reddit {
+                    !sources::is_reddit_thread(&url)
+                } else if platform == SocialPlatform::GitHub {
+                    !url.host_str().is_some_and(|h| is_domain(h, "github.com"))
+                } else if platform == SocialPlatform::V2ex {
+                    !url.host_str().is_some_and(|h| is_domain(h, "v2ex.com"))
+                } else {
+                    social_content_key(&url).is_none_or(|(source, _)| source != platform)
+                }
             }) {
                 return None;
             }
@@ -683,6 +691,7 @@ impl SearchSignals {
                     | "npm"
                     | "crates_io"
                     | "frankfurter"
+                    | "tencent_quote"
             ) && !hit.snippet.trim().is_empty()
             {
                 return true;
@@ -866,6 +875,7 @@ fn site_quality(hit: &WebSearchHit) -> f64 {
     }
     if social_content_key(&url).is_some()
         || sources::is_reddit_thread(&url)
+        || is_domain(host, "v2ex.com") && url.path().starts_with("/t/")
         || is_domain(host, "zhihu.com")
             && matches!(url.path().split('/').nth(1), Some("question" | "p"))
     {
@@ -1027,7 +1037,7 @@ pub(super) fn social_content_key(url: &Url) -> Option<(SocialPlatform, &str)> {
     let (platform, markers): (_, &[_]) = if is_domain(host, "bilibili.com") {
         (SocialPlatform::Bilibili, &["video", "read"])
     } else if is_domain(host, "x.com") || is_domain(host, "twitter.com") {
-        (SocialPlatform::X, &["status"])
+        (SocialPlatform::X, &["status", "article"])
     } else if is_domain(host, "douyin.com") {
         (SocialPlatform::Douyin, &["video", "note"])
     } else {

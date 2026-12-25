@@ -210,33 +210,58 @@ pub(crate) fn character_reply_context(card_id: Option<&str>) -> Option<(Characte
 pub(crate) fn strip_thinking_blocks(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
+    let mut in_fence = false;
     loop {
+        if let Some(fence_pos) = rest.find("```") {
+            let prefix = &rest[..fence_pos];
+            if in_fence {
+                out.push_str(prefix);
+                out.push_str("```");
+                rest = &rest[fence_pos + 3..];
+                in_fence = false;
+                continue;
+            }
+            let lower = prefix.to_ascii_lowercase();
+            let has_tag = ["<think>", "<thinking>", "<tool_call>", "<｜｜dsml｜｜", "<｜dsml｜", "</｜｜dsml｜｜", "</｜dsml｜"]
+                .iter()
+                .any(|m| lower.contains(m));
+            if !has_tag {
+                out.push_str(prefix);
+                out.push_str("```");
+                rest = &rest[fence_pos + 3..];
+                in_fence = true;
+                continue;
+            }
+        } else if in_fence {
+            out.push_str(rest);
+            break;
+        }
         let lower = rest.to_ascii_lowercase();
         let simple = lower
             .find("<think>")
-            .map(|i| (i, "</think>"))
+            .map(|i| (i, "<think>", "</think>"))
             .into_iter()
-            .chain(lower.find("<thinking>").map(|i| (i, "</thinking>")))
-            .chain(lower.find("<tool_call>").map(|i| (i, "</tool_call>")))
-            .min_by_key(|(i, _)| *i);
+            .chain(lower.find("<thinking>").map(|i| (i, "<thinking>", "</thinking>")))
+            .chain(lower.find("<tool_call>").map(|i| (i, "<tool_call>", "</tool_call>")))
+            .min_by_key(|(i, _, _)| *i);
         let dsml = ["<｜｜dsml｜｜", "<｜dsml｜", "</｜｜dsml｜｜", "</｜dsml｜"]
             .into_iter()
             .filter_map(|marker| lower.find(marker).map(|i| (i, marker)))
             .min_by_key(|(i, _)| *i);
 
         enum MatchKind<'a> {
-            Simple(usize, &'a str),
+            Simple(usize, &'a str, &'a str),
             Dsml(usize, &'a str),
         }
         let next = match (simple, dsml) {
-            (Some((si, sc)), Some((di, dm))) => {
+            (Some((si, so, sc)), Some((di, dm))) => {
                 if si <= di {
-                    Some(MatchKind::Simple(si, sc))
+                    Some(MatchKind::Simple(si, so, sc))
                 } else {
                     Some(MatchKind::Dsml(di, dm))
                 }
             }
-            (Some((si, sc)), None) => Some(MatchKind::Simple(si, sc)),
+            (Some((si, so, sc)), None) => Some(MatchKind::Simple(si, so, sc)),
             (None, Some((di, dm))) => Some(MatchKind::Dsml(di, dm)),
             (None, None) => None,
         };
@@ -246,22 +271,25 @@ pub(crate) fn strip_thinking_blocks(raw: &str) -> String {
             break;
         };
         match kind {
-            MatchKind::Simple(start_idx, close_tag) => {
+            MatchKind::Simple(start_idx, open_tag, close_tag) => {
                 out.push_str(&rest[..start_idx]);
                 let after_start = &lower[start_idx..];
                 if let Some(close_rel) = after_start.find(close_tag) {
                     let resume = start_idx + close_rel + close_tag.len();
                     rest = &rest[resume..];
                 } else {
-                    // Unclosed thinking/tool block at end — drop trailing internal monologue.
-                    break;
+                    // Preserve trailing prose if an opening tag was unclosed (e.g. examples/debug).
+                    out.push_str(&rest[start_idx..start_idx + open_tag.len()]);
+                    rest = &rest[start_idx + open_tag.len()..];
                 }
             }
             MatchKind::Dsml(start_idx, marker) => {
                 out.push_str(&rest[..start_idx]);
                 let after_marker = &lower[start_idx + marker.len()..];
                 let Some(open_end_rel) = after_marker.find('>') else {
-                    break;
+                    out.push_str(&rest[start_idx..start_idx + marker.len()]);
+                    rest = &rest[start_idx + marker.len()..];
+                    continue;
                 };
                 if marker.starts_with("</") {
                     rest = &rest[start_idx + marker.len() + open_end_rel + 1..];
@@ -296,7 +324,8 @@ pub(crate) fn strip_thinking_blocks(raw: &str) -> String {
                 if let Some(resume) = closed_at {
                     rest = &rest[resume..];
                 } else {
-                    break;
+                    out.push_str(&rest[start_idx..search_from]);
+                    rest = &rest[search_from..];
                 }
             }
         }
@@ -305,7 +334,7 @@ pub(crate) fn strip_thinking_blocks(raw: &str) -> String {
 }
 
 pub(super) fn sanitize_character_card(card: CharacterCardDto) -> CharacterCardDto {
-    let clean_name = truncate_chars(card.name.trim(), 48);
+    let clean_name = truncate_chars(card.name.trim(), 96);
     CharacterCardDto {
         id: truncate_chars(card.id.trim(), 64),
         name: if clean_name.is_empty() {
@@ -313,17 +342,17 @@ pub(super) fn sanitize_character_card(card: CharacterCardDto) -> CharacterCardDt
         } else {
             clean_name
         },
-        remark_name: truncate_chars(card.remark_name.trim(), 28),
-        description: truncate_chars(card.description.trim(), 240),
-        character_setting: truncate_chars(card.character_setting.trim(), 16 * 1024),
-        opening_statement: truncate_chars(card.opening_statement.trim(), 2 * 1024),
-        chat_style: truncate_chars(card.chat_style.trim(), 4 * 1024),
-        advanced_prompt: truncate_chars(card.advanced_prompt.trim(), 8 * 1024),
-        marks: truncate_chars(card.marks.trim(), 4 * 1024),
+        remark_name: truncate_chars(card.remark_name.trim(), 48),
+        description: truncate_chars(card.description.trim(), 1024),
+        character_setting: truncate_chars(card.character_setting.trim(), 64 * 1024),
+        opening_statement: truncate_chars(card.opening_statement.trim(), 8 * 1024),
+        chat_style: truncate_chars(card.chat_style.trim(), 16 * 1024),
+        advanced_prompt: truncate_chars(card.advanced_prompt.trim(), 32 * 1024),
+        marks: truncate_chars(card.marks.trim(), 8 * 1024),
         avatar_path: truncate_chars(card.avatar_path.trim(), 512),
         is_default: card.is_default,
-        scene: truncate_chars(card.scene.trim(), 8 * 1024),
-        relationship_baseline: truncate_chars(card.relationship_baseline.trim(), 2 * 1024),
+        scene: truncate_chars(card.scene.trim(), 32 * 1024),
+        relationship_baseline: truncate_chars(card.relationship_baseline.trim(), 8 * 1024),
     }
 }
 
@@ -492,11 +521,11 @@ pub(super) fn parse_quick_persona_json(raw: &str) -> Option<QuickPersonaDraftRes
     let (start, end) = stripped.find('{').zip(stripped.rfind('}'))?;
     let json_slice = stripped.get(start..=end)?;
     let parsed: QuickPersonaJson = serde_json::from_str(json_slice).ok()?;
-    let description = truncate_chars(parsed.description.trim(), 240);
-    let character_setting = truncate_chars(parsed.character_setting.trim(), 16 * 1024);
-    let relationship_baseline = truncate_chars(parsed.relationship_baseline.trim(), 2 * 1024);
-    let scene = truncate_chars(parsed.scene.trim(), 8 * 1024);
-    let chat_style = truncate_chars(parsed.chat_style.trim(), 4 * 1024);
+    let description = truncate_chars(parsed.description.trim(), 1024);
+    let character_setting = truncate_chars(parsed.character_setting.trim(), 64 * 1024);
+    let relationship_baseline = truncate_chars(parsed.relationship_baseline.trim(), 8 * 1024);
+    let scene = truncate_chars(parsed.scene.trim(), 32 * 1024);
+    let chat_style = truncate_chars(parsed.chat_style.trim(), 16 * 1024);
     if character_setting.is_empty() && description.is_empty() {
         return None;
     }

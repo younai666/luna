@@ -12,13 +12,6 @@ const MAX_PER_OBSERVATION: usize = 2;
 const MAX_PER_SCOPE: i64 = 40;
 const COOLDOWN_TURNS: u64 = 10;
 
-const BLOCKED_WORDS: &[&str] = &[
-    "操", "草", "妈的", "他妈", "卧槽", "我操", "傻逼", "sb", "cnm", "nmsl", "tmd", "牛逼",
-    "装逼", "滚蛋", "去死", "脑残", "智障", "废物", "fuck", "shit", "bitch", "asshole", "damn",
-    "wtf", "烦死", "气死", "哭死", "崩溃", "发疯", "破防", "受不了", "讨厌死", "去你的",
-    "闭嘴", "骂人", "宣泄", "发泄", "发脾气",
-];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ExpressionScope {
     Dm,
@@ -98,22 +91,13 @@ fn clean_text(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn is_blocked(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    BLOCKED_WORDS.iter().any(|word| lower.contains(word))
-}
-
 pub(in crate::memory) fn validate(proposed: Vec<ProposedExpression>) -> Vec<ExpressionHabit> {
     let mut seen = BTreeSet::new();
     let mut accepted = Vec::new();
     for item in proposed.into_iter().take(6) {
         let situation = clean_text(&item.situation);
         let style = clean_text(&item.style);
-        if !safe_field(&situation, 2..=32)
-            || !safe_field(&style, 2..=48)
-            || is_blocked(&situation)
-            || is_blocked(&style)
-        {
+        if !safe_field(&situation, 2..=32) || !safe_field(&style, 2..=48) {
             continue;
         }
         let key = normalize(&style);

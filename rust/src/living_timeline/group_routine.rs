@@ -146,7 +146,9 @@ pub(crate) fn group_wake_awake(slot: &TimelineSlot) -> bool {
     fn sleeping(text: &str) -> Option<bool> {
         let text = text.to_ascii_lowercase();
         if has(&text, &["没睡", "不睡", "未睡", "睡不着", "没入睡", "未入睡", "准备睡", "准备入睡",
-            "睡醒", "刚醒", "还醒着", "醒来", "起床", "not asleep", "not sleeping", "awake", "can't sleep"]) {
+            "睡醒", "刚醒", "还醒着", "醒来", "起床", "哄睡", "哄猫睡", "哄娃睡", "哄宝宝睡",
+            "陪宝宝睡", "陪猫睡", "陪娃睡", "陪孩子睡", "哄孩子睡", "not asleep", "not sleeping",
+            "awake", "can't sleep"]) {
             return Some(false);
         }
         let asleep = has(&text, &["睡觉", "睡眠", "睡中", "补觉", "午睡", "熟睡", "入睡", "就寝",

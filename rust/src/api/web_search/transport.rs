@@ -37,6 +37,7 @@ const GATE_MARKERS: &[&str] = &[
 
 const ENGINE_HOSTS: &[&str] = &[
     "api.bilibili.com",
+    "b23.tv",
     "search.brave.com",
     "www.sogou.com",
     "search.yahoo.co.jp",
@@ -55,6 +56,8 @@ const ENGINE_HOSTS: &[&str] = &[
     "wttr.in",
     "zh.moegirl.org.cn",
     "github.com",
+    "api.github.com",
+    "raw.githubusercontent.com",
     "developers.openai.com",
     "platform.claude.com",
     "static.rust-lang.org",
@@ -72,7 +75,22 @@ const ENGINE_HOSTS: &[&str] = &[
     "api.frankfurter.dev",
     "api.gdeltproject.org",
     "www.reddit.com",
+    "www.v2ex.com",
     "r.jina.ai",
+    "mcp.exa.ai",
+    "api.tavily.com",
+    "api.you.com",
+    "api.fxtwitter.com",
+    "api.twitter.com",
+    "x.com",
+    "abs.twimg.com",
+    "status.d420.de",
+    "qt.gtimg.cn",
+    "smartbox.gtimg.cn",
+    "newsnow.busiyi.world",
+    "trends24.in",
+    "tweets24.com",
+    "getdaytrends.com",
 ];
 
 pub(super) fn search_client(articles: bool) -> Result<&'static Client, FailureKind> {
@@ -222,6 +240,202 @@ pub(super) async fn fetch_article(
     limit: usize,
 ) -> Result<(Url, Option<String>), FailureKind> {
     fetch_response(raw_url, BROWSER_UA, deadline, limit, true).await
+}
+
+fn nitter_client() -> Result<&'static Client, FailureKind> {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    // Dynamic third-party Nitter mirrors MUST use PublicWebDns + no_proxy and
+    // stay on the exact same HTTPS host to eliminate SSRF/redirect risks.
+    let client = Client::builder()
+        .referer(false)
+        .no_proxy()
+        .dns_resolver(Arc::new(PublicWebDns))
+        .connect_timeout(CONNECT_BUDGET)
+        .redirect(redirect::Policy::custom(|attempt| {
+            let url = attempt.url();
+            if attempt.previous().len() <= 2
+                && is_public_https(url)
+                && attempt
+                    .previous()
+                    .first()
+                    .is_some_and(|origin| origin.host() == url.host())
+            {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
+        .build()
+        .map_err(|_| FailureKind::SoftError)?;
+    Ok(CLIENT.get_or_init(|| client))
+}
+
+async fn read_bounded_body(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<String, FailureKind> {
+    let mut bytes = Vec::with_capacity(limit.min(8192));
+    while let Some(chunk) = response.chunk().await.map_err(|_| FailureKind::SoftError)? {
+        let keep = chunk.len().min(limit - bytes.len());
+        bytes.extend_from_slice(&chunk[..keep]);
+        if bytes.len() == limit {
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub(super) async fn fetch_nitter_text(
+    raw_url: &str,
+    deadline: Instant,
+) -> Result<String, FailureKind> {
+    let url = Url::parse(raw_url).map_err(|_| FailureKind::SoftError)?;
+    if !is_public_https(&url) {
+        return Err(FailureKind::SoftError);
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(FailureKind::SoftError);
+    }
+    let response = nitter_client()?
+        .get(url)
+        .timeout(remaining.min(SEARCH_REQUEST_BUDGET))
+        .header("User-Agent", BROWSER_UA)
+        .header(
+            "Accept",
+            "text/html, application/xhtml+xml;q=0.9, */*;q=0.8",
+        )
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .send()
+        .await
+        .map_err(|_| FailureKind::SoftError)?;
+    match response.status().as_u16() {
+        202 | 401 | 403 | 412 | 429 | 451 => return Err(FailureKind::HardWall),
+        200..=299 => (),
+        _ => return Err(FailureKind::SoftError),
+    }
+    let body = read_bounded_body(response, MAX_SEARCH_BODY_BYTES).await?;
+    if contains_gate_wall(&body) {
+        return Err(FailureKind::HardWall);
+    }
+    Ok(body)
+}
+
+pub(super) async fn fetch_fixed_get(
+    raw_url: &str,
+    headers: &[(&str, &str)],
+    deadline: Instant,
+    limit: usize,
+    check_html_gate: bool,
+) -> Result<(u16, reqwest::header::HeaderMap, String), FailureKind> {
+    let url = Url::parse(raw_url).map_err(|_| FailureKind::SoftError)?;
+    if !is_public_https(&url)
+        || !url
+            .host_str()
+            .is_some_and(|host| ENGINE_HOSTS.contains(&host))
+    {
+        return Err(FailureKind::SoftError);
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(FailureKind::SoftError);
+    }
+    let mut request = search_client(false)?
+        .get(url)
+        .timeout(remaining.min(SEARCH_REQUEST_BUDGET));
+    for &(name, value) in headers {
+        request = request.header(name, value);
+    }
+    let response = request.send().await.map_err(|_| FailureKind::SoftError)?;
+    let status = response.status().as_u16();
+    let resp_headers = response.headers().clone();
+    let body = read_bounded_body(response, limit).await?;
+    if check_html_gate && contains_gate_wall(&body) {
+        return Err(FailureKind::HardWall);
+    }
+    Ok((status, resp_headers, body))
+}
+
+pub(super) async fn fetch_fixed_post(
+    raw_url: &str,
+    json_body: Option<&str>,
+    headers: &[(&str, &str)],
+    deadline: Instant,
+    limit: usize,
+) -> Result<(u16, reqwest::header::HeaderMap, String), FailureKind> {
+    let url = Url::parse(raw_url).map_err(|_| FailureKind::SoftError)?;
+    if !is_public_https(&url)
+        || !url
+            .host_str()
+            .is_some_and(|host| ENGINE_HOSTS.contains(&host))
+    {
+        return Err(FailureKind::SoftError);
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(FailureKind::SoftError);
+    }
+    let mut request = search_client(false)?
+        .post(url)
+        .timeout(remaining.min(SEARCH_REQUEST_BUDGET));
+    for &(name, value) in headers {
+        request = request.header(name, value);
+    }
+    if let Some(body) = json_body {
+        request = request.body(body.to_owned());
+    }
+    let response = request.send().await.map_err(|_| FailureKind::SoftError)?;
+    let status = response.status().as_u16();
+    let resp_headers = response.headers().clone();
+    let body = read_bounded_body(response, limit).await?;
+    Ok((status, resp_headers, body))
+}
+
+pub(super) async fn resolve_fixed_redirect(
+    raw_url: &str,
+    expected_host: &str,
+    deadline: Instant,
+) -> Result<Url, FailureKind> {
+    static NO_REDIRECT: OnceLock<Client> = OnceLock::new();
+    let url = Url::parse(raw_url).map_err(|_| FailureKind::SoftError)?;
+    if !is_public_https(&url)
+        || url.host_str() != Some(expected_host)
+        || !ENGINE_HOSTS.contains(&expected_host)
+    {
+        return Err(FailureKind::SoftError);
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(FailureKind::SoftError);
+    }
+    let client = NO_REDIRECT.get_or_init(|| {
+        Client::builder()
+            .dns_resolver(Arc::new(ProviderDns))
+            .referer(false)
+            .connect_timeout(CONNECT_BUDGET)
+            .redirect(redirect::Policy::none())
+            .build()
+            .expect("fixed no-redirect client")
+    });
+    let response = client
+        .get(url.clone())
+        .header("User-Agent", BROWSER_UA)
+        .timeout(remaining.min(Duration::from_millis(2_500)))
+        .send()
+        .await
+        .map_err(|_| FailureKind::SoftError)?;
+    if !response.status().is_redirection() {
+        return Err(FailureKind::SoftError);
+    }
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .ok_or(FailureKind::SoftError)?;
+    url.join(location).map_err(|_| FailureKind::SoftError)
 }
 
 async fn fetch_response(

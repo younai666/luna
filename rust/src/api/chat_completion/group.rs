@@ -12,7 +12,7 @@ use tokio::time::{error::Elapsed, timeout};
 use zeroize::Zeroizing;
 
 use super::{
-    complete_native_routed_fields, decode_context, directives, message_flow,
+    complete_native_routed_fields_ext, decode_context, directives, message_flow,
     parse_model_reply, protocol, search_grounding, segmentation, turn_context, ChatTurnInput,
     ImageGenDirectiveDto, SearchTarget, LOCAL_COMPLETION_DEADLINE,
 };
@@ -186,7 +186,7 @@ impl GroupProvider {
         let search_card_id = card_id.to_owned();
         let search_day = current_date_ymd();
         let search_before = now_ms();
-        let (result, _) = complete_native_routed_fields(
+        let (result, _) = complete_native_routed_fields_ext(
             search_grounding::plan_preflight_for_tools(user_turns, current),
             initial_fields,
             current.is_ascii(),
@@ -200,7 +200,16 @@ impl GroupProvider {
                     taint,
                 )
             },
-            |args| search_grounding::from_read_url_tool(args, current, user_turns),
+            |args, refs| {
+                search_grounding::from_read_url_tool_with_refs(
+                    args,
+                    current,
+                    user_turns,
+                    refs,
+                    2_400,
+                )
+            },
+            |args| search_grounding::from_web_trends_tool(args, current),
             Some(|raw: &str| search_grounding::from_directive(raw, current, user_turns, &memory)),
             Some(move |search: MemorySearch| {
                 let group = search_group_id.clone();
@@ -243,6 +252,7 @@ impl GroupProvider {
                 }
             },
             SearchTarget::run,
+            4_000,
         )
         .await;
         result.ok().map(|(_, output, _)| output)
@@ -436,24 +446,11 @@ impl GroupDraft {
         self,
         sticker: bool,
         quote_ids: &[String],
-        mention_ranges: impl FnOnce(&str) -> Vec<Range<usize>>,
+        _mention_ranges: impl FnOnce(&str) -> Vec<Range<usize>>,
     ) -> Option<GroupPiece> {
-        let mut piece = self
-            .pieces(sticker, false, quote_ids, false)
+        self.pieces(sticker, false, quote_ids, false)
             .into_iter()
-            .find(|piece| piece.is_sticker() == sticker)?;
-        shorten_brief_reply(&mut piece.content, mention_ranges);
-        Some(piece)
-    }
-}
-
-fn shorten_brief_reply(text: &mut String, mention_ranges: impl FnOnce(&str) -> Vec<Range<usize>>) {
-    const BRIEF_BODY_CHARS: usize = 64;
-    let Some((limit, _)) = text.char_indices().nth(BRIEF_BODY_CHARS) else {
-        return;
-    };
-    if let Some(end) = segmentation::group_brief_end(text, limit, mention_ranges) {
-        text.truncate(end);
+            .find(|piece| piece.is_sticker() == sticker)
     }
 }
 
@@ -489,17 +486,17 @@ mod tests {
         let brief = |raw: &str| {
             group_directive_draft(raw).proactive_piece(false, &[], |_| vec![]).unwrap().content
         };
-        assert_eq!(brief(long), "Robin is very right: the goose owns the picnic now");
+        assert_eq!(brief(long), long);
 
         let tail = "楼下的店新开了还排着长队我回来的时候路过了好几次".repeat(3);
         let sentence = "今天一起散步回来，还给大家带了零食。";
-        assert_eq!(brief(&format!("{sentence}{tail}")), sentence);
+        assert_eq!(brief(&format!("{sentence}{tail}")), format!("{sentence}{tail}"));
         let clause = "我把水果留在窗边那个大家都找得到的篮子里";
-        assert_eq!(brief(&format!("{clause}，{tail}")), clause);
+        assert_eq!(brief(&format!("{clause}，{tail}")), format!("{clause}，{tail}"));
         assert_eq!(brief(&tail), tail);
 
         let long_sentence = format!("{tail}。");
-        assert_eq!(brief(&format!("{long_sentence}下次去看看")), long_sentence);
+        assert_eq!(brief(&format!("{long_sentence}下次去看看")), format!("{long_sentence}下次去看看"));
     }
 
     fn provider(model: &str, secret: &str) -> Option<GroupProvider> {

@@ -365,7 +365,7 @@ pub(crate) fn upstream_status_message(
     html: bool,
 ) -> (String, String) {
     let message = extract_upstream_error_message(body_snippet, html);
-    let safe_snippet = truncate_chars(&redact_secret(&message, secret), 180);
+    let safe_snippet = truncate_chars(&redact_secret(&message, secret), 600);
     let summary = match code {
         301 | 302 | 307 | 308 => format!("拒绝重定向 (HTTP {code})"),
         400 => format!("请求参数或协议不匹配 (HTTP {code})"),

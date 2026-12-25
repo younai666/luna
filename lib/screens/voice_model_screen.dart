@@ -87,9 +87,10 @@ class _VoiceModelScreenState extends State<VoiceModelScreen>
   String read(int i) => fields[i].text.trim();
   List<String> suggestions(int i) {
     if (provider == VoiceProvider.breeze) return i == 2 ? models : const [];
-    return models
+    final filtered = models
         .where((id) => VoiceProvider.matches(id, synthesis: i == 2))
         .toList();
+    return filtered.isNotEmpty ? filtered : models;
   }
 
   void addressChanged(String address) {

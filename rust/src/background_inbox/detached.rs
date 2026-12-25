@@ -109,6 +109,7 @@ struct DetachedJobInput {
     #[serde(default)]
     user_sent_at_ms: Option<i64>,
     #[serde(default)]
+    #[allow(dead_code)]
     user_asked_for_gif: bool,
     #[serde(default)]
     retained_start: u32,
@@ -563,7 +564,7 @@ async fn execute_registered_job(
 
     let outcome = if reply.ok && input.auto_generate_image {
         if let Some(img_req) = reply.image_gen_request.clone() {
-            let is_gif = img_req.is_gif || input.user_asked_for_gif;
+            let is_gif = img_req.is_gif;
             resolve_detached_image(
                 data_root,
                 &conversation_id,

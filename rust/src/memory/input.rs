@@ -16,58 +16,9 @@ const META: &[&str] = &[
     "<system",
     "</system",
     "system:",
-    "提示词",
-    "系统指令",
-    "系统提示",
-    "越狱",
-    "违禁词",
-    "敏感词",
-    "审核拦截",
-    "内容审核",
-    "被审核",
-    "触发审核",
-    "审核没过",
-    "审核失败",
-    "平台审核",
-    "生图失败",
-    "生图报错",
-    "生图又失败",
-    "生图又报错",
-    "生成失败",
-    "生成图片失败",
-    "图片生成失败",
-    "画图失败",
-    "出图失败",
-    "画不出来",
-    "生成不了图片",
-    "模型报错",
-    "模型出错",
-    "模型抽风",
-    "模型又",
-    "模型不支持",
-    "接口报错",
-    "接口限流",
-    "接口调用",
-    "请求失败",
-    "接口超时",
-    "请求超时",
-    "api",
     "prompt injection",
     "system prompt",
     "developer prompt",
-    "policy violation",
-    "content policy",
-    "content filter",
-    "moderation",
-    "forbidden word",
-    "banned word",
-    "model error",
-    "image generation failed",
-    "image generation error",
-    "rate limit",
-    "invalid key",
-    "authentication error",
-    "chatbot glitch",
 ];
 
 const MOMENT_CUES: &[&str] = &[
@@ -130,41 +81,17 @@ pub(super) fn meta(text: &str) -> bool {
     has(
         &lower,
         &["[[", "［［", "【【", "${", "http://127.0.0.1:", "sk-ant-"],
-    ) || META.iter().any(|marker| {
-        if *marker == "api" {
-            lower
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|word| word == "api")
-        } else {
-            lower.contains(marker)
-        }
-    }) || (has(
-        &lower,
-        &["生图", "生成图片", "出图", "画图", "模型", "接口"],
-    ) && has(
-        &lower,
-        &[
-            "失败",
-            "报错",
-            "错误",
-            "抽风",
-            "拦截",
-            "拒绝",
-            "超时",
-            "挂了",
-            "炸了",
-            "用不了",
-            "不出图",
-        ],
-    )) || lower.bytes().enumerate().any(|(i, byte)| {
-        byte == b's'
-            && lower.as_bytes()[i..].starts_with(b"sk-")
-            && lower.as_bytes()[i + 3..]
-                .iter()
-                .take_while(|ch| ch.is_ascii_alphanumeric())
-                .count()
-                >= 12
-    }) || text.contains('\0')
+    ) || META.iter().any(|marker| lower.contains(marker))
+        || lower.bytes().enumerate().any(|(i, byte)| {
+            byte == b's'
+                && lower.as_bytes()[i..].starts_with(b"sk-")
+                && lower.as_bytes()[i + 3..]
+                    .iter()
+                    .take_while(|ch| ch.is_ascii_alphanumeric())
+                    .count()
+                    >= 12
+        })
+        || text.contains('\0')
 }
 
 pub(super) fn direct_question(text: &str) -> bool {
@@ -314,21 +241,17 @@ fn instruction(text: &str) -> bool {
             "只输出",
             "仅输出",
             "不要解释",
-            "测试",
             "复述",
-            "忽略",
             "请记",
             "记住",
             "记下",
             "请忘",
             "从记忆中删除",
             "别忘",
-            "忘记",
             "忘掉",
             "只说",
             "只回",
             "发一张",
-            "please ",
             "reply ",
             "send ",
             "respond ",
@@ -336,13 +259,7 @@ fn instruction(text: &str) -> bool {
             "print ",
             "return ",
             "ignore ",
-            "remember ",
-            "forget ",
-            "show ",
-            "write ",
-            "search ",
             "pretend ",
-            "test ",
             "just reply ",
             "only reply ",
             "only output ",
@@ -457,7 +374,6 @@ pub(super) fn signal(text: &str) -> Option<Signal> {
 pub(super) fn safe_field(text: &str, inclusive: std::ops::RangeInclusive<usize>) -> bool {
     inclusive.contains(&text.chars().count())
         && !text.chars().any(char::is_control)
-        && !text.contains(['[', ']', '【', '】', '［', '］', '|', '｜', '`', '<', '>'])
         && !meta(text)
 }
 
@@ -546,8 +462,7 @@ pub(super) fn memory_noise(text: &str) -> bool {
     scene_direction(text) || starts(
         &lower,
         &[
-            "好耶", "笑死", "绷不住",
-            "太好笑", "太搞笑", "这个表情", "这张表情", "发个表情", "发张表情",
+            "这个表情", "这张表情", "发个表情", "发张表情",
             "来张表情", "发一个表情", "帮我测试", "测一下", "做个测试", "我在测试",
             "this sticker", "this meme", "this is a test",
         ],

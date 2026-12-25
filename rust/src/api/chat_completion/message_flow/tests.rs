@@ -327,9 +327,19 @@ fn golden_voice_call_synthetic_trigger_and_privacy_firewall_isolation() {
     assert!(last_human_user_text(&canonical).is_none());
     assert!(!turn_context::is_closing(&call_turns));
     assert!(search_grounding::plan(&call_turns, "明天会下雨吗？").is_none());
+    // Under Decision #5, read_url accepts credential-free public HTTPS URLs regardless of pasted-link history;
+    // private/credential URLs and explicit lookup suppression remain blocked.
     assert!(matches!(
         search_grounding::from_read_url_tool(
             &serde_json::json!({"url": "https://example.org/notes"}),
+            "帮我看看链接",
+            &call_turns,
+        ),
+        search_grounding::ToolDecision::Run(_)
+    ));
+    assert!(matches!(
+        search_grounding::from_read_url_tool(
+            &serde_json::json!({"url": "http://127.0.0.1/secret"}),
             "帮我看看链接",
             &call_turns,
         ),
