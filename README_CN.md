@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a>　 · 　<a href="docs/releases/v1.0.16.md">Beta 0.3.0</a>　 · 　<a href="https://github.com/younai666/luna/releases/tag/v1.0.16">下载 APK</a>　 · 　<a href="docs/PRIVACY.md">数据与隐私</a>
+  <a href="README.md">English</a>　 · 　<a href="docs/releases/v1.0.17.md">Beta 0.3.0</a>　 · 　<a href="https://github.com/younai666/luna/releases/tag/v1.0.17">下载 APK</a>　 · 　<a href="docs/PRIVACY.md">数据与隐私</a>
 </p>
 
 和一个角色私聊，拉几个朋友进群，或在回家路上打通电话。Luna 把聊天、记忆和朋友圈保存在你的手机上。你选择模型服务，服务商可能按请求收费。
@@ -30,17 +30,21 @@
 
 **聊到外面的世界。** 把照片发到群里，引用它继续讨论。也可以让角色读公开网页、查热榜，或比较两座城市未来一天的天气。
 
+**把消息放大一点。** 在「主题 → 消息字号」里，从 12 到 22 选个看着舒服的大小。气泡跟着文字一起变，输入栏和时间戳保持原样。单独换个强调色，聊天背景也不会跟着变色。
+
+![同一段对话在消息字号 12、16 和 22 下的效果](docs/images/beta030/sizes.webp)
+
 ## 安装与第一次对话
 
-Android 7.0+ · `1.0.16+4030` · 只需安装一个 APK
+Android 7.0+ · `1.0.17+4033` · 只需安装一个 APK
 
 | 设备 | APK |
 | --- | --- |
-| 大多数手机和平板 | **[arm64-v8a](https://github.com/younai666/luna/releases/download/v1.0.16/Luna-1.0.16-arm64-v8a.apk)** |
-| 旧款 32 位 ARM 设备 | [armeabi-v7a](https://github.com/younai666/luna/releases/download/v1.0.16/Luna-1.0.16-armeabi-v7a.apk) |
-| x86_64 安卓模拟器 | [x86_64](https://github.com/younai666/luna/releases/download/v1.0.16/Luna-1.0.16-x86_64.apk) |
+| 大多数手机和平板 | **[arm64-v8a](https://github.com/younai666/luna/releases/download/v1.0.17/Luna-1.0.17-arm64-v8a.apk)** |
+| 旧款 32 位 ARM 设备 | [armeabi-v7a](https://github.com/younai666/luna/releases/download/v1.0.17/Luna-1.0.17-armeabi-v7a.apk) |
+| x86_64 安卓模拟器 | [x86_64](https://github.com/younai666/luna/releases/download/v1.0.17/Luna-1.0.17-x86_64.apk) |
 
-[SHA-256](https://github.com/younai666/luna/releases/download/v1.0.16/SHA256SUMS.txt) · [历史版本](https://github.com/younai666/luna/releases)
+[SHA-256](https://github.com/younai666/luna/releases/download/v1.0.17/SHA256SUMS.txt) · [历史版本](https://github.com/younai666/luna/releases)
 
 1. 打开 **Luna** 会话，点右上角设置，进入「模型 → 文本模型」。
 2. 选择 OpenAI 兼容接口、Anthropic 或 Gemini，填写服务地址和所需密钥，选择模型，发出第一条消息。

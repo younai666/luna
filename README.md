@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="README_CN.md"><b>简体中文</b></a>　 · 　<a href="docs/releases/v1.0.16.md">Beta 0.3.0</a>　 · 　<a href="https://github.com/younai666/luna/releases/tag/v1.0.16">Download APK · 下载</a>　 · 　<a href="docs/PRIVACY.md">Privacy</a>
+  <a href="README_CN.md"><b>简体中文</b></a>　 · 　<a href="docs/releases/v1.0.17.md">Beta 0.3.0</a>　 · 　<a href="https://github.com/younai666/luna/releases/tag/v1.0.17">Download APK · 下载</a>　 · 　<a href="docs/PRIVACY.md">Privacy</a>
 </p>
 
 Talk one-on-one, bring characters together in a group, or call one on the walk home. Luna keeps chats, memories and Moments on your phone. You supply the model service. Provider fees may apply.
@@ -30,17 +30,21 @@ Talk one-on-one, bring characters together in a group, or call one on the walk h
 
 **Bring the outside world in.** Quote a photo in a group, ask a character to read a public page or check trending stories, or compare tomorrow’s weather in two cities.
 
+**Make messages easier to read.** In 主题 → 消息字号, choose a size from 12 to 22. The bubbles resize with the text. The input bar and timestamps stay the same size. You can also change the accent color without recoloring the chat background.
+
+![The same conversation at message sizes 12, 16 and 22](docs/images/beta030/sizes.webp)
+
 ## Install and start a conversation
 
-Android 7.0+ · `1.0.16+4030` · Choose one APK
+Android 7.0+ · `1.0.17+4033` · Choose one APK
 
 | Device | APK |
 | --- | --- |
-| Most phones and tablets | **[arm64-v8a](https://github.com/younai666/luna/releases/download/v1.0.16/Luna-1.0.16-arm64-v8a.apk)** |
-| Older 32-bit ARM devices | [armeabi-v7a](https://github.com/younai666/luna/releases/download/v1.0.16/Luna-1.0.16-armeabi-v7a.apk) |
-| x86_64 Android emulators | [x86_64](https://github.com/younai666/luna/releases/download/v1.0.16/Luna-1.0.16-x86_64.apk) |
+| Most phones and tablets | **[arm64-v8a](https://github.com/younai666/luna/releases/download/v1.0.17/Luna-1.0.17-arm64-v8a.apk)** |
+| Older 32-bit ARM devices | [armeabi-v7a](https://github.com/younai666/luna/releases/download/v1.0.17/Luna-1.0.17-armeabi-v7a.apk) |
+| x86_64 Android emulators | [x86_64](https://github.com/younai666/luna/releases/download/v1.0.17/Luna-1.0.17-x86_64.apk) |
 
-[SHA-256](https://github.com/younai666/luna/releases/download/v1.0.16/SHA256SUMS.txt) · [All releases](https://github.com/younai666/luna/releases)
+[SHA-256](https://github.com/younai666/luna/releases/download/v1.0.17/SHA256SUMS.txt) · [All releases](https://github.com/younai666/luna/releases)
 
 1. Open the **Luna** chat and tap settings at the top right, then **模型 → 文本模型**.
 2. Choose an OpenAI-compatible service, Anthropic or Gemini. Enter the endpoint and required key, select a model and send a message.
