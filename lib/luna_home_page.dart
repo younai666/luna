@@ -69,6 +69,7 @@ class _LunaHomePageState extends State<LunaHomePage>
   late final Widget _momentsTab;
   bool _settingsVisited = false;
   bool _apiBannerDismissed = false;
+  final ValueNotifier<int> _apiBannerRevision = ValueNotifier<int>(0);
   int _selectedTab = 0;
   bool _creatingRole = false;
   bool _navigatingGroup = false;
@@ -92,20 +93,29 @@ class _LunaHomePageState extends State<LunaHomePage>
     _groups = _engine.groupChats;
     _profileReady = LunaUserProfile.load();
     runLunaDetached(_profileReady, LunaEvent.storageFailed);
-    _chatListListenable = Listenable.merge([_engine, _groups]);
+    _chatListListenable = Listenable.merge([
+      _engine,
+      _groups,
+      _apiBannerRevision,
+    ]);
     _chatListTab = ListenableBuilder(
       listenable: _chatListListenable,
       builder: (context, _) => ValueListenableBuilder<PersonaLibraryDto>(
         valueListenable: LunaRustBridge.personaLibrary,
-        builder: (context, library, _) {
-          final bool needsApiSetup =
-              !_apiBannerDismissed &&
-              widget.chatCompletion == null &&
-              LunaRustBridge.hasNativeEngine &&
-              !library.cards.any(
-                (card) => LunaRustBridge.isLiveProviderReadyFor(card.id),
-              );
-          return LunaChatListScreen(
+        builder: (context, library, _) => ListenableBuilder(
+          listenable: Listenable.merge([
+            for (final card in library.cards)
+              LunaRustBridge.textModelFor(card.id),
+          ]),
+          builder: (context, _) {
+            final bool needsApiSetup =
+                !_apiBannerDismissed &&
+                widget.chatCompletion == null &&
+                LunaRustBridge.hasNativeEngine &&
+                !library.cards.any(
+                  (card) => LunaRustBridge.isLiveProviderReadyFor(card.id),
+                );
+            return LunaChatListScreen(
             conversations: _engine.conversations,
             conversationPreview: _engine.conversationPreview,
             draftPreviewFor: _engine.draftPreviewForCard,
@@ -147,7 +157,8 @@ class _LunaHomePageState extends State<LunaHomePage>
             onDismissApiSetupBanner: () =>
                 setState(() => _apiBannerDismissed = true),
           );
-        },
+          },
+        ),
       ),
     );
     _momentsTab = MomentsScreen(profileReady: _profileReady);
@@ -241,6 +252,7 @@ class _LunaHomePageState extends State<LunaHomePage>
 
   @override
   void dispose() {
+    _apiBannerRevision.dispose();
     if (_android) LunaSharedStickers.listen(null);
     if (identical(
       LunaBackgroundBridge.onNotificationDeepLink,
@@ -389,6 +401,7 @@ class _LunaHomePageState extends State<LunaHomePage>
       ),
     );
     if (mounted) {
+      _apiBannerRevision.value++;
       setState(() {});
     }
   }

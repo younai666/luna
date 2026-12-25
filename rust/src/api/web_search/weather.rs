@@ -230,6 +230,39 @@ fn city_region(name: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+const CN_CITY_EN_ALIASES: &[(&str, &str)] = &[
+    ("北京", "Beijing"), ("上海", "Shanghai"), ("广州", "Guangzhou"), ("深圳", "Shenzhen"),
+    ("杭州", "Hangzhou"), ("苏州", "Suzhou"), ("南京", "Nanjing"), ("成都", "Chengdu"),
+    ("武汉", "Wuhan"), ("西安", "Xian"), ("西安", "Xi'an"), ("重庆", "Chongqing"),
+    ("天津", "Tianjin"), ("长沙", "Changsha"), ("青岛", "Qingdao"), ("厦门", "Xiamen"),
+    ("郑州", "Zhengzhou"), ("大连", "Dalian"), ("哈尔滨", "Harbin"), ("沈阳", "Shenyang"),
+    ("昆明", "Kunming"), ("福州", "Fuzhou"), ("合肥", "Hefei"), ("济南", "Jinan"),
+    ("宁波", "Ningbo"), ("无锡", "Wuxi"), ("佛山", "Foshan"), ("东莞", "Dongguan"),
+    ("珠海", "Zhuhai"), ("三亚", "Sanya"),
+];
+
+pub(crate) fn city_aliases(place: &str) -> Vec<&'static str> {
+    let trimmed = place.trim();
+    let core = trimmed.strip_suffix('市').filter(|b| b.chars().count() >= 2).unwrap_or(trimmed);
+    let mut out = Vec::new();
+    for (aliases, _) in OTHER_CITIES {
+        if aliases.iter().any(|a| a.eq_ignore_ascii_case(core)) {
+            out.extend(aliases.iter().copied());
+        }
+    }
+    for &(zh, en) in CN_CITY_EN_ALIASES {
+        if core == zh || core.eq_ignore_ascii_case(en) {
+            if !out.contains(&zh) {
+                out.push(zh);
+            }
+            if !out.contains(&en) {
+                out.push(en);
+            }
+        }
+    }
+    out
+}
+
 fn same_city(expected: &str, actual: &str) -> bool {
     expected.eq_ignore_ascii_case(actual)
         || OTHER_CITIES.iter().any(|(aliases, _)| {
@@ -240,12 +273,10 @@ fn same_city(expected: &str, actual: &str) -> bool {
                     .iter()
                     .any(|alias| alias.eq_ignore_ascii_case(actual))
         })
-        || [("北京", "Beijing"), ("上海", "Shanghai")]
-            .iter()
-            .any(|&(zh, en)| {
-                (expected == zh && actual.eq_ignore_ascii_case(en))
-                    || (expected.eq_ignore_ascii_case(en) && actual == zh)
-            })
+        || CN_CITY_EN_ALIASES.iter().any(|&(zh, en)| {
+            (expected == zh && actual.eq_ignore_ascii_case(en))
+                || (expected.eq_ignore_ascii_case(en) && actual == zh)
+        })
 }
 
 fn provider_city_name(name: &str) -> &str {

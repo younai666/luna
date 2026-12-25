@@ -321,8 +321,11 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
         let matches_place = |source: &str, target: &str| {
             names_place(source, target) || mentions(source, target)
         };
+        let aliases = crate::api::web_search::city_aliases(place_core);
         let matches_requested_place = |source: &str| {
-            matches_place(source, &place) || (place_core != place && matches_place(source, place_core))
+            matches_place(source, &place)
+                || (place_core != place && matches_place(source, place_core))
+                || aliases.iter().any(|alias| matches_place(source, alias))
         };
         let memory_weather = references_chat_memory(current);
         let recent_sources = recent.iter().map(|text| text.as_ref());

@@ -910,6 +910,17 @@ fn weather_tool_accepts_reordered_time_and_city_suffix_without_ungrounded_cities
         panic!("expected bare English city weather query to pass grounding");
     };
     assert_eq!(q_en.keywords, "weather in Suzhou");
+    for (query, expected_kw) in [("苏州", "苏州 天气"), ("杭州", "杭州 天气")] {
+        let ToolDecision::Run(SearchTarget::Query(q_zh)) = from_web_search_tool(
+            &serde_json::json!({"query": query, "category": "weather"}),
+            "compare weather today in Suzhou and Hangzhou",
+            &[],
+            &empty_mem,
+        ) else {
+            panic!("expected cross-language city weather query {query} to pass grounding");
+        };
+        assert_eq!(q_zh.keywords, expected_kw);
+    }
     for ungrounded in ["北京市 今日天气", "杭州市西湖区 今日天气", "成都市 今日天气", "北京"] {
         assert!(
             matches!(
