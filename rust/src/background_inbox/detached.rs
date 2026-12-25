@@ -804,7 +804,7 @@ async fn execute_quick_reply(
     let reply = complete_chat_internal(
         turns,
         Some(conversation_id.clone()),
-        0,
+        role_ctx.recent_start,
         None,
         None,
         Some(card.id.clone()),

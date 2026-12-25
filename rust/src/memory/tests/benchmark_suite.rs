@@ -1038,3 +1038,5 @@ fn suite_c_lunabk01_backup_roundtrip_and_v26_upgrade() {
     assert_eq!(fts_hits, 1);
     let _: Value = json!({"ver": ver});
 }
+
+mod long_session;

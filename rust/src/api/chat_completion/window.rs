@@ -3,12 +3,17 @@ use super::ChatTurnInput;
 
 // Providers do not share a tokenizer. Count CJK at about one unit per character,
 // include per-bubble time/quote wrappers and reserve generation space separately.
-fn units(text: &str) -> usize {
+pub(super) fn units(text: &str) -> usize {
     (text.len() + text.chars().count()).div_ceil(4)
 }
 
+pub(super) const IMAGE_UNITS: usize = 768;
+pub(super) const CAPACITY_ERROR: &str =
+    "本轮消息与角色上下文超出模型容量，请缩短消息、减少图片或调整上下文长度";
+
 // Only under pressure, trade ambient context and style hints for a complete exchange.
 // Never discard a directive, a quote, a boundary or a search result.
+#[cfg(test)]
 pub(super) fn prepare<'a>(
     turns: &'a [ChatTurnInput],
     retained_start: u32,
@@ -25,6 +30,7 @@ pub(super) fn prepare<'a>(
     Ok(window)
 }
 
+#[cfg(test)]
 pub(super) fn prepare_fields<'a>(
     turns: &'a [ChatTurnInput],
     retained_start: u32,
@@ -36,6 +42,7 @@ pub(super) fn prepare_fields<'a>(
     prepare_fields_tracked(turns, retained_start, capacity, system, fields, &mut changed)
 }
 
+#[cfg(test)]
 fn prepare_fields_tracked<'a>(
     turns: &'a [ChatTurnInput],
     retained_start: u32,
@@ -46,12 +53,32 @@ fn prepare_fields_tracked<'a>(
 ) -> Result<&'a [ChatTurnInput], (u16, String)> {
     let reserve = (capacity / 8).clamp(512, 8192);
     let base_left = capacity.saturating_sub(reserve + units(system) + 64);
-    let window = select_fields(turns, retained_start, base_left, fields, changed)?;
+    let costs: Vec<usize> = turns.iter().map(turn_cost).collect();
+    let window = select_fields(turns, &costs, retained_start, base_left, turns.len(), fields, changed)?;
     // Deduplicate only after selection. A word outside the actual provider
     // window, an explicit quote, or another speaker is not equivalent evidence.
     if compact_observations_fields(window, fields) {
         *changed = true;
     }
+    Ok(window)
+}
+
+pub(super) fn prepare_costed<'a>(
+    turns: &'a [ChatTurnInput],
+    costs: &[usize],
+    retained_start: u32,
+    left: usize,
+    keep_from: usize,
+    fields: &mut Option<super::turn_context::ContextFields>,
+) -> Result<&'a [ChatTurnInput], (u16, String)> {
+    let mandatory = (0..=keep_from.min(turns.len() - 1))
+        .rev()
+        .find(|&i| is_exchange_start(turns, i))
+        .expect("the first turn starts the window");
+    compact_observations_fields(&turns[mandatory..], fields);
+    let mut changed = false;
+    let window = select_fields(turns, costs, retained_start, left, keep_from, fields, &mut changed)?;
+    compact_observations_fields(window, fields);
     Ok(window)
 }
 
@@ -127,6 +154,12 @@ fn compact_observations_fields(
 
 fn tail_units(fields: Option<&super::turn_context::ContextFields>) -> usize {
     let Some(map) = fields.filter(|m| !m.is_empty()) else { return 0 };
+    // Include wrapper overhead `[[LUNA_CONTEXT:` + `]]`.
+    let wrapper = super::directives::RUNTIME_CONTEXT_TAG.len() + 5;
+    json_units(map) + wrapper.div_ceil(2)
+}
+
+pub(super) fn json_units(value: &impl serde::Serialize) -> usize {
     // Avoid allocating a String just to estimate token units.
     struct UnitCounter {
         bytes: usize,
@@ -145,13 +178,12 @@ fn tail_units(fields: Option<&super::turn_context::ContextFields>) -> usize {
         }
         fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
     }
-    // Include wrapper overhead `[[LUNA_CONTEXT:` + `]]`.
-    let wrapper = super::directives::RUNTIME_CONTEXT_TAG.len() + 5;
-    let mut counter = UnitCounter { bytes: wrapper, chars: wrapper };
-    let _ = serde_json::to_writer(&mut counter, map);
+    let mut counter = UnitCounter { bytes: 0, chars: 0 };
+    serde_json::to_writer(&mut counter, value).expect("model input serializes to JSON");
     (counter.bytes + counter.chars).div_ceil(4)
 }
 
+#[cfg(test)]
 fn turn_cost(turn: &ChatTurnInput) -> usize {
     if let Some(bubbles) = &turn.bubbles {
         let body: usize = bubbles
@@ -166,7 +198,7 @@ fn turn_cost(turn: &ChatTurnInput) -> usize {
                 units(&bubble.text) + sticker + photo + quote + 12
             })
             .sum();
-        body + super::message_flow::turn_image_count(turn) * 768 + 12
+        body + super::message_flow::turn_image_count(turn) * IMAGE_UNITS + 12
     } else {
         let quotes: usize = turn
             .reply_quotes
@@ -176,7 +208,7 @@ fn turn_cost(turn: &ChatTurnInput) -> usize {
             .sum();
         units(&turn.content)
             + quotes
-            + turn.images.len() * 768
+            + turn.images.len() * IMAGE_UNITS
             + 12
             + turn
                 .message_times
@@ -195,14 +227,18 @@ fn turn_has_quotes(turn: &ChatTurnInput) -> bool {
 
 fn select_fields<'a>(
     turns: &'a [ChatTurnInput],
+    costs: &[usize],
     retained_start: u32,
     base_left: usize,
+    keep_from: usize,
     note: &mut Option<super::turn_context::ContextFields>,
     changed: &mut bool,
 ) -> Result<&'a [ChatTurnInput], (u16, String)> {
-    let costs: Vec<usize> = turns.iter().map(turn_cost).collect();
     let original_tail = tail_units(note.as_ref());
-    let original = fit_with_costs(turns, &costs, retained_start, base_left.saturating_sub(original_tail));
+    let fit = |tail| {
+        fit_with_costs(turns, costs, retained_start, base_left.saturating_sub(tail), keep_from)
+    };
+    let original = fit(original_tail);
     let kept = original.as_ref().map_or(0, |window| window.len());
     if kept == turns.len()
         || note.is_none()
@@ -255,7 +291,7 @@ fn select_fields<'a>(
     }
     if trimmed {
         let lean_tail = tail_units(Some(&fields));
-        if let Ok(window) = fit_with_costs(turns, &costs, retained_start, base_left.saturating_sub(lean_tail)) {
+        if let Ok(window) = fit(lean_tail) {
             if window.len() > kept {
                 *note = (!fields.is_empty()).then_some(fields);
                 *changed = true;
@@ -268,7 +304,7 @@ fn select_fields<'a>(
     // observations, recent_background, earlier_user_words) and active tool results.
     while pop_dream_topic_tail(&mut fields) {
         let lean_tail = tail_units(Some(&fields));
-        if let Ok(window) = fit_with_costs(turns, &costs, retained_start, base_left.saturating_sub(lean_tail)) {
+        if let Ok(window) = fit(lean_tail) {
             if window.len() > kept {
                 *note = (!fields.is_empty()).then_some(fields);
                 *changed = true;
@@ -321,7 +357,7 @@ fn fit<'a>(
     let left =
         capacity.saturating_sub(reserve + units(system) + units(tail.unwrap_or_default()) + 64);
     let costs: Vec<usize> = turns.iter().map(turn_cost).collect();
-    fit_with_costs(turns, &costs, retained_start, left)
+    fit_with_costs(turns, &costs, retained_start, left, turns.len())
 }
 
 fn fit_with_costs<'a>(
@@ -329,6 +365,7 @@ fn fit_with_costs<'a>(
     costs: &[usize],
     retained_start: u32,
     mut left: usize,
+    keep_from: usize,
 ) -> Result<&'a [ChatTurnInput], (u16, String)> {
     // Flutter may page out the oldest rows before this pass. Anchor to the
     // absolute bubble position, not the index in the current slice. Allow
@@ -348,7 +385,7 @@ fn fit_with_costs<'a>(
         position -= bubbles(turn);
         // Never start a truncated window midway through an exchange. A followup
         // needs its user anchor as well as the last assistant delivery.
-        if i == 0 || turn.role == "user" && turns[i - 1].role != "user" {
+        if i <= keep_from && is_exchange_start(turns, i) {
             first = Some((i, budget - rest));
             if turn.role == "user" && position % BLOCK < 2 && turns.len() - i >= 2 * BLOCK {
                 anchor = first;
@@ -356,10 +393,7 @@ fn fit_with_costs<'a>(
         }
     }
     let Some((mut start, used)) = first else {
-        return Err((
-            0,
-            "本轮消息与角色上下文超出模型容量，请缩短消息、减少图片或调整上下文长度".into(),
-        ));
+        return Err((0, CAPACITY_ERROR.into()));
     };
     // Spend at most 1/12 of the fitted history on prefix stability. Do not
     // evict a quote or image which would otherwise have fit.
@@ -374,6 +408,10 @@ fn fit_with_costs<'a>(
         }
     }
     Ok(&turns[start..])
+}
+
+fn is_exchange_start(turns: &[ChatTurnInput], i: usize) -> bool {
+    i == 0 || turns[i].role == "user" && turns[i - 1].role != "user"
 }
 
 #[cfg(test)]

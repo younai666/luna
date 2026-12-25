@@ -286,9 +286,10 @@ pub(crate) fn format_silent_search_context(
         (_, Some("official_news")) => {
             "来自开发商公告，按日期区分补丁、活动和预告，不能把最新公告直接当作最新补丁。"
         }
-        (_, Some("frankfurter" | "open_meteo" | "wttr_in")) => {
-            "按数据所示地点、币种和时间回答，保留预报或参考汇率的限定。"
+        (_, Some("open_meteo" | "wttr_in")) => {
+            "只按摘录所示地点和时段回答。若用户所问日期或部分时段未覆盖，说明缺少该时段的预报。"
         }
+        (_, Some("frankfurter")) => "按数据所示币种和时间回答，保留参考汇率的限定。",
         (_, Some("arxiv" | "hf_papers" | "europe_pmc")) => {
             "首条为论文索引摘要。区分作者报告、预印本和已验证结论，不能假称已读全文。"
         }

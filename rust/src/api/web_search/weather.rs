@@ -97,6 +97,22 @@ const ZH_TIME: &[&str] = &[
     "逐小时",
     "明天",
     "后天",
+    "星期一",
+    "星期二",
+    "星期三",
+    "星期四",
+    "星期五",
+    "星期六",
+    "星期日",
+    "星期天",
+    "周一",
+    "周二",
+    "周三",
+    "周四",
+    "周五",
+    "周六",
+    "周日",
+    "周天",
     "今天",
     "今日",
     "今晚",
@@ -137,19 +153,66 @@ pub(crate) fn has_known_weather_place(query: &str) -> bool {
 }
 
 pub(crate) fn extract_known_city(text: &str) -> Option<&'static str> {
-    for &city in MAINLAND_CITIES {
-        if text.contains(city) {
-            return Some(city);
-        }
+    known_city_names().find(|city| text.contains(city))
+}
+
+fn known_city_names() -> impl Iterator<Item = &'static str> {
+    MAINLAND_CITIES.iter().copied().chain(
+        OTHER_CITIES.iter().flat_map(|(aliases, _)| aliases.iter().copied()),
+    )
+}
+
+pub(crate) fn contains_other_weather_city(text: &str, place: &str) -> bool {
+    let lower_text = text.to_ascii_lowercase();
+    let lower_place = place.to_ascii_lowercase();
+    let contains = |source: &str, city: &str| {
+        source.match_indices(&city.to_ascii_lowercase()).any(|(start, found)| {
+            !city.is_ascii() || source[..start].chars().next_back().is_none_or(|ch| !ch.is_ascii_alphabetic())
+                && source[start + found.len()..].chars().next().is_none_or(|ch| !ch.is_ascii_alphabetic())
+        })
+    };
+    if known_city_names()
+        .filter(|city| contains(&lower_text, city))
+        .any(|other| {
+            !known_city_names().any(|city| same_city(city, other) && contains(&lower_place, city))
+        })
+    {
+        return true;
     }
-    for (aliases, _) in OTHER_CITIES {
-        for &alias in *aliases {
-            if text.contains(alias) {
-                return Some(alias);
+
+    let Some(requested) = normalize_place(place, true) else {
+        return false;
+    };
+    let requested_city = &requested.candidates.last().expect("normalized place has a candidate").name;
+    let is_other = |other: Location| {
+        let city = &other.candidates.last().expect("normalized place has a candidate").name;
+        !same_city(requested_city, city)
+            || matches!((&requested.province, &other.province), (Some(a), Some(b)) if a != b)
+            || requested.candidates.len() > 1 && other.candidates.len() > 1
+                && requested.candidates[0].name != other.candidates[0].name
+    };
+    text.split(['在', '到', '去', '往', '是', '或', '、']).any(|phrase| {
+        let mut phrase = phrase.trim_start();
+        while let Some((first, rest)) = phrase.match_indices('和').find_map(|(offset, conjunction)| {
+            let name = phrase[..offset].trim_end();
+            let rest = phrase[offset + conjunction.len()..].trim_start();
+            let first = normalize_place(name, false)?;
+            (first.public_name == name && leading_administrative_place(rest).is_some())
+                .then_some((first, rest))
+        }) {
+            if is_other(first) {
+                return true;
             }
+            phrase = rest;
         }
-    }
-    None
+        leading_administrative_place(phrase).is_some_and(is_other)
+    })
+}
+
+fn leading_administrative_place(phrase: &str) -> Option<Location> {
+    phrase.match_indices(['市', '区', '县', '旗']).rev().find_map(|(offset, suffix)| {
+        normalize_place(&phrase[..offset + suffix.len()], false)
+    })
 }
 
 fn city_region(name: &str) -> Option<(&'static str, &'static str)> {
@@ -435,8 +498,12 @@ fn is_han_name(text: &str) -> bool {
 
 pub(super) fn normalized_location(query: &str) -> Option<Location> {
     let (location, explicit_english) = requested_place(query)?;
+    normalize_place(&location, explicit_english)
+}
+
+fn normalize_place(location: &str, explicit_english: bool) -> Option<Location> {
     if location.is_ascii() {
-        let region = city_region(&location);
+        let region = city_region(location);
         let named = location.split_whitespace().count() <= 3
             && location.split_whitespace().all(|word| {
                 word.starts_with(|ch: char| ch.is_ascii_uppercase())
@@ -453,17 +520,17 @@ pub(super) fn normalized_location(query: &str) -> Option<Location> {
         if location.is_empty()
             || location.len() > 48
             || !(region.is_some() || explicit_english && named)
-            || contains_detailed_location(&location)
+            || contains_detailed_location(location)
         {
             return None;
         }
         return Some(Location {
-            requested: location.clone(),
-            public_name: location.clone(),
+            requested: location.to_owned(),
+            public_name: location.to_owned(),
             province: None,
             region,
             candidates: vec![Candidate {
-                name: location,
+                name: location.to_owned(),
                 parent: None,
             }],
         });
@@ -477,7 +544,7 @@ pub(super) fn normalized_location(query: &str) -> Option<Location> {
             let (name, rest) = location.split_once(suffix)?;
             (is_han_name(name) && !rest.is_empty()).then_some((Some(name.to_owned()), rest))
         })
-        .unwrap_or((None, &location));
+        .unwrap_or((None, location));
     let poi = POI_MARKERS
         .iter()
         .filter_map(|marker| rest.find(marker))
@@ -486,15 +553,7 @@ pub(super) fn normalized_location(query: &str) -> Option<Location> {
     let city = public
         .split_once('市')
         .filter(|(name, _)| is_han_name(name) && !name.ends_with(['城', '股', '超', '上']));
-    let known = MAINLAND_CITIES
-        .iter()
-        .copied()
-        .chain(
-            OTHER_CITIES
-                .iter()
-                .flat_map(|(aliases, _)| aliases.iter().copied()),
-        )
-        .find(|name| public.starts_with(name));
+    let known = known_city_names().find(|name| public.starts_with(name));
     let mut candidates = Vec::new();
     let mut add = |name: &str, parent: Option<&str>| {
         candidates.push(Candidate {

@@ -445,15 +445,19 @@ pub(crate) async fn complete_chat_internal(
     let search_day = &today;
     let memory_search_failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (result, searched) = if let Some(state) = followup {
-        let mut tail = Some(short_followup_tail_fields(state, fields));
-        let result = match window::prepare_fields(turns, retained_start, context_length, system, &mut tail) {
-            Ok(window) => {
-                let encoded = tail.and_then(encode_context);
-                chat.complete_followup_with_usage(system, window, encoded.as_deref().expect("short_followup is required"))
-                    .await
-            }
-            Err(error) => Err(error),
-        };
+        let result = chat.complete_bounded_turn(
+            system,
+            turns,
+            protocol::BoundedChat {
+                fields: Some(short_followup_tail_fields(state, fields)),
+                retained_start,
+                capacity: context_length,
+                mode: protocol::ChatMode::Followup,
+            },
+            protocol::ToolSet::None,
+            protocol::ToolChoice::Auto,
+            &[],
+        ).await.map(|(code, turn, usage)| (code, turn.text, usage));
         (result, false)
     } else {
         let initial_fields = (!fields.is_empty()).then_some(fields);
@@ -500,17 +504,19 @@ pub(crate) async fn complete_chat_internal(
                     }
                 }
             }),
-            move |mut note: Option<turn_context::ContextFields>,
+            move |note: Option<turn_context::ContextFields>,
                   active_tools: protocol::ToolSet,
                   tool_choice: protocol::ToolChoice,
                   exchanges: Vec<protocol::ToolExchange>| async move {
-                let window =
-                    window::prepare_fields(turns, retained_start, context_length, system, &mut note)?;
-                let encoded = note.and_then(encode_context);
-                chat.complete_turn_with_usage(
+                chat.complete_bounded_turn(
                     system,
-                    window,
-                    encoded.as_deref(),
+                    turns,
+                    protocol::BoundedChat {
+                        fields: note,
+                        retained_start,
+                        capacity: context_length,
+                        mode: protocol::ChatMode::Dialog,
+                    },
                     active_tools,
                     tool_choice,
                     &exchanges,
@@ -645,6 +651,7 @@ pub(crate) async fn complete_chat_internal(
                         segmentation::SYSTEM,
                         &input,
                         segmentation::MAX_OUTPUT_TOKENS,
+                        context_length,
                     ).await
                 }).await;
             }

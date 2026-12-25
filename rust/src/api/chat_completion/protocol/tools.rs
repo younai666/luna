@@ -10,6 +10,8 @@ pub(in crate::api::chat_completion) enum ToolSet {
     None,
     #[cfg_attr(not(test), allow(dead_code))]
     WebOnly,
+    MemoryOnly,
+    GroupMemoryOnly,
     WebAndMemory,
     WebAndGroupMemory,
 }
@@ -17,7 +19,16 @@ pub(in crate::api::chat_completion) enum ToolSet {
 impl ToolSet {
     #[flutter_rust_bridge::frb(ignore)]
     pub(in crate::api::chat_completion) fn allows_memory(self) -> bool {
-        matches!(self, Self::WebAndMemory | Self::WebAndGroupMemory)
+        self.memory_only() != Self::None
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(in crate::api::chat_completion) fn memory_only(self) -> Self {
+        match self {
+            Self::MemoryOnly | Self::WebAndMemory => Self::MemoryOnly,
+            Self::GroupMemoryOnly | Self::WebAndGroupMemory => Self::GroupMemoryOnly,
+            Self::None | Self::WebOnly => Self::None,
+        }
     }
 }
 
@@ -203,6 +214,8 @@ fn specs(set: ToolSet) -> Vec<&'static ToolSpec> {
     match set {
         ToolSet::None => Vec::new(),
         ToolSet::WebOnly => WEB_TOOLS.iter().collect(),
+        ToolSet::MemoryOnly => vec![&MEMORY_TOOL],
+        ToolSet::GroupMemoryOnly => vec![&GROUP_MEMORY_TOOL],
         ToolSet::WebAndMemory => WEB_TOOLS
             .iter()
             .chain(std::iter::once(&MEMORY_TOOL))

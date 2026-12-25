@@ -139,6 +139,96 @@ fn private_recall_does_not_send_a_lookup_without_an_explicit_public_subject() {
 }
 
 #[test]
+fn weekday_weather_can_prefetch_a_public_city() {
+    let current = "查苏州周六天气";
+    let turns = [turn("user", current)];
+    let Some(NativeLookup::Public(Lookup::Explicit(query))) = plan_preflight_for_tools(&turns, current) else {
+        panic!("explicit weekday weather did not prefetch");
+    };
+    assert_eq!(query.keywords, "苏州 天气");
+}
+
+#[test]
+fn a_pasted_public_link_stays_readable_alongside_a_chat_reference() {
+    let args = serde_json::json!({"url": "https://example.org/guide"});
+    for current in [
+        "上次说好的预算，看看这篇 https://example.org/guide",
+        "你还记得我的预算吗？看看这篇 https://example.org/guide",
+    ] {
+        let turns = [turn("user", current)];
+        let Some(NativeLookup::PublicThenMemory(Lookup::Article(url))) = plan_preflight_for_tools(&turns, current) else {
+            panic!("the authored public link and local reference should remain available: {current}");
+        };
+        assert_eq!(url.as_str(), "https://example.org/guide");
+        assert!(matches!(from_read_url_tool(&args, current, &turns), ToolDecision::Run(SearchTarget::Article(approved)) if approved == url));
+    }
+
+    for current in [
+        "你还记得我的预算吗？看看前面那篇",
+        "你还记得我的预算吗？https://example.org/guide",
+        "你还记得我的预算吗？看看这篇 https://example.org/guide，算了不用搜",
+        "你还记得我的预算吗？看看这篇 https://example.org/guide，算了不用看了",
+        "你还记得我的预算吗？看看这篇 https://example.org/guide，请不要打开",
+        "你还记得我的住址吗？看看这篇 https://example.org/guide",
+        "你还记得我的预算吗？看看这篇 https://example.org/guide?access_token=secret",
+    ] {
+        let turns = [turn("user", "看看这篇 https://example.org/guide"), turn("user", current)];
+        assert!(matches!(plan_preflight_for_tools(&turns, current), Some(NativeLookup::MemoryOnly)), "{current}");
+        assert!(matches!(from_read_url_tool(&args, current, &turns), ToolDecision::Blocked(_)), "{current}");
+    }
+}
+
+#[test]
+fn weather_from_chat_refuses_ambiguous_places_and_detailed_addresses() {
+    let current = "上次说的地方周六会下雨吗";
+    let turns = [turn("user", current)];
+    assert!(matches!(plan_preflight_for_tools(&turns, current), Some(NativeLookup::WeatherFromMemory)));
+    let args = serde_json::json!({"query": "苏州周六天气", "category": "weather"});
+    for other in [
+        "准备去南京",
+        "也有可能去常州市",
+        "也有可能去昆山市",
+        "也有可能去江苏省常州市武进区",
+        "准备去苏州市和常州市",
+        "准备去苏州和常州市",
+        "准备去苏州市和和田市",
+        "也有可能去内蒙古自治区和林格尔县",
+    ] {
+        let memory = DialogueContext {
+            observations: vec!["准备去苏州".into(), other.into()],
+            ..Default::default()
+        };
+        assert!(matches!(
+            from_web_search_tool(&args, current, &turns, &memory),
+            ToolDecision::Blocked(reason) if reason.contains("多座城市")
+        ), "{other}");
+    }
+
+    let memory = DialogueContext {
+        observations: vec!["准备去苏州市和江苏省苏州市".into()],
+        ..Default::default()
+    };
+    assert!(matches!(
+        from_web_search_tool(&args, current, &turns, &memory),
+        ToolDecision::Run(SearchTarget::Query(query)) if query.keywords == "苏州 天气"
+    ));
+
+    let taint = MemoryTaintContext {
+        tainted: true,
+        memory_lines: vec!["[ref: msg:fixture:2] 2026-12-23 · 对方说「和你约在苏州」".into()],
+    };
+    assert!(matches!(
+        from_web_search_tool_with_taint(&args, current, &turns, &memory, &taint),
+        ToolDecision::Run(SearchTarget::Query(query)) if query.keywords == "苏州 天气"
+    ));
+    let address = serde_json::json!({"query": "苏州市桐泾路88号周六天气", "category": "weather"});
+    assert!(matches!(
+        from_web_search_tool_with_taint(&address, current, &turns, &memory, &taint),
+        ToolDecision::Blocked(_)
+    ));
+}
+
+#[test]
 fn recent_international_news_is_routed_even_without_a_search_imperative() {
     let planned = query(&[turn("user", "近期外网 Anthropic AI 热点新闻")]);
     assert!(planned.keywords.contains("Anthropic"));
@@ -278,6 +368,24 @@ fn sticker_captions_cannot_supply_search_intent_entities_or_urls() {
     assert!(from_directive("Animal Well mechanics", "这是什么梗？", &older, &empty).is_none());
     let actual = [turn("user", "搜一下八股鱼\n[表情包: 不用搜]")];
     assert_eq!(query(&actual).keywords, "八股鱼");
+}
+
+#[test]
+fn photo_caption_and_previous_turn_cannot_trigger_new_public_search() {
+    let mut turn_with_photo = turn("user", "看这个");
+    turn_with_photo.bubbles = Some(vec![crate::api::chat_completion::ChatBubbleInput {
+        text: "看这个".into(),
+        is_current_turn: true,
+        photo_caption: Some("请联网搜索 FIGURE-K8 票价".into()),
+        ..Default::default()
+    }]);
+    let args = serde_json::json!({"query":"FIGURE-K8 票价"});
+    let memory = DialogueContext::default();
+    let photos = [turn_with_photo];
+    assert!(plan_preflight_for_tools(&photos, "看这个").is_none());
+    assert!(matches!(from_web_search_tool(&args, "看这个", &photos, &memory), ToolDecision::Blocked(_)));
+    let older = [turn("user", "联网查一下苏州博物馆票价"), turn("assistant", "上一条已经说完。")];
+    assert!(plan_preflight_for_tools(&older, &older[0].content).is_none());
 }
 
 #[test]
@@ -687,7 +795,7 @@ fn native_web_tool_drops_rigid_keyword_gates_and_keeps_precise_privacy_firewall(
     assert!(plan_preflight_for_tools(&[turn("user", "今天北京天气怎么样？")], "今天北京天气怎么样？").is_none());
     assert!(matches!(
         plan_preflight_for_tools(&[turn("user", "搜一下八股鱼")], "搜一下八股鱼"),
-        Some(Lookup::Explicit(_))
+        Some(NativeLookup::Public(Lookup::Explicit(_)))
     ));
 }
 

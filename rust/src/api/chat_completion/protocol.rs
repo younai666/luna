@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     error::Error,
     io::ErrorKind,
     time::{Duration, SystemTime},
@@ -22,6 +23,8 @@ use crate::api::provider_config::{
 use crate::provider_endpoint::dns_error_message;
 
 mod capabilities;
+#[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
+mod budget;
 mod request;
 mod response;
 #[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
@@ -29,6 +32,7 @@ mod tools;
 
 use request::{anthropic_chat_payload, anthropic_payload, append_followup_tail,
     gemini_payload, openai_messages, strip_anthropic_cache, ImagePatch};
+#[cfg(test)]
 pub(super) use request::build_provider_turns_borrowed;
 #[cfg(test)]
 use request::build_provider_turns;
@@ -40,6 +44,7 @@ use response::{extract_anthropic_turn, extract_gemini_turn, extract_openai_turn,
 use response::extract_openai_reply;
 pub(super) use tools::{ModelTurn, NativeToolCall, ToolChoice, ToolExchange, ToolResult, ToolSet};
 use capabilities::{Feature, Rejection};
+pub(super) use budget::{BoundedChat, ChatMode};
 use ring::digest::{digest, SHA256};
 
 pub(super) type Reply = Result<(u16, String), (u16, String)>;
@@ -126,6 +131,7 @@ impl ChatModel<'_> {
             .map(|(code, text, _)| (code, text))
     }
 
+    #[cfg(test)]
     pub(super) async fn complete_with_usage(
         &self,
         system: &str,
@@ -137,6 +143,7 @@ impl ChatModel<'_> {
             .map(|(code, turn, usage)| (code, turn.text, usage))
     }
 
+    #[cfg(test)]
     pub(super) async fn complete_turn_with_usage(
         &self,
         system: &str,
@@ -185,61 +192,21 @@ impl ChatModel<'_> {
             .await
     }
 
-    pub(super) async fn complete_followup_with_usage(
-        &self,
-        system: &str,
-        turns: &[ChatTurnInput],
-        tail: &str,
-    ) -> DetailedReply {
-        let (wire, patches) = build_provider_turns_borrowed(
-            self.protocol,
-            turns,
-            None,
-            None,
-            !system.is_empty(),
-        );
-        self.send_turns(system, wire, Some(tail), ToolSet::None, ToolChoice::Auto, &[], &patches)
-            .await
-            .map(|(code, turn, usage)| (code, turn.text, usage))
-    }
-
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     async fn send_turns(
         &self,
         system: &str,
-        mut wire: Vec<Value>,
+        wire: Vec<Value>,
         tail: Option<&str>,
         tool_set: ToolSet,
         tool_choice: ToolChoice,
         exchanges: &[ToolExchange],
         patches: &[ImagePatch<'_>],
     ) -> DetailedTurnReply {
-        match self.protocol {
-            ApiProtocol::Anthropic => {
-                self.anthropic(system, wire, tail, tool_set, tool_choice, exchanges, patches)
-                    .await
-            }
-            ApiProtocol::OpenAiCompatible => {
-                if let Some(tail) = tail {
-                    append_followup_tail(self.protocol, &mut wire, tail);
-                }
-                if !exchanges.is_empty() {
-                    tools::append_exchanges(self.protocol, &mut wire, exchanges);
-                }
-                self.openai(system, wire, tool_set, tool_choice, !exchanges.is_empty(), patches)
-                    .await
-            }
-            ApiProtocol::Gemini => {
-                if let Some(tail) = tail {
-                    append_followup_tail(self.protocol, &mut wire, tail);
-                }
-                if !exchanges.is_empty() {
-                    tools::append_exchanges(self.protocol, &mut wire, exchanges);
-                }
-                self.gemini(system, wire, tool_set, tool_choice, !exchanges.is_empty(), patches)
-                    .await
-            }
-        }
+        let payload = self.conversation_payload(system, wire, tail, false, tool_set, tool_choice, exchanges);
+        self.send_with_patches(payload, patches, tool_set, tool_choice, !exchanges.is_empty())
+            .await
     }
 
     pub(super) async fn complete_json(
@@ -272,6 +239,7 @@ impl ChatModel<'_> {
         system: &str,
         input: &str,
         max_tokens: u32,
+        capacity: usize,
     ) -> Option<String> {
         let model = ChatModel {
             effort: ReasoningEffort::Off,
@@ -285,6 +253,9 @@ impl ChatModel<'_> {
         let key = capabilities::key(model.protocol, model.endpoint, model.model);
         let known = capabilities::known(key);
         model.apply_capabilities(&mut payload, &known, ToolSet::None, ToolChoice::Auto, false);
+        if budget::input_units(model.protocol, &payload, 0) + max_tokens as usize > capacity {
+            return None;
+        }
         match model.post(&payload, false, false).await {
             Ok((_, turn, _)) => Some(turn.text),
             Err(AttemptError::Rejected(_, rejection)) => {
@@ -295,22 +266,12 @@ impl ChatModel<'_> {
         }
     }
 
-    pub(super) async fn complete_group_director(&self, system: &str, input: &str) -> Option<String> {
+    pub(super) async fn complete_group_director(&self, system: &str, input: &str, capacity: usize) -> Option<String> {
         debug_assert_eq!(self.effort, ReasoningEffort::Off);
-        self.complete_json_once(system, input, 384).await
+        self.complete_json_once(system, input, 384, capacity).await
     }
 
-    pub(super) async fn complete_group_chat(
-        &self,
-        system: &str,
-        turns: &[ChatTurnInput],
-        context: &str,
-    ) -> DetailedReply {
-        self.complete_group_turn(system, turns, context, ToolSet::None, ToolChoice::Auto, &[])
-            .await
-            .map(|(code, turn, usage)| (code, turn.text, usage))
-    }
-
+    #[cfg(test)]
     pub(super) async fn complete_group_turn(
         &self,
         system: &str,
@@ -342,6 +303,7 @@ impl ChatModel<'_> {
             .await
     }
 
+    #[cfg(test)]
     async fn send_group_chat(
         &self,
         system: &str,
@@ -351,70 +313,87 @@ impl ChatModel<'_> {
         tool_choice: ToolChoice,
         exchanges: &[ToolExchange],
     ) -> DetailedTurnReply {
-        let output_tokens: u32 = if tool_set != ToolSet::None || !exchanges.is_empty() {
-            640
-        } else {
-            384
-        };
-        let reasoning_allowance = match self.effort {
-            ReasoningEffort::Off => 0,
-            ReasoningEffort::Low => 1_024,
-            ReasoningEffort::Medium => 2_048,
-            _ => 4_096,
-        };
-        let (mut wire, patches) = build_provider_turns_borrowed(
+        let (wire, patches) = build_provider_turns_borrowed(
             self.protocol,
             turns,
             None,
             Some(context),
             !system.is_empty(),
         );
+        let payload = self.conversation_payload(system, wire, None, true, tool_set, tool_choice, exchanges);
+        self.send_with_patches(payload, &patches, tool_set, tool_choice, !exchanges.is_empty())
+            .await
+    }
+
+    fn group_output(tool_set: ToolSet, has_tool_history: bool) -> u32 {
+        if tool_set != ToolSet::None || has_tool_history { 640 } else { 384 }
+    }
+
+    fn openai_reasoning_allowance(&self) -> u32 {
+        match self.effort {
+            ReasoningEffort::Off => 0,
+            ReasoningEffort::Low => 1_024,
+            ReasoningEffort::Medium => 2_048,
+            _ => 4_096,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn conversation_payload(
+        &self,
+        system: &str,
+        mut wire: Vec<Value>,
+        followup_tail: Option<&str>,
+        group: bool,
+        tool_set: ToolSet,
+        tool_choice: ToolChoice,
+        exchanges: &[ToolExchange],
+    ) -> Value {
+        let group_output = Self::group_output(tool_set, !exchanges.is_empty());
+        if self.protocol != ApiProtocol::Anthropic {
+            if let Some(tail) = followup_tail {
+                append_followup_tail(self.protocol, &mut wire, tail);
+            }
+            tools::append_exchanges(self.protocol, &mut wire, exchanges);
+        }
         let mut payload = match self.protocol {
             ApiProtocol::OpenAiCompatible => {
-                if !exchanges.is_empty() {
-                    tools::append_exchanges(self.protocol, &mut wire, exchanges);
+                let stream = !group && (super::call::streaming() || self
+                    .reply_targets.is_some_and(|targets| !targets.is_empty()));
+                let mut body = json!({"model": self.model, "messages": openai_messages(system, wire), "stream": stream});
+                if group {
+                    body["max_tokens"] = json!(group_output + self.openai_reasoning_allowance());
                 }
-                json!({
-                    "model": self.model,
-                    "messages": openai_messages(system, wire),
-                    "stream": false,
-                    "max_tokens": output_tokens + reasoning_allowance,
-                })
+                body
             }
             ApiProtocol::Anthropic => {
                 let budget = self.effort.anthropic_budget_tokens();
-                let mut body = anthropic_payload(
-                    self.model,
-                    system,
-                    wire,
-                    output_tokens + budget.unwrap_or_default(),
-                );
-                if !exchanges.is_empty() {
-                    if let Some(messages) = body["messages"].as_array_mut() {
-                        tools::append_exchanges(self.protocol, messages, exchanges);
-                    }
-                }
+                let mut body = if group {
+                    anthropic_payload(self.model, system, wire, group_output + budget.unwrap_or_default())
+                } else {
+                    anthropic_chat_payload(self.model, system, wire, followup_tail)
+                };
+                tools::append_exchanges(self.protocol, body["messages"].as_array_mut().expect("messages array"), exchanges);
                 if let Some(budget) = budget {
                     body["thinking"] = json!({"type":"enabled","budget_tokens":budget});
+                    if !group {
+                        body["max_tokens"] = json!(budget + 2048);
+                    }
                 }
                 body
             }
             ApiProtocol::Gemini => {
-                if !exchanges.is_empty() {
-                    tools::append_exchanges(self.protocol, &mut wire, exchanges);
-                }
                 let mut body = gemini_payload(system, wire);
                 let budget = self.effort.gemini_thinking_budget();
-                body["generationConfig"] = json!({
-                    "maxOutputTokens": output_tokens + budget as u32,
-                    "thinkingConfig": {"thinkingBudget": budget},
-                });
+                body["generationConfig"] = json!({"thinkingConfig": {"thinkingBudget": budget}});
+                if group {
+                    body["generationConfig"]["maxOutputTokens"] = json!(group_output + budget as u32);
+                }
                 body
             }
         };
         tools::apply_tool_config(self.protocol, &mut payload, tool_set, tool_choice);
-        self.send_with_patches(payload, &patches, tool_set, tool_choice, !exchanges.is_empty())
-            .await
+        payload
     }
 
     pub(super) fn accepts_vision(&self) -> bool {
@@ -526,19 +505,31 @@ impl ChatModel<'_> {
 
     async fn send_with_patches(
         &self,
-        mut payload: Value,
+        payload: Value,
         patches: &[ImagePatch<'_>],
         tool_set: ToolSet,
         tool_choice: ToolChoice,
         has_tool_history: bool,
     ) -> DetailedTurnReply {
+        self.send_attempts(payload, has_tool_history, |payload, known| {
+            self.apply_capabilities(payload, known, tool_set, tool_choice, has_tool_history);
+            Ok(Cow::Borrowed(patches))
+        }).await
+    }
+
+    async fn send_attempts<'a>(
+        &self,
+        mut payload: Value,
+        has_tool_history: bool,
+        mut prepare: impl FnMut(&mut Value, &[Rejection]) -> Result<Cow<'a, [ImagePatch<'a>]>, (u16, String)>,
+    ) -> DetailedTurnReply {
         let key = capabilities::key(self.protocol, self.endpoint, self.model);
         let mut known = capabilities::known(key);
+        let mut patches = prepare(&mut payload, &known)?;
         let mut retries = 0;
         loop {
-            self.apply_capabilities(&mut payload, &known, tool_set, tool_choice, has_tool_history);
             let stream = payload["stream"].as_bool() == Some(true);
-            match self.post_with_patches(&payload, patches, stream, retries < MAX_RETRIES).await {
+            match self.post_with_patches(&payload, &patches, stream, retries < MAX_RETRIES).await {
                 Err(AttemptError::Rejected(error, rejection)) => {
                     if has_tool_history
                         && matches!(
@@ -554,10 +545,12 @@ impl ChatModel<'_> {
                     }
                     capabilities::record(key, rejection);
                     known.push(rejection);
+                    patches = prepare(&mut payload, &known)?;
                 }
                 Err(AttemptError::Final((415 | 422 | 501, _))) if stream => {
                     // Retain the older SSE-to-JSON fallback for this request.
                     known.push(Rejection::Streaming);
+                    patches = prepare(&mut payload, &known)?;
                 }
                 Err(AttemptError::Retry(_, after)) if retries < MAX_RETRIES => {
                     let delay = after.unwrap_or(Duration::from_millis(200 << retries));
@@ -591,7 +584,9 @@ impl ChatModel<'_> {
                 arguments.remove("temperature");
             }
         }
-        let streaming_for_tools = payload["stream"].as_bool() == Some(true);
+        let streaming_for_tools = payload["stream"].as_bool() == Some(true)
+            && !known.contains(&Rejection::Streaming)
+            && !Rejection::disables(known, Feature::Stream, false);
         if !has_tool_history && Rejection::disables(known, Feature::Tools, streaming_for_tools) {
             if let Some(obj) = payload.as_object_mut() {
                 obj.remove("tools");
@@ -830,78 +825,6 @@ impl ChatModel<'_> {
         Ok((code, turn, usage))
     }
 
-    async fn openai(
-        &self,
-        system_prompt: &str,
-        wire_messages: Vec<Value>,
-        tool_set: ToolSet,
-        tool_choice: ToolChoice,
-        has_tool_history: bool,
-        patches: &[ImagePatch<'_>],
-    ) -> DetailedTurnReply {
-        let wire_messages = openai_messages(system_prompt, wire_messages);
-        let stream = super::call::streaming() || self
-            .reply_targets
-            .is_some_and(|targets| !targets.is_empty());
-        let mut payload =
-            json!({"model": self.model, "messages": wire_messages, "stream": stream});
-        tools::apply_tool_config(self.protocol, &mut payload, tool_set, tool_choice);
-        self.send_with_patches(payload, patches, tool_set, tool_choice, has_tool_history)
-            .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn anthropic(
-        &self,
-        system_prompt: &str,
-        wire_messages: Vec<Value>,
-        tail: Option<&str>,
-        tool_set: ToolSet,
-        tool_choice: ToolChoice,
-        exchanges: &[ToolExchange],
-        patches: &[ImagePatch<'_>],
-    ) -> DetailedTurnReply {
-        let (model, effort) = (self.model, self.effort);
-
-        let mut payload =
-            anthropic_chat_payload(model, system_prompt, wire_messages, tail);
-        if !exchanges.is_empty() {
-            if let Some(messages) = payload["messages"].as_array_mut() {
-                tools::append_exchanges(self.protocol, messages, exchanges);
-            }
-        }
-        tools::apply_tool_config(self.protocol, &mut payload, tool_set, tool_choice);
-        if let Some(budget) = effort.anthropic_budget_tokens() {
-            payload["thinking"] = json!({
-                "type": "enabled",
-                "budget_tokens": budget
-            });
-            payload["max_tokens"] = json!(budget + 2048);
-        }
-
-        self.send_with_patches(payload, patches, tool_set, tool_choice, !exchanges.is_empty())
-            .await
-    }
-
-    async fn gemini(
-        &self,
-        system_prompt: &str,
-        contents: Vec<Value>,
-        tool_set: ToolSet,
-        tool_choice: ToolChoice,
-        has_tool_history: bool,
-        patches: &[ImagePatch<'_>],
-    ) -> DetailedTurnReply {
-        let effort = self.effort;
-
-        let mut payload = gemini_payload(system_prompt, contents);
-        tools::apply_tool_config(self.protocol, &mut payload, tool_set, tool_choice);
-        payload["generationConfig"] =
-            json!({"thinkingConfig": {"thinkingBudget": effort.gemini_thinking_budget()}});
-
-        self.send_with_patches(payload, patches, tool_set, tool_choice, has_tool_history)
-            .await
-    }
 }
 
 pub(super) fn tool_fallback_hint(tool_set: ToolSet) -> Option<&'static str> {
@@ -909,6 +832,12 @@ pub(super) fn tool_fallback_hint(tool_set: ToolSet) -> Option<&'static str> {
         ToolSet::None => None,
         ToolSet::WebOnly => Some(
             "[[LUNA_TOOL_FALLBACK:当前模型不支持工具调用。需要联网查公开信息时可单发 [[WEB_SEARCH:公开实体与限定]]。]]",
+        ),
+        ToolSet::MemoryOnly => Some(
+            "[[LUNA_TOOL_FALLBACK:当前模型不支持工具调用。需要核对本地旧聊原话时可单发 [[MEM_SEARCH:关键词]] 或 [[MEM_SEARCH:关键词|起始日期|结束日期]]。]]",
+        ),
+        ToolSet::GroupMemoryOnly => Some(
+            "[[LUNA_TOOL_FALLBACK:当前模型不支持工具调用。需要核对本群旧聊原话时可单发 [[MEM_SEARCH:关键词]] 或 [[MEM_SEARCH:关键词|起始日期|结束日期]]。]]",
         ),
         ToolSet::WebAndMemory => Some(
             "[[LUNA_TOOL_FALLBACK:当前模型不支持工具调用。需要联网查公开信息时可单发 [[WEB_SEARCH:公开实体与限定]]；需要核对本地旧聊原话时可单发 [[MEM_SEARCH:关键词]] 或 [[MEM_SEARCH:关键词|起始日期|结束日期]]。]]",

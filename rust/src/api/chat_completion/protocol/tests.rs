@@ -117,7 +117,7 @@ fn response(status: u16, chunks: &[&[u8]]) -> Vec<u8> {
     wire
 }
 
-async fn read_request(reader: &mut BufReader<tokio::net::TcpStream>) -> Value {
+async fn read_request(reader: &mut BufReader<tokio::net::TcpStream>) -> (Value, usize) {
     let mut length = None;
     let mut line = String::new();
     loop {
@@ -132,12 +132,12 @@ async fn read_request(reader: &mut BufReader<tokio::net::TcpStream>) -> Value {
     }
     let mut payload = vec![0; length.unwrap()];
     reader.read_exact(&mut payload).await.unwrap();
-    serde_json::from_slice(&payload).unwrap()
+    (serde_json::from_slice(&payload).unwrap(), payload.len())
 }
 
 async fn provider_fixture(
     responses: Vec<Vec<u8>>,
-) -> (String, tokio::task::JoinHandle<Vec<(Instant, Value)>>) {
+) -> (String, tokio::task::JoinHandle<Vec<(Instant, Value, usize)>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
@@ -145,7 +145,8 @@ async fn provider_fixture(
         for wire in responses {
             let (socket, _) = listener.accept().await.unwrap();
             let mut reader = BufReader::new(socket);
-            requests.push((Instant::now(), read_request(&mut reader).await));
+            let (payload, bytes) = read_request(&mut reader).await;
+            requests.push((Instant::now(), payload, bytes));
             reader.get_mut().write_all(&wire).await.unwrap();
         }
         requests
@@ -193,7 +194,7 @@ async fn provider_exchange(
         requests
             .unwrap()
             .into_iter()
-            .map(|(_, request)| request)
+            .map(|(_, request, _)| request)
             .collect(),
     )
 }
@@ -317,7 +318,7 @@ async fn optional_json_completion_has_one_turn_and_never_retries_a_rate_limit() 
         prompt_cache_key: None,
     };
     let (reply, requests) = tokio::time::timeout(Duration::from_secs(1), async {
-        tokio::join!(model.complete_json_once("split", r#"["source"]"#, 200), server)
+        tokio::join!(model.complete_json_once("split", r#"["source"]"#, 200, 8192), server)
     })
     .await
     .expect("auxiliary request must skip Retry-After and return immediately");
@@ -378,7 +379,7 @@ async fn complete_json_once_forces_non_thinking_across_protocols() {
             prompt_cache_key: None,
         };
         let (reply, requests) = tokio::time::timeout(Duration::from_secs(1), async {
-            tokio::join!(model.complete_json_once("split", r#"["source"]"#, 256), server)
+            tokio::join!(model.complete_json_once("split", r#"["source"]"#, 256, 8192), server)
         })
         .await
         .expect("complete_json_once must finish quickly");
@@ -1523,3 +1524,5 @@ async fn unsupported_native_tools_auto_downgrade_and_cache_across_protocols() {
         assert!(requests[2].1.get("tools").is_none(), "{protocol:?}");
     }
 }
+
+mod budget;

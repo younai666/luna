@@ -165,6 +165,19 @@ fn group_recall_only_matches_the_projection_of_live_dm_facts() {
     );
     assert!(group_recall(&store, "排除项").observations.is_empty());
     assert!(group_recall(&store, "").observations.is_empty());
+    let lookup = || store.read_with(|db| {
+        MemorySearch::parse("竹笛").unwrap().for_group("river".into()).lookup(db, CARD, TODAY, NOW)
+    }).unwrap();
+    assert!(lookup().iter().any(|line| line.contains("用户在学竹笛")));
+    let audience = |groups: &[String]| store.write_with(|tx| {
+        crate::api::character_memory::share(tx, CARD, "safe", "用户在学竹笛", groups)
+    }).unwrap();
+    audience(&[]);
+    let revoked = group_recall(&store, "竹笛");
+    assert!(revoked.observations.is_empty() && lookup().is_empty());
+    assert_eq!(revoked.recent_daily, ["用户常遛小狗"]);
+    audience(&["river".into()]);
+    assert_eq!(group_recall(&store, "竹笛").observations, ["用户在学竹笛"]);
     store
         .write_with(|db| {
             db.execute(

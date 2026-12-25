@@ -12,7 +12,7 @@ use tokio::time::{error::Elapsed, timeout};
 use zeroize::Zeroizing;
 
 use super::{
-    complete_native_routed_fields, decode_context, directives, encode_context, message_flow,
+    complete_native_routed_fields, decode_context, directives, message_flow,
     parse_model_reply, protocol, search_grounding, segmentation, turn_context, ChatTurnInput,
     ImageGenDirectiveDto, SearchTarget, LOCAL_COMPLETION_DEADLINE,
 };
@@ -34,6 +34,7 @@ pub(crate) struct GroupProvider {
     model: String,
     secret: Zeroizing<String>,
     effort: ReasoningEffort,
+    capacity: usize,
 }
 
 impl GroupProvider {
@@ -45,15 +46,17 @@ impl GroupProvider {
             &config.primary_model,
             secret,
             config.reasoning_effort,
+            config.context_length as usize,
         )
     }
 
-    pub(crate) fn new(
+    fn new(
         protocol: ApiProtocol,
         url: String,
         model: &str,
         secret: Zeroizing<String>,
         effort: ReasoningEffort,
+        capacity: usize,
     ) -> Option<Self> {
         let model = sanitize_model_id(model);
         if model.is_empty() || secret.trim().is_empty() {
@@ -69,6 +72,7 @@ impl GroupProvider {
             model,
             secret,
             effort,
+            capacity,
         })
     }
 
@@ -123,26 +127,11 @@ impl GroupProvider {
         timeout(budget, operation).await
     }
 
-    async fn complete_chat(
-        &self,
-        system: &str,
-        turns: &[ChatTurnInput],
-        tail: &str,
-        cache_key: &str,
-        budget: Duration,
-    ) -> Result<protocol::DetailedReply, Elapsed> {
-        self.request(
-            budget,
-            self.model(self.effort, Some(cache_key)).complete_group_chat(system, turns, tail),
-        )
-        .await
-    }
-
     async fn complete_chat_turn(
         &self,
         system: &str,
         turns: &[ChatTurnInput],
-        tail: &str,
+        fields: Option<turn_context::ContextFields>,
         cache_key: &str,
         budget: Duration,
         tool_set: protocol::ToolSet,
@@ -152,7 +141,19 @@ impl GroupProvider {
         self.request(
             budget,
             self.model(self.effort, Some(cache_key))
-                .complete_group_turn(system, turns, tail, tool_set, tool_choice, exchanges),
+                .complete_bounded_turn(
+                    system,
+                    turns,
+                    protocol::BoundedChat {
+                        fields,
+                        retained_start: 0,
+                        capacity: self.capacity,
+                        mode: protocol::ChatMode::Group,
+                    },
+                    tool_set,
+                    tool_choice,
+                    exchanges,
+                ),
         )
         .await
     }
@@ -160,7 +161,7 @@ impl GroupProvider {
     pub(crate) async fn direct(&self, system: &str, input: &str) -> Option<String> {
         let _permit = self.acquire().await;
         self.model(ReasoningEffort::Off, None)
-            .complete_group_director(system, input)
+            .complete_group_director(system, input, self.capacity)
             .await
     }
 
@@ -179,7 +180,7 @@ impl GroupProvider {
         let current = current_owned.as_deref().unwrap_or("");
         let cache_key = super::protocol::stable_cache_key(&format!("group:{group_id}:{card_id}"));
         let memory = DialogueContext::default();
-        let initial_fields = decode_context(tail);
+        let initial_fields = Some(decode_context(tail)?);
         let deadline = std::time::Instant::now() + budget;
         let search_group_id = group_id.to_owned();
         let search_card_id = card_id.to_owned();
@@ -218,7 +219,6 @@ impl GroupProvider {
              tool_choice: protocol::ToolChoice,
              exchanges: Vec<protocol::ToolExchange>| {
                 let cache_key = cache_key.as_str();
-                let encoded = note.and_then(encode_context);
                 async move {
                     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                     if remaining.is_zero() {
@@ -228,7 +228,7 @@ impl GroupProvider {
                     self.complete_chat_turn(
                         system,
                         turns,
-                        encoded.as_deref().unwrap_or(tail),
+                        note,
                         cache_key,
                         remaining,
                         active_tools,
@@ -259,11 +259,20 @@ impl GroupProvider {
     ) -> Option<String> {
         let cache_key = super::protocol::stable_cache_key(&format!("group:{group_id}:{card_id}"));
         // A background wave has no human query authorizing W1 search.
-        self.complete_chat(system, turns, tail, &cache_key, budget)
+        self.complete_chat_turn(
+            system,
+            turns,
+            Some(decode_context(tail)?),
+            &cache_key,
+            budget,
+            protocol::ToolSet::None,
+            protocol::ToolChoice::Auto,
+            &[],
+        )
             .await
             .ok()?
             .ok()
-            .map(|(_, text, _)| text)
+            .map(|(_, turn, _)| turn.text)
     }
 }
 
@@ -500,6 +509,7 @@ mod tests {
             model,
             Zeroizing::new(secret.into()),
             ReasoningEffort::Low,
+            8192,
         )
     }
 

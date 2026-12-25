@@ -3,6 +3,9 @@ use super::routing::*;
 use super::*;
 use crate::api::provider_config::ApiProtocol;
 
+#[path = "search_grounding/replay_tests.rs"]
+mod search_replay;
+
 fn plain_turn(role: impl Into<String>, content: impl Into<String>) -> ChatTurnInput {
     ChatTurnInput {
         role: role.into(),
@@ -504,7 +507,7 @@ where
 {
     let fields = note.as_deref().and_then(decode_context);
     complete_native_routed_fields(
-        lookup,
+        lookup.map(search_grounding::NativeLookup::Public),
         fields,
         english,
         protocol::ToolSet::None,
@@ -784,6 +787,73 @@ async fn memory_search_uses_one_tail_retry_even_when_the_model_repeats_it() {
         sanitize_assistant_history_content(&reply.unwrap().1),
         "是在海边。"
     );
+}
+
+#[tokio::test]
+async fn mixed_preflight_keeps_local_memory_available() {
+    use std::cell::Cell;
+    use std::future::ready;
+
+    let current = "对照上次说好的预算，联网查一下苏州博物馆最新票价";
+    let turns = [plain_turn("user", current)];
+    let rounds = Cell::new(0);
+    let web_calls = Cell::new(0);
+    let memory_calls = Cell::new(0);
+    let (reply, used_web) = complete_native_routed_fields(
+        search_grounding::plan_preflight_for_tools(&turns, current),
+        None,
+        false,
+        protocol::ToolSet::WebAndMemory,
+        |_, _| panic!("prefetched turn must not authorize more web searches"),
+        |_| panic!("prefetched turn must not authorize reading URLs"),
+        None::<fn(&str) -> Option<Lookup>>,
+        Some(|_: MemorySearch| {
+            memory_calls.set(memory_calls.get() + 1);
+            ready(Some(vec!["[ref: msg:fixture:5] 2026-12-23 · 对方说「预算 BUDGET-J7」".into()]))
+        }),
+        |fields, tools, choice, exchanges| {
+            let round = rounds.replace(rounds.get() + 1);
+            let fields = fields.unwrap();
+            let evidence = fields["turn"]["search_results"].as_str().unwrap();
+            assert!(evidence.contains("TICKET-P6"));
+            let reply = if round == 0 {
+                assert_eq!(tools, protocol::ToolSet::MemoryOnly);
+                assert_eq!(choice, protocol::ToolChoice::Auto, "preflight disables the required memory tool");
+                protocol::ModelTurn {
+                    text: String::new(),
+                    tool_calls: vec![protocol::NativeToolCall {
+                        id: "budget-1".into(),
+                        provider_id: None,
+                        name: "memory_search".into(),
+                        arguments: serde_json::json!({"keyword":"预算"}),
+                    }],
+                    raw_assistant_turn: None,
+                }
+            } else {
+                assert_eq!(exchanges.len(), 1);
+                assert_eq!(exchanges[0].results[0].call_id, "budget-1");
+                assert!(exchanges[0].results[0].content.contains("BUDGET-J7"));
+                protocol::ModelTurn::text_only("已对照约定和公开票价。".into())
+            };
+            ready(Ok((200, reply, None)))
+        },
+        |target| {
+            web_calls.set(web_calls.get() + 1);
+            let terms = target.label().strip_prefix("苏州博物馆最新票价").unwrap();
+            assert!(terms.is_empty() || terms.trim() == &current_date_ymd()[..4]);
+            ready(vec![WebSearchHit {
+                title: "苏州博物馆最新票价".into(),
+                snippet: "公开票价 TICKET-P6".into(),
+                url: "https://example.org/ticket".into(),
+                pub_date: None,
+                source: "test",
+            }])
+        },
+    )
+    .await;
+    assert!(used_web);
+    assert_eq!(reply.unwrap().1, "已对照约定和公开票价。");
+    assert_eq!((web_calls.get(), memory_calls.get(), rounds.get()), (1, 1, 2));
 }
 
 #[tokio::test]

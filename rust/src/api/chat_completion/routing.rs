@@ -17,6 +17,7 @@ pub(crate) const GROUP_WEB_SEARCH_GUIDANCE: &str = r#"<web_search>
 pub(super) const LOCAL_COMPLETION_DEADLINE: (u16, &str) = (0, "群聊模型请求超时");
 const MAX_TOOL_ROUNDS: usize = 2;
 const MAX_TOOL_CALLS_PER_ROUND: usize = 3;
+const MEMORY_SEARCH_DONE: &str = "本轮直接按能对上的原话接话，未查到则直说，不编造。";
 
 fn put_turn_field(
     fields: &mut turn_context::ContextFields,
@@ -32,6 +33,19 @@ fn put_turn_field(
     } else {
         fields.insert(key.to_owned(), value);
     }
+}
+
+fn put_text_weather_action(fields: &mut turn_context::ContextFields, may_lookup: bool) {
+    fields.remove("tool_fallback");
+    if let Some(turn) = fields.get_mut("turn").and_then(serde_json::Value::as_object_mut) {
+        turn.remove("tool_fallback");
+    }
+    let action = if may_lookup {
+        "只在原话明确指向一座公开城市时，用 [[WEB_SEARCH:城市 天气]] 查询。地点仍不明确就先问城市。"
+    } else {
+        "结合本轮的原话和天气工具结果直接回答。缺少可靠预报时说明缺口，地点仍有歧义时先确认城市。"
+    };
+    put_turn_field(fields, "search_action", action.into());
 }
 
 /// Recovers tool calls emitted as literal `<tool_call>{...}</tool_call>` text
@@ -143,7 +157,7 @@ pub(super) fn parse_memory_search_tool_args(args: &serde_json::Value) -> Option<
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn complete_native_routed_fields<C, S, M>(
-    preflight: Option<Lookup>,
+    preflight: Option<search_grounding::NativeLookup>,
     fields: Option<turn_context::ContextFields>,
     english: bool,
     tool_set: protocol::ToolSet,
@@ -164,39 +178,72 @@ where
     S: Future<Output = Vec<WebSearchHit>> + Send,
     M: Future<Output = Option<Vec<String>>> + Send,
 {
-    // Fast-path preflight (explicit search commands or pasted public HTTPS links)
-    // avoids an extra LLM round-trip while keeping grounding semantics intact.
-    if let Some(lookup) = preflight {
-        return finish_preflight_lookup(
-            lookup,
-            fields,
-            english,
-            |updated| {
-                let fut = complete(
-                    updated,
-                    tool_set,
-                    protocol::ToolChoice::None,
-                    Vec::new(),
-                );
-                async move {
-                    fut.await
-                        .map(|(status, turn, usage)| (status, turn.text, usage))
-                }
-            },
-            search,
-        )
-        .await;
+    use search_grounding::{NativeLookup, ToolDecision};
+
+    let mut active_fields = fields;
+    let mut prefetched = None;
+    let weather_from_memory = matches!(preflight, Some(NativeLookup::WeatherFromMemory));
+    let (lookup, local_only) = match preflight {
+        Some(NativeLookup::Public(lookup)) => (Some(lookup), false),
+        Some(NativeLookup::PublicThenMemory(lookup)) => (Some(lookup), true),
+        Some(NativeLookup::MemoryOnly) => (None, true),
+        _ => (None, false),
+    };
+    if let Some(lookup) = lookup {
+        let (updated, outcome) = prefetch_lookup(lookup, active_fields, &search).await;
+        if !local_only || !tool_set.allows_memory() || local_search.is_none() {
+            let reply = complete(
+                Some(updated),
+                tool_set,
+                protocol::ToolChoice::None,
+                Vec::new(),
+            )
+            .await
+            .map(|(status, turn, usage)| (status, turn.text, usage));
+            return finish_preflight_reply(reply, outcome, english);
+        }
+        active_fields = Some(updated);
+        prefetched = Some(outcome);
     }
+    let tool_set = if local_only { tool_set.memory_only() } else { tool_set };
+    if weather_from_memory {
+        put_turn_field(
+            active_fields.get_or_insert_with(Default::default),
+            "search_action",
+            "先从对话和已有记忆确认对方说的公开城市，缺线索才检索本地原话。地点仍不明确就先问城市。".into(),
+        );
+    }
+    let mut weather_attempted = false;
+    let mut authorize_web_tool = |args: &serde_json::Value, taint: &search_grounding::MemoryTaintContext| {
+        if local_only {
+            return ToolDecision::Blocked("本轮只需检索本地聊天原话。");
+        }
+        let decision = authorize_web_tool(args, taint);
+        if weather_from_memory && matches!(decision, ToolDecision::Run(_))
+            && std::mem::replace(&mut weather_attempted, true)
+        {
+            return ToolDecision::Blocked("本轮已查询天气，请按现有结果回答。");
+        }
+        decision
+    };
+    let authorize_url_tool = |args: &serde_json::Value| {
+        if local_only || weather_from_memory {
+            ToolDecision::Blocked("本轮无需网页正文。")
+        } else {
+            authorize_url_tool(args)
+        }
+    };
 
     let mut exchanges: Vec<protocol::ToolExchange> = Vec::new();
     let mut used_web_search = false;
     let mut memory_search_calls: usize = 0;
     let mut memory_taint = search_grounding::MemoryTaintContext::default();
-    let mut active_fields = fields;
     let mut silent_drop_retried = false;
     let mut text_tool_recovered = false;
+    let mut awaiting_weather_after_text_recall = false;
+    let mut round = 0;
 
-    for round in 0..=MAX_TOOL_ROUNDS {
+    while round <= MAX_TOOL_ROUNDS {
         let (active_tools, tool_choice) = if text_tool_recovered
             || (silent_drop_retried && exchanges.is_empty())
         {
@@ -212,32 +259,54 @@ where
         };
         let reply = complete(active_fields.clone(), active_tools, tool_choice, exchanges.clone()).await;
         let Ok((status, turn, usage)) = reply else {
-            return (Err(reply.unwrap_err()), used_web_search);
+            return (Err(reply.unwrap_err()), used_web_search || prefetched.is_some_and(PreflightOutcome::reported));
         };
 
         // Recover literal `<tool_call>{...}</tool_call>` blocks emitted in text by
         // relays that fail to parse structured tool_calls. Never fabricate fake
         // ToolExchanges (which trigger HTTP 400 across OpenAI/Anthropic/Gemini);
         // instead aggregate results into Depth-0 turn fields and finish without tools.
-        let recovered_calls = if !turn.has_tool_calls()
+        let mut recovered_calls = if !turn.has_tool_calls()
             && round < MAX_TOOL_ROUNDS
             && tool_set != protocol::ToolSet::None
             && exchanges.is_empty()
-            && !text_tool_recovered
+            && (!text_tool_recovered || awaiting_weather_after_text_recall)
         {
-            extract_text_tool_calls(&turn.text)
+            let calls = extract_text_tool_calls(&turn.text);
+            if calls.is_empty() && weather_from_memory {
+                let parsed = parse_model_reply(&turn.text);
+                parsed.web_search_query
+                    .filter(|_| awaiting_weather_after_text_recall || parsed.memory_search.is_none())
+                    .map(|query| protocol::NativeToolCall {
+                        id: "text_call_1".to_owned(),
+                        provider_id: None,
+                        name: "web_search".to_owned(),
+                        arguments: serde_json::json!({"query": query, "category": "weather"}),
+                    })
+                    .into_iter()
+                    .collect()
+            } else {
+                calls
+            }
         } else {
             Vec::new()
         };
+        if local_only {
+            recovered_calls.retain(|call| call.name == "memory_search");
+        } else if awaiting_weather_after_text_recall {
+            recovered_calls.retain(|call| call.name == "web_search");
+        }
 
         if !recovered_calls.is_empty() {
             let mut tail = active_fields.unwrap_or_default();
             let mut web_results = Vec::new();
             let mut memory_results = Vec::new();
+            let mut ran_web_search = false;
             for call in recovered_calls.into_iter().take(MAX_TOOL_CALLS_PER_ROUND) {
                 match call.name.as_str() {
                     "web_search" => match authorize_web_tool(&call.arguments, &memory_taint) {
                         search_grounding::ToolDecision::Run(target) => {
+                            ran_web_search = true;
                             let hits = search(target.clone()).await;
                             let content = if hits.is_empty() {
                                 "未检索到可靠公开结果。请直接用自己的话自然说明未能核实，不要编造事实或来源。".to_owned()
@@ -309,20 +378,29 @@ where
                     web_results.join("\n\n---\n\n").into(),
                 );
             }
+            awaiting_weather_after_text_recall = weather_from_memory
+                && !ran_web_search
+                && !memory_taint.memory_lines.is_empty()
+                && round + 1 < MAX_TOOL_ROUNDS;
             if !memory_results.is_empty() {
                 put_turn_field(
                     &mut tail,
                     "memory_search_results",
                     serde_json::json!(memory_results),
                 );
+            }
+            if weather_from_memory {
+                put_text_weather_action(&mut tail, awaiting_weather_after_text_recall);
+            } else if !memory_results.is_empty() {
                 put_turn_field(
                     &mut tail,
                     "memory_search_done",
-                    "本轮直接按能对上的原话接话，未查到则直说，不编造。".into(),
+                    MEMORY_SEARCH_DONE.into(),
                 );
             }
             active_fields = Some(tail);
             text_tool_recovered = true;
+            round += 1;
             continue;
         }
 
@@ -428,6 +506,7 @@ where
                 assistant_turn,
                 results,
             });
+            round += 1;
             continue;
         }
 
@@ -446,11 +525,20 @@ where
                 };
                 let mut tail = active_fields.unwrap_or_default();
                 put_turn_field(&mut tail, "memory_search_results", serde_json::json!(found));
-                put_turn_field(
-                    &mut tail,
-                    "memory_search_done",
-                    "本轮直接按能对上的原话接话，未查到则直说，不编造。".into(),
-                );
+                if let Some(lines) = found.filter(|lines| {
+                    weather_from_memory && round + 1 < MAX_TOOL_ROUNDS && !lines.is_empty()
+                }) {
+                    memory_taint.tainted = true;
+                    memory_taint.memory_lines = lines;
+                    memory_search_calls += 1;
+                    put_text_weather_action(&mut tail, true);
+                    active_fields = Some(tail);
+                    text_tool_recovered = true;
+                    awaiting_weather_after_text_recall = true;
+                    round += 1;
+                    continue;
+                }
+                put_turn_field(&mut tail, "memory_search_done", MEMORY_SEARCH_DONE.into());
                 let final_reply = complete(
                     Some(tail),
                     protocol::ToolSet::None,
@@ -474,14 +562,14 @@ where
                             )
                         }
                     });
-                return (final_reply, false);
+                return (final_reply, used_web_search || prefetched.is_some_and(PreflightOutcome::reported));
             }
             // Unlike the legacy strict zero-text gate, honor a well-formed
             // `[[WEB_SEARCH:...]]` fallback even if the model added brief filler text.
             let lower = turn.text.to_ascii_lowercase();
             let wants_text_web = parsed.web_search_query.is_some()
                 || (!parsed.has_delivery() && (lower.contains("web_") || lower.contains("web search")));
-            if wants_text_web {
+            if wants_text_web && !local_only {
                 if let Some(ref route) = route_text_directive {
                     match parsed.web_search_query.as_deref().and_then(route) {
                         Some(lookup) => {
@@ -535,21 +623,22 @@ where
                     let mut retry_fields = active_fields.unwrap_or_default();
                     put_turn_field(&mut retry_fields, "tool_fallback", hint.into());
                     active_fields = Some(retry_fields);
+                    // A weather retry without tool support can still need both tool steps.
+                    round += usize::from(!weather_from_memory);
                     continue;
                 }
             }
         }
 
+        if let Some(outcome) = prefetched {
+            return finish_preflight_reply(Ok((status, turn.text, usage)), outcome, english);
+        }
         if parse_model_reply(&turn.text).has_delivery() {
             return (Ok((status, turn.text, usage)), used_web_search);
         }
         if !exchanges.is_empty() || text_tool_recovered {
             let fallback = if used_web_search {
-                if english {
-                    "I'm not sure about the details."
-                } else {
-                    "有一点线索，但还不能确认具体是怎么回事。"
-                }
+                uncertain_search_reply(english)
             } else if memory_search_calls > 0 {
                 if english {
                     "I can't quite remember."
@@ -572,6 +661,114 @@ where
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreflightOutcome {
+    Hit,
+    ExplicitMiss,
+    SilentMiss,
+    MissingSubject,
+}
+
+fn uncertain_search_reply(english: bool) -> &'static str {
+    if english {
+        "I'm not sure about the details."
+    } else {
+        "有一点线索，但还不能确认具体是怎么回事。"
+    }
+}
+
+impl PreflightOutcome {
+    fn reported(self) -> bool {
+        self != Self::SilentMiss
+    }
+
+    fn fallback(self, english: bool) -> Option<&'static str> {
+        match (self, english) {
+            (Self::Hit, _) => Some(uncertain_search_reply(english)),
+            (Self::ExplicitMiss, true) => Some("I couldn't verify that."),
+            (Self::ExplicitMiss, false) => Some("我没查到可靠结果。"),
+            (Self::MissingSubject, true) => Some("What should I look up?"),
+            (Self::MissingSubject, false) => Some("你想查哪一件事？"),
+            (Self::SilentMiss, _) => None,
+        }
+    }
+}
+
+async fn prefetch_lookup<S>(
+    lookup: Lookup,
+    fields: Option<turn_context::ContextFields>,
+    search: impl Fn(SearchTarget) -> S,
+) -> (turn_context::ContextFields, PreflightOutcome)
+where
+    S: Future<Output = Vec<WebSearchHit>> + Send,
+{
+    let (query, explicit) = match lookup {
+        Lookup::Explicit(query) => (Some(SearchTarget::Query(query)), true),
+        Lookup::Automatic(query) => (Some(SearchTarget::Query(query)), false),
+        Lookup::Article(url) => (Some(SearchTarget::Article(url)), false),
+        Lookup::MissingSubject => (None, true),
+    };
+    let (field, value, outcome) = if let Some(target) = query {
+        let hits = search(target.clone()).await;
+        if hits.is_empty() {
+            if !explicit {
+                let mut tail = fields.unwrap_or_default();
+                put_turn_field(&mut tail, "search_action", SILENT_SEARCH_CONTINUATION.into());
+                return (tail, PreflightOutcome::SilentMiss);
+            }
+            (
+                "search_outcome",
+                EXPLICIT_SEARCH_MISS.to_owned(),
+                PreflightOutcome::ExplicitMiss,
+            )
+        } else {
+            let query = match &target {
+                SearchTarget::Query(query) => Some(query),
+                SearchTarget::Article(_) => None,
+            };
+            let evidence = format_silent_search_context(target.label(), query, &hits);
+            (
+                "search_results",
+                evidence,
+                PreflightOutcome::Hit,
+            )
+        }
+    } else {
+        (
+            "search_outcome",
+            SEARCH_NEEDS_SUBJECT.to_owned(),
+            PreflightOutcome::MissingSubject,
+        )
+    };
+
+    let mut grounded = fields.unwrap_or_default();
+    turn_context::remove_recall_option(&mut grounded);
+    put_turn_field(&mut grounded, field, value.into());
+    (grounded, outcome)
+}
+
+fn finish_preflight_reply(
+    reply: protocol::DetailedReply,
+    outcome: PreflightOutcome,
+    english: bool,
+) -> (protocol::DetailedReply, bool) {
+    let Some(fallback) = outcome.fallback(english) else {
+        return (reply, false);
+    };
+    let reply = reply.map(|(status, output, usage)| {
+        let parsed = parse_model_reply(&output);
+        if parsed.has_visible_text()
+            || outcome == PreflightOutcome::Hit
+                && (parsed.reaction_emoji.is_some() || parsed.sticker_keyword.is_some())
+        {
+            (status, output, usage)
+        } else {
+            (status, fallback.into(), usage)
+        }
+    });
+    (reply, true)
+}
+
 async fn finish_preflight_lookup<C, S>(
     lookup: Lookup,
     fields: Option<turn_context::ContextFields>,
@@ -583,73 +780,6 @@ where
     C: Future<Output = protocol::DetailedReply> + Send,
     S: Future<Output = Vec<WebSearchHit>> + Send,
 {
-    let (query, explicit) = match lookup {
-        Lookup::Explicit(query) => (Some(SearchTarget::Query(query)), true),
-        Lookup::Automatic(query) => (Some(SearchTarget::Query(query)), false),
-        Lookup::Article(url) => (Some(SearchTarget::Article(url)), false),
-        Lookup::MissingSubject => (None, true),
-    };
-    let (field, value, fallback) = if let Some(target) = query {
-        let hits = search(target.clone()).await;
-        if hits.is_empty() {
-            if !explicit {
-                let mut tail = fields.unwrap_or_default();
-                put_turn_field(&mut tail, "search_action", SILENT_SEARCH_CONTINUATION.into());
-                return (complete(Some(tail)).await, false);
-            }
-            (
-                "search_outcome",
-                EXPLICIT_SEARCH_MISS.to_owned(),
-                if english {
-                    "I couldn't verify that."
-                } else {
-                    "我没查到可靠结果。"
-                },
-            )
-        } else {
-            let query = match &target {
-                SearchTarget::Query(query) => Some(query),
-                SearchTarget::Article(_) => None,
-            };
-            let evidence = format_silent_search_context(target.label(), query, &hits);
-            (
-                "search_results",
-                evidence,
-                if english {
-                    "I'm not sure about the details."
-                } else {
-                    "有一点线索，但还不能确认具体是怎么回事。"
-                },
-            )
-        }
-    } else {
-        (
-            "search_outcome",
-            SEARCH_NEEDS_SUBJECT.to_owned(),
-            if english {
-                "What should I look up?"
-            } else {
-                "你想查哪一件事？"
-            },
-        )
-    };
-
-    let mut grounded = fields.unwrap_or_default();
-    turn_context::remove_recall_option(&mut grounded);
-    put_turn_field(&mut grounded, field, value.into());
-    let result = match complete(Some(grounded)).await {
-        Ok((status, output, usage)) => {
-            let parsed = parse_model_reply(&output);
-            if parsed.has_visible_text()
-                || field == "search_results"
-                    && (parsed.reaction_emoji.is_some() || parsed.sticker_keyword.is_some())
-            {
-                Ok((status, output, usage))
-            } else {
-                Ok((status, fallback.into(), usage))
-            }
-        }
-        Err(error) => Err(error),
-    };
-    (result, true)
+    let (updated, outcome) = prefetch_lookup(lookup, fields, search).await;
+    finish_preflight_reply(complete(Some(updated)).await, outcome, english)
 }

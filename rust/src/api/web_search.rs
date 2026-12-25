@@ -66,7 +66,8 @@ use transport::{
     fetch_bounded_text, fetch_text, is_public_https, APP_UA, BROWSER_UA, MAX_BAIDU_BODY_BYTES,
 };
 pub(crate) use weather::{
-    asks_for_weather, contains_detailed_location, has_known_weather_place, public_weather_place,
+    asks_for_weather, contains_detailed_location, contains_other_weather_city,
+    has_known_weather_place, public_weather_place,
 };
 
 const MAX_ARTICLE_CHARS: usize = 1_400;

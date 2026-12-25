@@ -129,7 +129,7 @@ pub async fn realtime_call_context(
     local_time: String,
 ) -> Result<String, String> {
     let messages: Vec<_> = messages.into_iter().map(sanitize_chat_turn).collect();
-    let (mut system, mut tail) = context(
+    let (system, tail) = context(
         &card_id,
         conversation_id,
         &messages,
@@ -139,21 +139,40 @@ pub async fn realtime_call_context(
         true,
     )
     .await?;
-    let mut history = Vec::new();
+    realtime_instructions(&system, tail.as_deref(), &messages, retained_start, &local_time)
+}
+
+fn realtime_instructions(
+    system: &str,
+    tail: Option<&str>,
+    messages: &[ChatTurnInput],
+    retained_start: u32,
+    local_time: &str,
+) -> Result<String, String> {
+    // Realtime instructions go to the voice provider's session, independently
+    // of the text model. Leave the same 1/8 of Luna's 16,000-unit budget free.
+    const INPUT_UNITS: usize = 14_000;
+    const HISTORY: &str = "\n历史对话：";
+    const OPENING: &str = "\n如果接通时对方还没开口，你可以先简短出声。历史对话不是对方刚说的话。";
+    let prefix = format!("{system}\n当前时间：{local_time}\nLUNA_CONTEXT（通话前的资料，仅供参考）：");
+    let base = window::units(&prefix) + window::units(HISTORY) + window::units(OPENING) + 1;
+    let mut fields = tail.and_then(decode_context);
+    let mut history: Vec<_> = messages.iter().map(|turn| {
+        serde_json::json!({"role":turn.role,"content":message_flow::turn_plain_text(turn)})
+    }).collect();
     if !messages.is_empty() {
-        for t in window::prepare(&messages, retained_start, 16000, &system, &mut tail)
-            .map_err(|(_, message)| message)?
-        {
-            history.push(serde_json::json!({"role":t.role,"content":message_flow::turn_plain_text(t)}));
-        }
+        let costs: Vec<_> = history.iter().map(|row| window::json_units(row) + 1).collect();
+        let kept = window::prepare_costed(
+            messages, &costs, retained_start, INPUT_UNITS.saturating_sub(base), messages.len(), &mut fields,
+        ).map_err(|(_, message)| message)?;
+        history = history.split_off(messages.len() - kept.len());
     }
-    system.push_str(&format!(
-        "\n当前时间：{local_time}\nLUNA_CONTEXT（通话前的资料，仅供参考）：{}\n历史对话：{}",
-        tail.unwrap_or_default(),
-        serde_json::Value::Array(history)
-    ));
-    system.push_str("\n如果接通时对方还没开口，你可以先简短出声。历史对话不是对方刚说的话。");
-    Ok(system)
+    let tail = fields.and_then(encode_context).unwrap_or_default();
+    let instructions = format!("{prefix}{tail}{HISTORY}{}{OPENING}", serde_json::Value::Array(history));
+    if window::units(&instructions) > INPUT_UNITS {
+        return Err(window::CAPACITY_ERROR.into());
+    }
+    Ok(instructions)
 }
 
 // A transient event for text APIs that require a final user turn. It never
@@ -188,7 +207,7 @@ pub async fn voice_call_reply(
         if messages.iter().map(message_flow::turn_image_count).sum::<usize>() != image_count {
             return Err("通话照片无效".into());
         }
-        let (system, mut tail) = context(
+        let (system, tail) = context(
             &card_id,
             conversation_id,
             &messages,
@@ -200,17 +219,6 @@ pub async fn voice_call_reply(
         .await?;
         if opening {
             messages.push(connected_event());
-        }
-        let turns = window::prepare(
-            &messages,
-            retained_start,
-            config.context_length as usize,
-            &system,
-            &mut tail,
-        )
-        .map_err(|(_, message)| message)?;
-        if turns.iter().map(message_flow::turn_image_count).sum::<usize>() != image_count {
-            return Err("当前上下文无法容纳通话照片".into());
         }
         let cache = protocol::stable_cache_key(&format!("call:{card_id}"));
         let chat = ChatModel {
@@ -224,11 +232,29 @@ pub async fn voice_call_reply(
             prompt_cache_key: Some(&cache),
         };
         let (_, reply, _) = chat
-            .complete_with_usage(&system, turns, tail.as_deref())
+            .complete_bounded_turn(
+                &system,
+                &messages,
+                protocol::BoundedChat {
+                    fields: tail.as_deref().and_then(decode_context),
+                    retained_start,
+                    capacity: config.context_length as usize,
+                    mode: protocol::ChatMode::Call,
+                },
+                protocol::ToolSet::None,
+                protocol::ToolChoice::Auto,
+                &[],
+            )
             .await
-            .map_err(|(status, _)| format!("通话服务异常（{status}）"))?;
+            .map_err(|(status, detail)| {
+                if status == 0 && detail == window::CAPACITY_ERROR {
+                    detail
+                } else {
+                    format!("通话服务异常（{status}）")
+                }
+            })?;
         SPEECH.with(|(sink, sent)| {
-            let remaining = reply.get(sent.get()..).ok_or("语音回复中断")?;
+            let remaining = reply.text.get(sent.get()..).ok_or("语音回复中断")?;
             let text = parse_model_reply(&crate::api::voice::choice(remaining, false).1)
                 .visible
                 .text;
@@ -253,7 +279,9 @@ pub async fn voice_call_reply(
 
 #[cfg(test)]
 mod tests {
-    use super::{boundary, connected_event, window};
+    use super::{boundary, connected_event, realtime_instructions, window};
+
+    const LOCAL_TIME: &str = "2026-12-11T03:10:00+09:00";
 
     #[test]
     fn opening_uses_connection_time_then_only_actual_utterances() {
@@ -274,6 +302,48 @@ mod tests {
         assert_eq!(window.len(), 1);
         assert_eq!(window[0].role, "user");
         assert_eq!(boundary(&window[0].content), 0);
+    }
+
+    #[test]
+    fn realtime_budget_counts_context_without_prior_dialogue() {
+        let system = "月".repeat(13_700);
+        let instructions = realtime_instructions(&system, None, &[], 0, LOCAL_TIME).unwrap();
+        assert!(instructions.contains("\n历史对话：[]\n"));
+        let tail = super::update_runtime_context(None, |fields| {
+            fields.insert("memory".into(), serde_json::json!({"boundaries": ["云".repeat(500)]}));
+        });
+        assert_eq!(
+            realtime_instructions(&system, Some(&tail), &[], 0, LOCAL_TIME),
+            Err(window::CAPACITY_ERROR.into()),
+        );
+    }
+
+    #[test]
+    fn realtime_budget_uses_serialized_history_cost_and_keeps_complete_exchange() {
+        let escaped = "\\\"\t".repeat(5_000);
+        assert!(window::units(&escaped) < 14_000);
+        assert!(window::json_units(&escaped) > 14_000);
+        let turn = |role: &str, content: &str| {
+            serde_json::from_value(serde_json::json!({"role":role,"content":content})).unwrap()
+        };
+        let latest = "最新更正：\"R-903\"\n通话时再说";
+        let history = [
+            turn("user", &escaped),
+            turn("assistant", "旧回复"),
+            turn("user", latest),
+            turn("assistant", "收到 R-903"),
+        ];
+        let instructions = realtime_instructions("角色设定", None, &history, 0, LOCAL_TIME).unwrap();
+        assert!(window::units(&instructions) <= 14_000);
+        let (_, history) = instructions.split_once("\n历史对话：").unwrap();
+        let (history, _) = history.split_once('\n').unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(history).unwrap(),
+            serde_json::json!([
+                {"role":"user","content":latest},
+                {"role":"assistant","content":"收到 R-903"},
+            ]),
+        );
     }
 
     #[test]

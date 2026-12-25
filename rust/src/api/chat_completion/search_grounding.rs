@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use super::message_flow::{normalize_turns, BubbleKind, CanonicalTurn};
 use super::{ChatTurnInput, ReplyQuoteSource};
 use crate::api::web_search::{
-    asks_for_weather, contains_detailed_location, currency_code, current_date_ymd,
+    asks_for_weather, contains_detailed_location, contains_other_weather_city, currency_code, current_date_ymd,
     has_freshness_cue, has_known_weather_place, has_meme_cue, has_niche_cue, public_article_url,
     public_weather_place, read_url_silently, sanitize_search_query, search_web_silently,
     topical_query, SearchQuery, SocialPlatform, WebSearchHit,
@@ -17,6 +17,14 @@ pub(super) enum Lookup {
     Automatic(SearchQuery),
     Article(Url),
     MissingSubject,
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(super) enum NativeLookup {
+    Public(Lookup),
+    PublicThenMemory(Lookup),
+    MemoryOnly,
+    WeatherFromMemory,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +98,11 @@ const SEARCH_VERBS: &[&str] = &[
     "verify",
     "search",
 ];
+const ARTICLE_READ_VERBS: &[&str] = &[
+    "看看", "看一看", "看一下", "看下", "查看", "打开", "阅读", "读一下", "读", "浏览",
+    "总结", "open", "read", "look at", "check out", "summarize",
+];
+const CANCELLATION_PREFIXES: &[&str] = &["算了", "请你", "请", "先", "你", "please "];
 const PLATFORM_NAMES: &[(SocialPlatform, &[&str])] = &[
     (
         SocialPlatform::Bilibili,
@@ -145,6 +158,21 @@ fn human_turn_text(turn: &CanonicalTurn<'_>) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
+fn has_human_text(turn: &CanonicalTurn<'_>) -> bool {
+    turn.wire_role == "user"
+        && (turn.is_legacy
+            || turn.bubbles.iter().any(|bubble| {
+                bubble.source.is_human_authored() && bubble.kind != BubbleKind::Recalled
+            }))
+}
+
+fn references_chat_memory(text: &str) -> bool {
+    asks_about_chat(text)
+        || ["上次说", "上次约好", "之前说好的", "之前约好的"]
+            .iter()
+            .any(|cue| text.contains(cue))
+}
+
 pub(super) fn recent_human_turn_texts<'a>(turns: &'a [CanonicalTurn<'a>], limit: usize) -> Vec<Cow<'a, str>> {
     turns
         .iter()
@@ -173,15 +201,7 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
     let canonical = normalize_turns(turns);
     let (latest_c, history_c) = canonical.split_last()?;
     let (latest, _history) = turns.split_last()?;
-    if latest_c.wire_role != "user" {
-        return None;
-    }
-    if !latest_c.is_legacy
-        && latest_c
-            .bubbles
-            .iter()
-            .all(|bubble| !bubble.source.is_human_authored() || bubble.kind == BubbleKind::Recalled)
-    {
+    if !has_human_text(latest_c) {
         return None;
     }
     let authored = without_captions(current);
@@ -190,17 +210,14 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
     if matches!(command, SearchCommand::Suppressed) {
         return None;
     }
-    let detailed_location = contains_detailed_location(user);
     if let Some(link) = authored_url(user) {
-        return (!asks_about_chat(user) && !private_search_text(user) && !detailed_location)
-            .then(|| public_article_url(link))
-            .flatten()
-            .map(Lookup::Article);
+        return current_public_article(user, link).map(Lookup::Article);
     }
     if user.contains("://") {
         return None;
     }
-    if asks_about_chat(user) {
+    let detailed_location = contains_detailed_location(user);
+    if references_chat_memory(user) {
         // Do not let clause splitting turn half of an address into a search term.
         if detailed_location {
             return None;
@@ -212,7 +229,7 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
                 || ["联网", "上网", "网上", "web search", "google"]
                     .iter()
                     .any(|marker| lower.contains(marker));
-            if !explicitly_online || asks_about_chat(clause) {
+            if !explicitly_online || references_chat_memory(clause) {
                 return None;
             }
             let target = subject(search_command(clause).target()?)?;
@@ -471,7 +488,7 @@ pub(super) fn from_directive(
         || current.contains("://")
         || raw.contains("://")
         || [raw, current].iter().any(|text| {
-            asks_about_chat(text)
+            references_chat_memory(text)
                 || private_search_text(text)
                 || contains_detailed_location(text)
         })
@@ -659,6 +676,33 @@ fn authored_url(text: &str) -> Option<&str> {
         }
     }
     Some(link)
+}
+
+fn current_public_article(text: &str, link: &str) -> Option<Url> {
+    if private_search_text(text) || contains_detailed_location(text) {
+        return None;
+    }
+    if references_chat_memory(text) {
+        let (before_link, after_link) = text.split_once(link)?;
+        let request = clauses(before_link).next_back()?;
+        let request = strip_prefix(request, &["顺便", "另外"]).unwrap_or(request).trim_start();
+        let cancelled = clauses(after_link).any(|clause| {
+            let lower = clause.to_ascii_lowercase();
+            let request = strip_prefix(&lower, CANCELLATION_PREFIXES)
+                .unwrap_or(&lower)
+                .trim_start();
+            strip_prefix(request, &["不用", "不要", "别", "don't ", "do not "]).is_some_and(|rest| {
+                let verb = rest.trim_start();
+                verb.starts_with('看') || strip_prefix(verb, ARTICLE_READ_VERBS).is_some()
+            })
+        });
+        if cancelled || references_chat_memory(request)
+            || search_command_with_verbs(request, ARTICLE_READ_VERBS).target().is_none()
+        {
+            return None;
+        }
+    }
+    public_article_url(link)
 }
 
 pub(super) fn public_query_entity(target: &str) -> &str {
@@ -967,9 +1011,13 @@ pub(super) fn lookup_suppressed(current: &str) -> bool {
 }
 
 fn search_command(text: &str) -> SearchCommand<'_> {
+    search_command_with_verbs(text, SEARCH_VERBS)
+}
+
+fn search_command_with_verbs<'a>(text: &'a str, verbs: &[&str]) -> SearchCommand<'a> {
     for clause in clauses(text).rev() {
         let lower = clause.to_ascii_lowercase();
-        let request = strip_prefix(&lower, &["算了", "请你", "请", "先", "你", "please "])
+        let request = strip_prefix(&lower, CANCELLATION_PREFIXES)
             .unwrap_or(&lower)
             .trim_start();
         if [
@@ -1052,7 +1100,7 @@ fn search_command(text: &str) -> SearchCommand<'_> {
         }) {
             request = rest.trim_start();
         }
-        let Some(after) = SEARCH_VERBS.iter().find_map(|&verb| {
+        let Some(after) = verbs.iter().find_map(|&verb| {
             let after = request.strip_prefix(verb)?;
             (!verb.is_ascii() || !after.starts_with(|ch: char| ch.is_ascii_alphanumeric()))
                 .then_some(after.trim_start())

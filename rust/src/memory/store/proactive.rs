@@ -35,6 +35,8 @@ pub(crate) struct RoleProactiveContext {
     pub recent_states: Vec<String>,
     pub continuity: crate::memory::continuity::Continuity,
     pub conversation_id: Option<String>,
+    /// Absolute start of the visible tail, before any pending inbox turns.
+    pub recent_start: u32,
     pub recent_turns: Vec<StoredChatTurn>,
 }
 
@@ -346,7 +348,7 @@ impl Store {
 
             if let Some(cid) = &out.conversation_id {
                 let mut stmt = tx.prepare_cached(
-                    "SELECT is_user, content, sent_at_ms, sticker.sha256
+                    "SELECT is_user, content, sent_at_ms, sticker.sha256, m.position
                      FROM chat_messages m
                      LEFT JOIN sticker_history_media sticker USING(conversation_id,message_id)
                      WHERE m.conversation_id=?1 AND recalled=0 AND (?3=0 OR sent_at_ms>?3) AND sent_at_ms<=?4
@@ -359,11 +361,13 @@ impl Store {
                             is_user: r.get(0)?,
                             content: r.get(1)?,
                             sent_at_ms: r.get(2)?,
-                        }, r.get::<_, Option<String>>(3)?))
+                        }, r.get::<_, Option<String>>(3)?, r.get::<_, u32>(4)?))
                     })?
                     .collect::<Result<Vec<_>, _>>()?;
+                // Hidden or recalled rows create gaps. A count cannot give the start.
+                out.recent_start = turns.last().map_or(0, |t| t.2);
                 turns.reverse();
-                for (mut turn, hash) in turns {
+                for (mut turn, hash, _) in turns {
                     if let Some(hash) = hash {
                         if !turn.content.is_empty() {
                             turn.content.push('\n');

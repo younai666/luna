@@ -76,6 +76,7 @@ pub(super) fn append_followup_tail(protocol: ApiProtocol, wire: &mut Vec<Value>,
     });
 }
 
+#[derive(Clone, Copy)]
 pub(in crate::api::chat_completion) struct ImagePatch<'a> {
     pub(in crate::api::chat_completion) turn_index: usize,
     pub(in crate::api::chat_completion) part_index: usize,
@@ -96,8 +97,10 @@ impl std::fmt::Display for DataUrlDisplay<'_> {
 
 use super::super::message_flow::{
     dm_bubble_prefix_note, format_quote_note, needs_bubble_boundary, normalize_turns,
-    render_bubble_body, render_group_labeled_line, CanonicalTurn,
+    render_bubble_body, render_group_labeled_line, turn_images, CanonicalTurn,
+    FALLBACK_LABEL_QUOTED_HISTORY,
 };
+use super::super::ReplyQuoteSource;
 
 fn render_turn_text<'a>(
     turn: &CanonicalTurn<'a>,
@@ -221,6 +224,7 @@ fn encode_text_turn(protocol: ApiProtocol, wire_role: &str, content: &str) -> Va
 
 /// Build provider turns from the canonical bubble IR without copying multi-MB base64
 /// payloads into `Value`. Historical turns NEVER inspect `is_current_turn`.
+#[cfg(test)]
 pub(in crate::api::chat_completion) fn build_provider_turns_borrowed<'a>(
     protocol: ApiProtocol,
     turns: &'a [ChatTurnInput],
@@ -228,7 +232,19 @@ pub(in crate::api::chat_completion) fn build_provider_turns_borrowed<'a>(
     context: Option<&str>,
     system_present: bool,
 ) -> (Vec<Value>, Vec<ImagePatch<'a>>) {
-    let canonical = normalize_turns(turns);
+    build_provider_window(protocol, turns, &[], local_time, context, system_present)
+}
+
+pub(super) fn build_provider_window<'a>(
+    protocol: ApiProtocol,
+    turns: &'a [ChatTurnInput],
+    evicted_group_turns: &'a [ChatTurnInput],
+    local_time: Option<&str>,
+    context: Option<&str>,
+    system_present: bool,
+) -> (Vec<Value>, Vec<ImagePatch<'a>>) {
+    let mut canonical = normalize_turns(turns);
+    carry_group_quote_images(&mut canonical, evicted_group_turns);
     let mut encoded = Vec::with_capacity(canonical.len());
     let mut patches = Vec::new();
     let mut previous_time = None;
@@ -349,6 +365,54 @@ pub(in crate::api::chat_completion) fn build_provider_turns_borrowed<'a>(
     }
     append_tail_notes(protocol, turns, &mut encoded, local_time, context);
     (encoded, patches)
+}
+
+fn carry_group_quote_images<'a>(
+    retained: &mut [CanonicalTurn<'a>],
+    evicted: &'a [ChatTurnInput],
+) {
+    // Group formatting puts photos on their original bubbles when possible.
+    // Once that bubble leaves the window, use the existing quoted-photo label.
+    for photo in evicted
+        .iter()
+        .filter(|turn| turn.role == "user")
+        .flat_map(turn_images)
+        .filter(|photo| photo.is_sticker != Some(true))
+    {
+        let Some(id) = photo.source_message_id.as_deref() else {
+            continue;
+        };
+        let Some(destination) = retained.iter().rposition(|turn| {
+            turn.wire_role == "user"
+                && turn.bubbles.iter().any(|bubble| {
+                    bubble.is_current_turn
+                        && bubble.reply_quote.as_ref().is_some_and(|quote| {
+                            quote.target_message_id == Some(id)
+                                && quote.image_count > 0
+                                && matches!(quote.source, ReplyQuoteSource::User | ReplyQuoteSource::Assistant)
+                        })
+                })
+        }) else {
+            continue;
+        };
+        let already_visible = retained
+            .iter()
+            .filter(|turn| turn.has_wire_images())
+            .flat_map(|turn| {
+                turn.legacy_images
+                    .iter()
+                    .chain(turn.bubbles.iter().flat_map(|bubble| bubble.images.iter().copied()))
+                    .chain(turn.fallback_images.iter().map(|&(_, image)| image))
+            })
+            .any(|image| {
+                image.source_message_id.as_deref() == Some(id)
+                    && image.mime_type == photo.mime_type
+                    && image.base64_data == photo.base64_data
+            });
+        if !already_visible {
+            retained[destination].fallback_images.push((FALLBACK_LABEL_QUOTED_HISTORY, photo));
+        }
+    }
 }
 
 pub(in crate::api::chat_completion) fn serialize_payload(

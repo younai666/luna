@@ -131,8 +131,10 @@ fn call_snapshot_is_read_only_loads_l0_l1_and_persists_call_id() {
 
 #[test]
 fn dm_search_recalls_older_interacted_moments_and_blocks_group_and_muted() {
+    let _guard = crate::api::provider_config::STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = Fixture::new();
-    let store = fixture.open();
+    crate::api::provider_config::init_storage(fixture.0.to_string_lossy().into_owned()).unwrap();
+    let store = crate::memory::Store::current().unwrap();
     let now = 1_798_000_000_000_i64;
     let ten_days_ago = now - 10 * 86_400_000;
     let day = "2026-12-24";
@@ -200,6 +202,12 @@ fn dm_search_recalls_older_interacted_moments_and_blocks_group_and_muted() {
         })
         .unwrap();
     assert!(group_hits.is_empty());
+
+    assert!(crate::api::moments::change_moment(2, true).unwrap().is_none());
+    let after_delete = store
+        .read_with(|db| MemorySearch::parse("抹茶").unwrap().lookup(db, CARD, day, now))
+        .unwrap();
+    assert!(after_delete.is_empty(), "{after_delete:?}");
 
     // Muting author suppresses Moments recall completely.
     store

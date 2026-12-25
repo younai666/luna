@@ -19,10 +19,27 @@ pub(in crate::api::chat_completion) struct MemoryTaintContext {
 /// Fast-path preflight for native-tool sessions: only run zero-RTT lookups for
 /// explicit search commands and pasted public HTTPS links; let the model decide
 /// naturally via native tools for everything else.
-pub(in crate::api::chat_completion) fn plan_preflight_for_tools(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
-    match plan(turns, current)? {
+pub(in crate::api::chat_completion) fn plan_preflight_for_tools(
+    turns: &[ChatTurnInput],
+    current: &str,
+) -> Option<NativeLookup> {
+    let lookup = plan(turns, current);
+    let authored = without_captions(current);
+    if references_chat_memory(&authored) {
+        return match lookup {
+            Some(allowed @ (Lookup::Explicit(_) | Lookup::Article(_))) => {
+                Some(NativeLookup::PublicThenMemory(allowed))
+            }
+            _ if !normalize_turns(turns).last().is_some_and(has_human_text) => None,
+            _ if !lookup_suppressed(&authored) && weather_question(&authored) => {
+                Some(NativeLookup::WeatherFromMemory)
+            }
+            _ => Some(NativeLookup::MemoryOnly),
+        };
+    }
+    match lookup? {
         Lookup::Automatic(_) => None,
-        explicit_or_article => Some(explicit_or_article),
+        explicit_or_article => Some(NativeLookup::Public(explicit_or_article)),
     }
 }
 
@@ -154,7 +171,19 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
     taint: &MemoryTaintContext,
 ) -> ToolDecision {
     let authored = without_captions(current);
+    let has_visual_context = authored.len() != current.len() || turns.last().is_some_and(|turn| {
+        super::super::message_flow::turn_has_images(turn)
+            || turn.content.contains("[表情包")
+            || turn.bubbles.iter().flatten().any(|bubble| {
+                bubble.photo_caption.is_some() || bubble.sticker_caption.is_some()
+            })
+    });
     let current = authored.trim();
+    if current.is_empty()
+        || has_visual_context && !asks_for_public_fact(current) && !weather_question(current)
+    {
+        return ToolDecision::Blocked("需要用户原话中的公开查询主题。");
+    }
     if lookup_suppressed(current) {
         return ToolDecision::Blocked("用户明确要求本轮不联网搜索。");
     }
@@ -173,7 +202,7 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
     }
     if private_search_text(raw_query)
         || contains_detailed_location(raw_query)
-        || asks_about_chat(raw_query)
+        || references_chat_memory(raw_query)
     {
         return ToolDecision::Blocked("搜索词包含隐私、详细地址或私人聊天内容，禁止发送到外部搜索引擎。");
     }
@@ -198,7 +227,7 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
         .map(sanitize_search_query)
         .filter(|s| (2..=64).contains(&s.chars().count()));
     let exact_subject = raw_exact_subject.clone().filter(|s| {
-        !private_search_text(s) && !contains_detailed_location(s) && !asks_about_chat(s)
+        !private_search_text(s) && !contains_detailed_location(s) && !references_chat_memory(s)
     });
     let refresh = args
         .get("refresh")
@@ -206,6 +235,9 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
         .unwrap_or(false);
 
     if category.as_deref() == Some("weather") || (platform.is_none() && asks_for_weather(raw_query)) {
+        if references_chat_memory(current) && !weather_question(current) {
+            return ToolDecision::Blocked("本轮只检索聊天原话，无需查询天气。");
+        }
         if contains_detailed_location(current) || private_search_text(current) {
             return ToolDecision::Blocked("不能使用包含详细地址或隐私信息的定位查询天气。");
         }
@@ -249,9 +281,15 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
         let matches_place = |source: &str, target: &str| {
             names_place(source, target) || mentions(source, target)
         };
-        let city_grounded = std::iter::once(current)
-            .chain(recent.iter().map(|text| text.as_ref()))
-            .chain(memory_sources.iter().map(|text| text.as_ref()))
+        let matches_requested_place = |source: &str| {
+            matches_place(source, &place) || (place_core != place && matches_place(source, place_core))
+        };
+        let memory_weather = references_chat_memory(current);
+        let recent_sources = recent.iter().map(|text| text.as_ref());
+        let recall_sources = memory_sources.iter().map(|text| text.as_ref());
+        let sources: Vec<_> = std::iter::once(current)
+            .chain(recent_sources.filter(|_| !memory_weather || round1_sources.is_empty()))
+            .chain(recall_sources.filter(|_| !memory_weather || round1_sources.is_empty()))
             .chain(round1_sources.iter().map(String::as_str))
             .filter(|source| {
                 !asks_about_chat(source)
@@ -259,12 +297,14 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
                     && !contains_detailed_location(source)
             })
             .flat_map(clauses)
-            .any(|source| {
-                matches_place(source, &place)
-                    || (place_core != place && matches_place(source, place_core))
-            });
-        if !city_grounded {
+            .collect();
+        if !sources.iter().any(|source| matches_requested_place(source)) {
             return ToolDecision::Blocked("当前对话和记忆里没有提到该城市，请先确认对方想查哪座城市的天气。");
+        }
+        if memory_weather && !matches_requested_place(current)
+            && sources.iter().any(|source| contains_other_weather_city(source, &place))
+        {
+            return ToolDecision::Blocked("提到了多座城市，请先确认对方想查哪座城市的天气。");
         }
         let keywords = if place.is_ascii() {
             format!("weather in {place}")
@@ -278,6 +318,10 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
             platform: None,
             refresh,
         }));
+    }
+
+    if references_chat_memory(current) {
+        return ToolDecision::Blocked("只能查用户明确提出的独立公开主题，不得用本地原话补充公网查询。");
     }
 
     // Taint / Anti-Leak Guard: once `memory_search` has run in this turn, block
@@ -391,8 +435,8 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
     }))
 }
 
-/// Authorize a native `read_url` tool call. Only public HTTPS URLs explicitly
-/// provided in recent user turns are readable.
+/// Authorize a native `read_url` tool call. A recall request requires an
+/// independent link explicitly requested in the current user turn.
 pub(in crate::api::chat_completion) fn from_read_url_tool(
     args: &serde_json::Value,
     current: &str,
@@ -400,6 +444,9 @@ pub(in crate::api::chat_completion) fn from_read_url_tool(
 ) -> ToolDecision {
     let authored = without_captions(current);
     let current = authored.trim();
+    if current.is_empty() {
+        return ToolDecision::Blocked("本轮没有用户明确提供的独立公开链接。");
+    }
     if lookup_suppressed(current) {
         return ToolDecision::Blocked("用户明确要求本轮不联网搜索或读取网页。");
     }
@@ -411,6 +458,18 @@ pub(in crate::api::chat_completion) fn from_read_url_tool(
     let Some(parsed) = public_article_url(raw_url) else {
         return ToolDecision::Blocked("仅支持读取不含凭据或私密参数的公开 HTTPS 链接。");
     };
+    let canonical = normalize_turns(turns);
+    if references_chat_memory(current) {
+        let approved = canonical.last().is_some_and(has_human_text)
+            && authored_url(current)
+                .and_then(|link| current_public_article(current, link))
+                .is_some_and(|url| url == parsed);
+        return if approved {
+            ToolDecision::Run(SearchTarget::Article(parsed))
+        } else {
+            ToolDecision::Blocked("本轮没有用户明确提供的独立公开链接。")
+        };
+    }
     let normalize_for_match = |mut url: Url| {
         url.set_fragment(None);
         let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
@@ -419,7 +478,6 @@ pub(in crate::api::chat_completion) fn from_read_url_tool(
         (url.scheme().to_ascii_lowercase(), host, url.port_or_known_default(), path, query)
     };
     let target_key = normalize_for_match(parsed.clone());
-    let canonical = normalize_turns(turns);
     let recent = recent_human_turn_texts(&canonical, 6);
     let user_provided = std::iter::once(current)
         .chain(recent.iter().map(|text| text.as_ref()))
