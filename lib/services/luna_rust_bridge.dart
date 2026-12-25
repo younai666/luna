@@ -284,6 +284,8 @@ class LunaRustBridge {
   static const resolveMemoryPendingReview =
       _LunaMemoryBridge.resolveMemoryPendingReview;
   static const loadGroupMemoryVault = _LunaMemoryBridge.loadGroupMemoryVault;
+  static const loadMemoryDetail = _LunaMemoryBridge.loadMemoryDetail;
+  static const updateMemoryAudience = _LunaMemoryBridge.updateMemoryAudience;
   static const removeGroupLore = _LunaMemoryBridge.removeGroupLore;
   static const removeGroupRelation = _LunaMemoryBridge.removeGroupRelation;
   static const searchDmMessages = _LunaMemoryBridge.searchDmMessages;

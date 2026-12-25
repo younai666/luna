@@ -210,7 +210,7 @@ impl MemorySearch {
         &self,
         tx: &Connection,
         card: &str,
-        _today: &str,
+        today: &str,
         before: i64,
     ) -> DbResult<Vec<String>> {
         if let Some(ref gid) = self.group_id {
@@ -256,12 +256,22 @@ impl MemorySearch {
         if !buckets.is_empty() {
             out.push(format!("月度分布：{}", buckets.join("、")));
         }
-        let mut topics = tx.prepare_cached(
-            "SELECT slug, title, summary FROM dream_topics
-             WHERE card_id=?1 ORDER BY display_order ASC, updated_at_ms DESC LIMIT 6",
-        )?;
+        let live_sql = crate::memory::consolidation::topic_all_sources_live_sql(
+            "t",
+            "?2",
+            "r.cleared_at_ms",
+            "?3",
+        );
+        let mut topics = tx.prepare_cached(&format!(
+            "SELECT t.slug, t.title, t.summary FROM dream_topics t
+             JOIN role_memory r ON r.card_id=t.card_id AND r.deleted=0
+             WHERE t.card_id=?1 AND {live_sql}
+             ORDER BY t.display_order ASC, t.updated_at_ms DESC LIMIT 6"
+        ))?;
         let topic_rows: Vec<(String, String, String)> = topics
-            .query_map([card], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .query_map(params![card, today, before], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
             .collect::<Result<_, _>>()?;
         for (slug, title, summary) in topic_rows {
             let clean_title = prompt_text(&title);

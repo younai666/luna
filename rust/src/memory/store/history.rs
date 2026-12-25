@@ -308,6 +308,7 @@ impl Store {
                         AND conversation_id=?2 AND message_id=?3) OR (origin=2 AND source_at_ms IN (SELECT sent_at_ms
                         FROM chat_messages WHERE conversation_id=?2 AND message_id=?3 AND is_user=1 AND sent_at_ms>0)))",
                         params![card,conversation,id,at])?;
+                    crate::memory::consolidation::delete_topics_for_message(tx, card, conversation, id)?;
                     tx.execute("UPDATE chat_messages SET starts_turn=is_user AND NOT coalesce((SELECT is_user FROM chat_messages
                         WHERE conversation_id=?1 AND position<?2 AND recalled=0 ORDER BY position DESC LIMIT 1),0)
                         WHERE conversation_id=?1 AND position=(SELECT min(position) FROM chat_messages WHERE conversation_id=?1 AND position>?2 AND recalled=0)", params![conversation,pos])?;

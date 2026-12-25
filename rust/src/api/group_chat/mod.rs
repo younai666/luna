@@ -1,4 +1,12 @@
-//! Group storage, scheduling and incremental reply delivery.
+//! Group storage, scheduling and incremental reply delivery:
+//! - `director`: speaker turn routing, farewell/serious-tone detection (`is_farewell`, `is_serious_or_sad`).
+//! - `execution`: multi-member response orchestration, streaming delivery, and reply state machine.
+//! - `formatter`: prompt formatting, mention parsing, and group transcript serialization.
+//! - `images`: group image attachment handling and caption plumbing.
+//! - `proactive`: scheduled group check-ins and presence checks.
+//! - `social`: inter-member relation updates and group lore observations.
+//! - `storage`: SQLite group CRUD, membership changes, and message persistence.
+//! - `tests`: group chat unit and regression suites.
 mod director;
 pub(in crate::api) use director::{is_farewell, is_serious_or_sad};
 mod execution;

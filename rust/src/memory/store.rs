@@ -1,3 +1,12 @@
+//! SQLite storage layer index (`memory.sqlite3`):
+//! - `migration`: schema upgrades up to `SCHEMA_VERSION` (DDL in `store/*.sql`).
+//! - `records`: note CRUD, `portrait_status`, `vault`, review resolution, and role clear/delete.
+//! - `history`: conversation sync, retractions, rolling background, and hidden source guards.
+//! - `maintenance`: incremental observer planning/commits and `portrait_source()` eligibility SQL.
+//! - `proactive`: proactive check-in context summaries and stored chat turn lookups.
+//! - `transfer`: portable memory import preview, batch tracking, undo, and export.
+//! Connection pool leases enforce `foreign_keys=ON`, `secure_delete=ON`, and bounded read deadlines.
+
 mod history;
 mod maintenance;
 mod migration;
@@ -113,33 +122,28 @@ impl Store {
         Self::current_with_deadline(None)
     }
 
-    pub(crate) fn current_with_deadline(deadline: Option<Instant>) -> DbResult<Self> {
+    pub(crate) fn current_with_deadline(_deadline: Option<Instant>) -> DbResult<Self> {
         static CURRENT: Mutex<Option<Store>> = Mutex::new(None);
         let root = storage_dir_clone().ok_or("记忆存储尚未初始化")?;
         let path = root.join("memory.sqlite3");
-        if let Some(store) = CURRENT
-            .lock()
-            .expect("current memory store")
-            .as_ref()
-            .filter(|store| *store.path == path)
-        {
+        // Serialize first open and schema upgrades in-process so concurrent cold-start
+        // readers cannot race into SQLITE_BUSY during v26 -> v27 migration. Callers
+        // enforce their read deadline on the leased connection after open finishes.
+        let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(store) = current.as_ref().filter(|store| *store.path == path) {
             return Ok(store.clone());
         }
-        let opened = Self::open(path, deadline)?;
-        let mut current = CURRENT.lock().expect("current memory store");
-        if let Some(store) = current.as_ref().filter(|store| store.path == opened.path) {
-            return Ok(store.clone());
-        }
+        let opened = Self::open(path)?;
         *current = Some(opened.clone());
         Ok(opened)
     }
 
-    fn open(path: PathBuf, deadline: Option<Instant>) -> DbResult<Self> {
+    fn open(path: PathBuf) -> DbResult<Self> {
         fs::create_dir_all(path.parent().expect("memory database parent directory"))?;
         let mut connection = Connection::open(&path)?;
-        configure(&connection, deadline)?;
+        // Never attach a caller's short recall deadline before migration completes.
+        configure(&connection, None)?;
         migration::upgrade(&mut connection)?;
-        connection.progress_handler(0, None::<fn() -> bool>);
         ensure_optional_indexes(&connection)?;
         Ok(Self {
             path: Arc::new(path),
@@ -150,7 +154,7 @@ impl Store {
     }
 
     pub(crate) fn at(root: &Path) -> DbResult<Self> {
-        Self::open(root.join("memory.sqlite3"), None)
+        Self::open(root.join("memory.sqlite3"))
     }
 
     pub(crate) fn read_with<T>(

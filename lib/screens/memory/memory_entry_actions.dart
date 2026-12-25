@@ -10,7 +10,7 @@ import 'package:luna/widgets/luna_destructive_confirmation.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 
 typedef VaultChangeRunner =
-    Future<void> Function(
+    Future<bool> Function(
       String cardId,
       Future<CharacterMemoryVaultDto> Function() change, {
       required String failure,
@@ -135,7 +135,10 @@ Future<void> performEditEntry(
   NoteDetailDto? detail;
   if (entry != null && LunaRustBridge.hasMemoryStorage) {
     try {
-      detail = await memoryDetail(cardId: vault.cardId, entryId: entry.id);
+      detail = await LunaRustBridge.loadMemoryDetail(
+        cardId: vault.cardId,
+        entryId: entry.id,
+      );
     } catch (_) {
       if (context.mounted) showLunaToast(context, '无法读取记忆来源', isError: true);
       return;
@@ -178,22 +181,42 @@ Future<void> performEditEntry(
   if (entry != null &&
       detail != null &&
       draft.content == entry.editableContent) {
-    if (detail.audience.any(
+    final audienceChanged = detail.audience.any(
       (g) => g.allowed != draft.groups.contains(g.groupId),
-    )) {
+    );
+    if (audienceChanged) {
+      final projection = detail.projection;
+      if (projection == null) {
+        if (context.mounted) showLunaToast(context, '群聊授权未保存', isError: true);
+        return;
+      }
+      if (draft.pinned == entry.pinned) {
+        await apply(
+          vault.cardId,
+          () => LunaRustBridge.updateMemoryAudience(
+            cardId: vault.cardId,
+            entryId: entry.id,
+            projection: projection,
+            groups: draft.groups,
+          ),
+          failure: '群聊授权未保存',
+        );
+        return;
+      }
       try {
-        await setMemoryAudience(
+        await LunaRustBridge.updateMemoryAudience(
           cardId: vault.cardId,
           entryId: entry.id,
-          projection: detail.projection!,
+          projection: projection,
           groups: draft.groups,
         );
       } catch (_) {
         if (context.mounted) showLunaToast(context, '群聊授权未保存', isError: true);
         return;
       }
+    } else if (draft.pinned == entry.pinned) {
+      return;
     }
-    if (draft.pinned == entry.pinned) return;
   }
   await apply(
     vault.cardId,
@@ -218,7 +241,7 @@ Future<void> performSetArchived(
 }) async {
   if (!archived && LunaRustBridge.hasMemoryStorage) {
     try {
-      final detail = await memoryDetail(
+      final detail = await LunaRustBridge.loadMemoryDetail(
         cardId: vault.cardId,
         entryId: entry.id,
       );

@@ -714,7 +714,7 @@ fn suite_c_group_isolation_and_timeline_group_scene_false() {
     store
         .write_with(|tx| {
             tx.execute(
-                "UPDATE role_memory SET impression='私密印象：对方最近睡眠很浅' WHERE card_id=?1",
+                "UPDATE role_memory SET impression='私密印象：对方最近睡眠很浅', manual_impression=1 WHERE card_id=?1",
                 [CARD],
             )?;
             tx.execute(
@@ -854,7 +854,7 @@ fn suite_c_voice_snapshot_moments_persona_and_zero_byte_card_export() {
     store
         .write_with(|tx| {
             tx.execute(
-                "UPDATE role_memory SET impression='核心印象：喜欢茉莉茶' WHERE card_id=?1",
+                "UPDATE role_memory SET impression='核心印象：喜欢茉莉茶', manual_impression=1 WHERE card_id=?1",
                 [CARD],
             )?;
             tx.execute(

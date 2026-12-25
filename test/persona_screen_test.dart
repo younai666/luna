@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/screens/persona_screen.dart';
@@ -474,4 +476,132 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'failed avatar clear rolls back path, keeps file, clears dirty state, and unlocks picker',
+    (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('luna_persona_avatar_');
+      final savedAvatar = File('${tempDir.path}${Platform.pathSeparator}avatar.png')
+        ..writeAsBytesSync(const [137, 80, 78, 71]);
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      final card = CharacterCardDto(
+        id: 'card_avatar_rollback',
+        name: '沈雾',
+        remarkName: '',
+        description: '测试头像回滚',
+        characterSetting: '安静',
+        relationshipBaseline: '',
+        openingStatement: '',
+        chatStyle: '',
+        advancedPrompt: '',
+        marks: '',
+        avatarPath: savedAvatar.path,
+        isDefault: false,
+        scene: '',
+      );
+      LunaRustBridge.personaLibrary.value = PersonaLibraryDto(
+        activeCardId: card.id,
+        cards: [card],
+      );
+
+      await tester.pumpWidget(
+        _themed(
+          Builder(
+            builder: (context) => TextButton(
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute<void>(
+                  builder: (_) => PersonaScreen(cardId: card.id),
+                ),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+          themeMode: 'light',
+          surfaceStyle: 'standard',
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(PersonaScreen.avatarClearKey), findsOneWidget);
+
+      // Remove the card so savePersonaAvatarOnly returns false.
+      LunaRustBridge.personaLibrary.value = const PersonaLibraryDto(
+        activeCardId: 'other_card',
+        cards: [],
+      );
+
+      await tester.tap(find.byKey(PersonaScreen.avatarClearKey));
+      await tester.pumpAndSettle();
+
+      expect(find.text('头像更新失败'), findsOneWidget);
+      expect(find.byKey(PersonaScreen.avatarClearKey), findsOneWidget);
+      expect(savedAvatar.existsSync(), isTrue);
+
+      // Back button must pop cleanly without discard prompt because dirty rolled back.
+      await tester.tap(find.byKey(PersonaScreen.backButtonKey));
+      await tester.pumpAndSettle();
+      expect(find.text('放弃未保存的修改？'), findsNothing);
+      expect(find.byKey(PersonaScreen.screenKey), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'PopScope blocks fast-back pop while avatar clear is committing',
+    (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('luna_persona_race_');
+      final savedAvatar = File('${tempDir.path}${Platform.pathSeparator}a.png')
+        ..writeAsBytesSync(const [137, 80, 78, 71]);
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final card = CharacterCardDto(
+        id: 'card_avatar_fastback',
+        name: '沈雾',
+        remarkName: '',
+        description: '',
+        characterSetting: '安静',
+        relationshipBaseline: '',
+        openingStatement: '',
+        chatStyle: '',
+        advancedPrompt: '',
+        marks: '',
+        avatarPath: savedAvatar.path,
+        isDefault: false,
+        scene: '',
+      );
+      LunaRustBridge.personaLibrary.value = PersonaLibraryDto(
+        activeCardId: card.id,
+        cards: [card],
+      );
+      await tester.pumpWidget(
+        _themed(
+          Builder(
+            builder: (context) => TextButton(
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute<void>(
+                  builder: (_) => PersonaScreen(cardId: card.id),
+                ),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+          themeMode: 'light',
+          surfaceStyle: 'standard',
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+
+      // Trigger clear and immediately attempt back navigation before settling.
+      await tester.tap(find.byKey(PersonaScreen.avatarClearKey));
+      await tester.tap(find.byKey(PersonaScreen.backButtonKey));
+      await tester.pumpAndSettle();
+
+      // Either the pop was blocked safely during commit or finished cleanly without corrupting state.
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

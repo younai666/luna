@@ -284,7 +284,7 @@ impl ChatModel<'_> {
         }
         let key = capabilities::key(model.protocol, model.endpoint, model.model);
         let known = capabilities::known(key);
-        model.apply_capabilities(&mut payload, &known, ToolSet::None, false);
+        model.apply_capabilities(&mut payload, &known, ToolSet::None, ToolChoice::Auto, false);
         match model.post(&payload, false, false).await {
             Ok((_, turn, _)) => Some(turn.text),
             Err(AttemptError::Rejected(_, rejection)) => {
@@ -413,7 +413,7 @@ impl ChatModel<'_> {
             }
         };
         tools::apply_tool_config(self.protocol, &mut payload, tool_set, tool_choice);
-        self.send_with_patches(payload, &patches, tool_set, !exchanges.is_empty())
+        self.send_with_patches(payload, &patches, tool_set, tool_choice, !exchanges.is_empty())
             .await
     }
 
@@ -465,7 +465,7 @@ impl ChatModel<'_> {
             && self.model.to_ascii_lowercase().contains("deepseek")
         {
             let known = capabilities::known(capabilities::key(self.protocol, self.endpoint, self.model));
-            self.apply_capabilities(&mut payload, &known, ToolSet::None, false);
+            self.apply_capabilities(&mut payload, &known, ToolSet::None, ToolChoice::Auto, false);
         }
         match self.post(&payload, false, false).await {
             Ok((_, turn, _)) => Ok(turn.text),
@@ -520,7 +520,8 @@ impl ChatModel<'_> {
     }
 
     async fn send(&self, payload: Value) -> DetailedTurnReply {
-        self.send_with_patches(payload, &[], ToolSet::None, false).await
+        self.send_with_patches(payload, &[], ToolSet::None, ToolChoice::Auto, false)
+            .await
     }
 
     async fn send_with_patches(
@@ -528,13 +529,14 @@ impl ChatModel<'_> {
         mut payload: Value,
         patches: &[ImagePatch<'_>],
         tool_set: ToolSet,
+        tool_choice: ToolChoice,
         has_tool_history: bool,
     ) -> DetailedTurnReply {
         let key = capabilities::key(self.protocol, self.endpoint, self.model);
         let mut known = capabilities::known(key);
         let mut retries = 0;
         loop {
-            self.apply_capabilities(&mut payload, &known, tool_set, has_tool_history);
+            self.apply_capabilities(&mut payload, &known, tool_set, tool_choice, has_tool_history);
             let stream = payload["stream"].as_bool() == Some(true);
             match self.post_with_patches(&payload, patches, stream, retries < MAX_RETRIES).await {
                 Err(AttemptError::Rejected(error, rejection)) => {
@@ -576,6 +578,7 @@ impl ChatModel<'_> {
         payload: &mut Value,
         known: &[Rejection],
         tool_set: ToolSet,
+        tool_choice: ToolChoice,
         has_tool_history: bool,
     ) {
         if Rejection::disables(known, Feature::Temperature, false) {
@@ -595,7 +598,7 @@ impl ChatModel<'_> {
                 obj.remove("tool_choice");
                 obj.remove("toolConfig");
             }
-            if tool_set != ToolSet::None {
+            if tool_set != ToolSet::None && tool_choice != ToolChoice::None {
                 append_tool_fallback_hint(self.protocol, payload, tool_set);
             }
         }
@@ -843,7 +846,7 @@ impl ChatModel<'_> {
         let mut payload =
             json!({"model": self.model, "messages": wire_messages, "stream": stream});
         tools::apply_tool_config(self.protocol, &mut payload, tool_set, tool_choice);
-        self.send_with_patches(payload, patches, tool_set, has_tool_history)
+        self.send_with_patches(payload, patches, tool_set, tool_choice, has_tool_history)
             .await
     }
 
@@ -876,7 +879,7 @@ impl ChatModel<'_> {
             payload["max_tokens"] = json!(budget + 2048);
         }
 
-        self.send_with_patches(payload, patches, tool_set, !exchanges.is_empty())
+        self.send_with_patches(payload, patches, tool_set, tool_choice, !exchanges.is_empty())
             .await
     }
 
@@ -896,7 +899,7 @@ impl ChatModel<'_> {
         payload["generationConfig"] =
             json!({"thinkingConfig": {"thinkingBudget": effort.gemini_thinking_budget()}});
 
-        self.send_with_patches(payload, patches, tool_set, has_tool_history)
+        self.send_with_patches(payload, patches, tool_set, tool_choice, has_tool_history)
             .await
     }
 }
@@ -919,6 +922,33 @@ pub(super) fn tool_fallback_hint(tool_set: ToolSet) -> Option<&'static str> {
 /// Appends the legacy text-directive search fallback note to the final user turn
 /// (Depth-0) only when native tools are rejected/disabled for this model, so the
 /// static system prompt prefix and Prompt Cache remain untouched.
+#[cfg(test)]
+pub(super) fn apply_tools_rejection_for_test(
+    protocol: ApiProtocol,
+    payload: &mut Value,
+    tool_set: ToolSet,
+    tool_choice: ToolChoice,
+    has_tool_history: bool,
+) {
+    let model = ChatModel {
+        protocol,
+        endpoint: "",
+        model: "fixture",
+        secret: "",
+        effort: ReasoningEffort::Off,
+        local_time: None,
+        reply_targets: None,
+        prompt_cache_key: None,
+    };
+    model.apply_capabilities(
+        payload,
+        &[Rejection::Field(Feature::Tools)],
+        tool_set,
+        tool_choice,
+        has_tool_history,
+    );
+}
+
 #[cfg(test)]
 pub(super) fn append_tool_fallback_hint_for_test(
     protocol: ApiProtocol,

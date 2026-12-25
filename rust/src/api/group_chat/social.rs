@@ -267,12 +267,22 @@ pub(super) fn peer_targets<'a>(
 }
 
 pub(crate) fn persona_hash(card: &CharacterCardDto) -> String {
-    let parts = [
-        &card.name, &card.remark_name, &card.description, &card.character_setting,
-        &card.relationship_baseline, &card.scene, &card.chat_style, &card.advanced_prompt,
-        &card.opening_statement, &card.marks,
-    ];
-    let bytes = serde_json::to_vec(&parts).expect("persona text serializes to JSON");
+    // Keep the exact 9-field Beta 0.2.1 SHA-256 layout when `relationship_baseline`
+    // is empty so existing cards stay current after upgrading without a migration.
+    let bytes = if card.relationship_baseline.trim().is_empty() {
+        serde_json::to_vec(&[
+            &card.name, &card.remark_name, &card.description, &card.character_setting,
+            &card.scene, &card.chat_style, &card.advanced_prompt, &card.opening_statement,
+            &card.marks,
+        ])
+    } else {
+        serde_json::to_vec(&[
+            &card.name, &card.remark_name, &card.description, &card.character_setting,
+            &card.relationship_baseline, &card.scene, &card.chat_style, &card.advanced_prompt,
+            &card.opening_statement, &card.marks,
+        ])
+    }
+    .expect("persona text serializes to JSON");
     digest(&SHA256, &bytes).as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

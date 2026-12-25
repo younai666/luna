@@ -329,20 +329,175 @@ pub(super) fn sanitize_error_code(err: &str) -> String {
     }
 }
 
-/// Loads `dream_topics` with source counts for `CharacterMemoryVaultDto`.
+/// SQL predicate matching `dream_topics` rows (`topic_alias`) that have at least
+/// one source and EVERY source (both `'note'` and `'message'`) is still live,
+/// non-recalled, non-forgotten, non-hidden, non-expired, and within `(cutoff, before)`.
+pub(in crate::memory) fn topic_all_sources_live_sql(
+    topic_alias: &str,
+    today_expr: &str,
+    cutoff_expr: &str,
+    before_expr: &str,
+) -> String {
+    format!(
+        "(EXISTS (
+            SELECT 1 FROM dream_topic_sources s
+            WHERE s.card_id={topic_alias}.card_id AND s.slug={topic_alias}.slug
+        ) AND NOT EXISTS (
+            SELECT 1 FROM dream_topic_sources s
+            WHERE s.card_id={topic_alias}.card_id AND s.slug={topic_alias}.slug
+              AND NOT (
+                  (s.source_type='message' AND EXISTS (
+                      SELECT 1 FROM chat_messages cm
+                      JOIN conversations cv ON cv.conversation_id=cm.conversation_id
+                      WHERE cv.card_id=s.card_id AND cv.deleted=0
+                        AND cm.conversation_id=s.conversation_id
+                        AND cm.message_id=s.source_id
+                        AND cm.recalled=0
+                        AND cm.sent_at_ms<{before_expr}
+                        AND ({cutoff_expr}=0 OR cm.sent_at_ms>{cutoff_expr})
+                        AND NOT EXISTS (
+                            SELECT 1 FROM forgotten_chat_sources f
+                            WHERE f.conversation_id=cm.conversation_id AND f.message_id=cm.message_id
+                        )
+                        AND NOT EXISTS (
+                            SELECT 1 FROM hidden_memory_sources h
+                            WHERE h.conversation_id=cm.conversation_id AND h.message_id=cm.message_id
+                        )
+                  ))
+                  OR (s.source_type='note' AND EXISTS (
+                      SELECT 1 FROM memories mn
+                      WHERE mn.card_id=s.card_id AND mn.note_id=s.source_id
+                        AND mn.source_scope='dm' AND mn.retired=0 AND mn.archived=0
+                        AND (mn.expires_on IS NULL OR mn.expires_on>={today_expr})
+                        AND ({cutoff_expr}=0 OR mn.source_at_ms>{cutoff_expr})
+                        AND mn.source_at_ms<{before_expr}
+                        AND NOT EXISTS (
+                            SELECT 1 FROM note_context nc
+                            WHERE nc.card_id=mn.card_id AND nc.note_id=mn.note_id AND nc.phase='review'
+                        )
+                        AND (
+                            NOT EXISTS (
+                                SELECT 1 FROM memory_evidence me
+                                WHERE me.card_id=mn.card_id AND me.note_id=mn.note_id
+                            )
+                            OR EXISTS (
+                                SELECT 1 FROM memory_evidence me
+                                JOIN chat_messages cm ON cm.conversation_id=me.conversation_id AND cm.message_id=me.message_id
+                                JOIN conversations cv ON cv.conversation_id=cm.conversation_id AND cv.card_id=mn.card_id
+                                WHERE me.card_id=mn.card_id AND me.note_id=mn.note_id
+                                  AND cv.deleted=0 AND cm.recalled=0
+                                  AND ({cutoff_expr}=0 OR cm.sent_at_ms>{cutoff_expr})
+                                  AND cm.sent_at_ms<{before_expr}
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM forgotten_chat_sources f
+                                      WHERE f.conversation_id=cm.conversation_id AND f.message_id=cm.message_id
+                                  )
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM hidden_memory_sources h
+                                      WHERE h.conversation_id=cm.conversation_id AND h.message_id=cm.message_id
+                                  )
+                            )
+                        )
+                  ))
+              )
+        ))"
+    )
+}
+
+pub(in crate::memory) fn delete_topics_for_note(
+    conn: &Connection,
+    card: &str,
+    note_id: &str,
+    include_evidence_messages: bool,
+) -> DbResult<usize> {
+    if include_evidence_messages {
+        Ok(conn.execute(
+            "DELETE FROM dream_topics
+             WHERE card_id=?1 AND EXISTS (
+                 SELECT 1 FROM dream_topic_sources s
+                 WHERE s.card_id=dream_topics.card_id AND s.slug=dream_topics.slug
+                   AND (
+                       (s.source_type='note' AND s.source_id=?2)
+                       OR (s.source_type='message' AND EXISTS (
+                           SELECT 1 FROM memory_evidence me
+                           WHERE me.card_id=?1 AND me.note_id=?2
+                             AND me.conversation_id=s.conversation_id
+                             AND me.message_id=s.source_id
+                       ))
+                   )
+             )",
+            params![card, note_id],
+        )?)
+    } else {
+        Ok(conn.execute(
+            "DELETE FROM dream_topics
+             WHERE card_id=?1 AND EXISTS (
+                 SELECT 1 FROM dream_topic_sources s
+                 WHERE s.card_id=dream_topics.card_id AND s.slug=dream_topics.slug
+                   AND s.source_type='note' AND s.source_id=?2
+             )",
+            params![card, note_id],
+        )?)
+    }
+}
+
+pub(in crate::memory) fn delete_topics_for_message(
+    conn: &Connection,
+    card: &str,
+    conversation_id: &str,
+    message_id: &str,
+) -> DbResult<usize> {
+    Ok(conn.execute(
+        "DELETE FROM dream_topics
+         WHERE card_id=?1 AND EXISTS (
+             SELECT 1 FROM dream_topic_sources s
+             WHERE s.card_id=dream_topics.card_id AND s.slug=dream_topics.slug
+               AND (
+                   (s.source_type='message' AND s.conversation_id=?2 AND s.source_id=?3)
+                   OR (s.source_type='note' AND EXISTS (
+                       SELECT 1 FROM memory_evidence me
+                       WHERE me.card_id=?1 AND me.note_id=s.source_id
+                         AND me.conversation_id=?2 AND me.message_id=?3
+                   ))
+               )
+         )",
+        params![card, conversation_id, message_id],
+    )?)
+}
+
+pub(in crate::memory) fn delete_topics_with_dead_sources(
+    conn: &Connection,
+    card: &str,
+    today: &str,
+    cutoff: i64,
+    before_ms: i64,
+) -> DbResult<usize> {
+    let live_sql = topic_all_sources_live_sql("dream_topics", "?2", "?3", "?4");
+    Ok(conn.execute(
+        &format!("DELETE FROM dream_topics WHERE card_id=?1 AND NOT {live_sql}"),
+        params![card, today, cutoff, before_ms],
+    )?)
+}
+
+/// Loads `dream_topics` with source counts for `CharacterMemoryVaultDto`,
+/// enforcing the all-sources-must-be-live invariant.
 pub(super) fn load_dream_topic_dtos(
     conn: &Connection,
     card: &str,
+    today: &str,
+    cutoff: i64,
+    before_ms: i64,
 ) -> DbResult<Vec<DreamTopicDto>> {
-    let mut stmt = conn.prepare_cached(
+    let live_sql = topic_all_sources_live_sql("t", "?2", "?3", "?4");
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT t.slug, t.title, t.summary, t.body, t.updated_at_ms,
                 (SELECT count(*) FROM dream_topic_sources s
                  WHERE s.card_id=t.card_id AND s.slug=t.slug) AS source_count
          FROM dream_topics t
-         WHERE t.card_id=?1
-         ORDER BY t.display_order ASC, t.updated_at_ms DESC, t.slug ASC",
-    )?;
-    let rows = stmt.query_map([card], |r| {
+         WHERE t.card_id=?1 AND {live_sql}
+         ORDER BY t.display_order ASC, t.updated_at_ms DESC, t.slug ASC"
+    ))?;
+    let rows = stmt.query_map(params![card, today, cutoff, before_ms], |r| {
         Ok(DreamTopicDto {
             slug: r.get(0)?,
             title: r.get(1)?,
@@ -360,30 +515,35 @@ pub(super) fn load_dream_topic_dtos(
 pub(super) fn load_topic_directory_lines(
     conn: &Connection,
     card: &str,
+    today: &str,
     cutoff: i64,
     before_ms: i64,
 ) -> DbResult<Vec<String>> {
-    load_topic_directory_lines_with_refs(conn, card, cutoff, before_ms, false)
+    load_topic_directory_lines_with_refs(conn, card, today, cutoff, before_ms, false)
 }
 
 /// Builds the compact L1 topic directory lines for `LUNA_CONTEXT.memory.background`:
 /// `- title: summary` (or with `[ref: msg:<conv>:<pos> · YYYY-MM-DD]` when `include_refs` is true),
-/// total `<= 450` chars. Always verifies live source provenance even when refs are omitted.
+/// total `<= 450` chars. Always enforces the all-sources-must-be-live invariant.
 pub(super) fn load_topic_directory_lines_with_refs(
     conn: &Connection,
     card: &str,
+    today: &str,
     cutoff: i64,
     before_ms: i64,
     include_refs: bool,
 ) -> DbResult<Vec<String>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT slug, title, summary FROM dream_topics
-         WHERE card_id=?1
-         ORDER BY display_order ASC, updated_at_ms DESC, slug ASC
-         LIMIT 6",
-    )?;
+    let live_sql = topic_all_sources_live_sql("t", "?2", "?3", "?4");
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT t.slug, t.title, t.summary FROM dream_topics t
+         WHERE t.card_id=?1 AND {live_sql}
+         ORDER BY t.display_order ASC, t.updated_at_ms DESC, t.slug ASC
+         LIMIT 6"
+    ))?;
     let rows: Vec<(String, String, String)> = stmt
-        .query_map([card], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .query_map(params![card, today, cutoff, before_ms], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
         .collect::<Result<_, _>>()?;
     let mut lines = Vec::new();
     let mut used_chars = 0usize;
@@ -447,10 +607,40 @@ pub(super) fn load_topic_directory_lines_with_refs(
                      FROM dream_topic_sources ts
                      JOIN memories m ON m.card_id=ts.card_id AND m.note_id=ts.source_id
                      WHERE ts.card_id=?1 AND ts.slug=?2 AND ts.source_type='note'
-                       AND m.retired=0 AND m.archived=0
+                       AND m.source_scope='dm' AND m.retired=0 AND m.archived=0
+                       AND (m.expires_on IS NULL OR m.expires_on>=?3)
+                       AND (?4=0 OR m.source_at_ms>?4)
+                       AND m.source_at_ms<?5
+                       AND NOT EXISTS (
+                           SELECT 1 FROM note_context nc
+                           WHERE nc.card_id=m.card_id AND nc.note_id=m.note_id AND nc.phase='review'
+                       )
+                       AND (
+                           NOT EXISTS (
+                               SELECT 1 FROM memory_evidence me
+                               WHERE me.card_id=m.card_id AND me.note_id=m.note_id
+                           )
+                           OR EXISTS (
+                               SELECT 1 FROM memory_evidence me
+                               JOIN chat_messages cm ON cm.conversation_id=me.conversation_id AND cm.message_id=me.message_id
+                               JOIN conversations cv ON cv.conversation_id=cm.conversation_id AND cv.card_id=m.card_id
+                               WHERE me.card_id=m.card_id AND me.note_id=m.note_id
+                                 AND cv.deleted=0 AND cm.recalled=0
+                                 AND (?4=0 OR cm.sent_at_ms>?4)
+                                 AND cm.sent_at_ms<?5
+                                 AND NOT EXISTS (
+                                     SELECT 1 FROM forgotten_chat_sources f
+                                     WHERE f.conversation_id=cm.conversation_id AND f.message_id=cm.message_id
+                                 )
+                                 AND NOT EXISTS (
+                                     SELECT 1 FROM hidden_memory_sources h
+                                     WHERE h.conversation_id=cm.conversation_id AND h.message_id=cm.message_id
+                                 )
+                           )
+                       )
                      ORDER BY m.updated_at_ms DESC LIMIT 1",
                 )?
-                .query_row(params![card, slug], |r| {
+                .query_row(params![card, slug, today, cutoff, before_ms], |r| {
                     let nid: String = r.get(0)?;
                     let date: String = r.get(1)?;
                     Ok(if date.is_empty() {

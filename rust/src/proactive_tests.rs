@@ -1289,7 +1289,7 @@ async fn living_timeline_and_proactive_integrate_impression_and_dream_topics() {
     store
         .write_with(|tx| {
             tx.execute(
-                "UPDATE role_memory SET impression='私密印象：对方最近加班很累' WHERE card_id=?1",
+                "UPDATE role_memory SET impression='私密印象：对方最近加班很累', manual_impression=1 WHERE card_id=?1",
                 [&card.id],
             )?;
             tx.execute(

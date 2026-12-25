@@ -372,12 +372,12 @@ fn consolidation_rejects_fabricated_or_recalled_topic_sources() {
 
     // Casual directory omits [ref:...] database coordinates; explicit lookup keeps them.
     let casual_lines = store
-        .read_with(|db| load_topic_directory_lines(db, CARD, 0, i64::MAX))
+        .read_with(|db| load_topic_directory_lines(db, CARD, TODAY, 0, i64::MAX))
         .unwrap();
     assert_eq!(casual_lines.len(), 1);
     assert!(casual_lines[0].contains("京都旅行") && !casual_lines[0].contains("[ref:"));
     let explicit_lines = store
-        .read_with(|db| load_topic_directory_lines_with_refs(db, CARD, 0, i64::MAX, true))
+        .read_with(|db| load_topic_directory_lines_with_refs(db, CARD, TODAY, 0, i64::MAX, true))
         .unwrap();
     assert_eq!(explicit_lines.len(), 1);
     assert!(explicit_lines[0].contains("京都旅行") && explicit_lines[0].contains("[ref: msg:chat_50:0"));
@@ -860,4 +860,545 @@ fn group_memory_and_private_chat_search_enforce_privacy() {
         })
         .unwrap();
     assert_eq!((lore_n, rel_n, shared_n), (1, 1, 1));
+}
+
+#[test]
+fn forgotten_note_impression_stays_hidden_and_rebuilds_after_run_local_maintenance() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    insert_raw_note(&store, "n_keep", "喜欢喝手冲乌龙茶", "饮食", "用户", 0, false, 100, TODAY);
+    insert_raw_note(&store, "n_forget", "住在旧城南路", "居住", "用户", 0, false, 200, TODAY);
+    store
+        .write_with(|tx| {
+            tx.execute(
+                "UPDATE memories SET pending=0 WHERE card_id=?1",
+                [CARD],
+            )?;
+            tx.execute(
+                "UPDATE role_memory SET impression='旧印象包含旧城南路。', manual_impression=0, revoice_pending=0, last_dream_at_ms=0 WHERE card_id=?1",
+                [CARD],
+            )?;
+            tx.execute(
+                "INSERT INTO portrait_sources(card_id, note_id, faded_at_reflection)
+                 VALUES(?1, 'n_keep', 0), (?1, 'n_forget', 0)",
+                [CARD],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // Forget `n_forget`.
+    store.remove_note(CARD, "n_forget", 500).unwrap();
+    let before_maint = store.vault(CARD, "月", TODAY).unwrap();
+    assert!(before_maint.summary.is_empty());
+    assert!(before_maint.impression_sources.is_empty());
+
+    // Local maintenance clears stored auto impression, wipes all portrait_sources,
+    // and wakes consolidation via pending=1 on 1 surviving eligible note (never revoice_pending).
+    let report = store.run_local_maintenance(CARD, TODAY, 1_000).unwrap();
+    assert!(report.changed);
+
+    let (stored_imp, ps_count, revoice, keep_pending): (String, i64, i64, i64) = store
+        .read_with(|db| {
+            Ok((
+                db.query_row(
+                    "SELECT impression FROM role_memory WHERE card_id=?1",
+                    [CARD],
+                    |r| r.get(0),
+                )?,
+                db.query_row(
+                    "SELECT count(*) FROM portrait_sources WHERE card_id=?1",
+                    [CARD],
+                    |r| r.get(0),
+                )?,
+                db.query_row(
+                    "SELECT revoice_pending FROM role_memory WHERE card_id=?1",
+                    [CARD],
+                    |r| r.get(0),
+                )?,
+                db.query_row(
+                    "SELECT pending FROM memories WHERE card_id=?1 AND note_id='n_keep'",
+                    [CARD],
+                    |r| r.get(0),
+                )?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(stored_imp, "");
+    assert_eq!(ps_count, 0);
+    assert_eq!(revoice, 0);
+    assert_eq!(keep_pending, 1);
+
+    // Immediately following stage_consolidation must NOT deadlock on stored == "" == status.text.
+    let plan = store
+        .stage_consolidation(CARD, TODAY, DreamMode::Sleep, false, 1_100)
+        .unwrap()
+        .expect("stage_consolidation must wake to rebuild cleared auto impression");
+    assert!(plan.update_impression);
+    assert!(plan.prior_impression.is_empty());
+    let raw = json!({
+        "merges": [],
+        "supersessions": [],
+        "topics": [],
+        "impression": "记得对方喜欢喝手冲乌龙茶。",
+        "refs": ["n_keep"]
+    })
+    .to_string();
+    let proposal = store.validate_proposal(&plan, &raw).unwrap();
+    let outcome = store.commit_consolidation(&plan, proposal, 1_200, None).unwrap();
+    assert_eq!(outcome.status, "committed");
+    assert!(outcome.impression_updated);
+
+    let after_rebuild = store.vault(CARD, "月", TODAY).unwrap();
+    assert_eq!(after_rebuild.summary, "记得对方喜欢喝手冲乌龙茶。");
+    assert_eq!(after_rebuild.impression_sources.len(), 1);
+    assert_eq!(after_rebuild.impression_sources[0].note_id, "n_keep");
+    let keep_pending_after: i64 = store
+        .read_with(|db| {
+            Ok(db.query_row(
+                "SELECT pending FROM memories WHERE card_id=?1 AND note_id='n_keep'",
+                [CARD],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(keep_pending_after, 0);
+
+    // When the last remaining note is forgotten, impression stays hidden with no pending loop.
+    store.remove_note(CARD, "n_keep", 1_500).unwrap();
+    store.run_local_maintenance(CARD, TODAY, 1_600).unwrap();
+    let (final_imp, final_ps): (String, i64) = store
+        .read_with(|db| {
+            Ok((
+                db.query_row("SELECT impression FROM role_memory WHERE card_id=?1", [CARD], |r| r.get(0))?,
+                db.query_row("SELECT count(*) FROM portrait_sources WHERE card_id=?1", [CARD], |r| r.get(0))?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(final_imp, "");
+    assert_eq!(final_ps, 0);
+    assert!(store
+        .stage_consolidation(CARD, TODAY, DreamMode::Sleep, false, 1_700 + AUTO_DREAM_THROTTLE_MS)
+        .unwrap()
+        .is_none());
+
+    // Manual impression text is preserved even if a dead portrait_sources link exists.
+    insert_raw_note(&store, "n_dead", "临时旧笔记", "杂项", "用户", 0, false, 2_000, TODAY);
+    store
+        .write_with(|tx| {
+            tx.execute(
+                "UPDATE role_memory SET impression='我的手写印象', manual_impression=1 WHERE card_id=?1",
+                [CARD],
+            )?;
+            tx.execute(
+                "UPDATE memories SET retired=1 WHERE card_id=?1 AND note_id='n_dead'",
+                [CARD],
+            )?;
+            tx.execute(
+                "INSERT INTO portrait_sources(card_id, note_id, faded_at_reflection) VALUES(?1, 'n_dead', 0)",
+                [CARD],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    store.run_local_maintenance(CARD, TODAY, 2_100).unwrap();
+    let manual_vault = store.vault(CARD, "月", TODAY).unwrap();
+    assert_eq!(manual_vault.summary, "我的手写印象");
+    assert!(manual_vault.impression_sources.is_empty());
+
+    // Sibling fix 1: undo_notes clears auto impression + portrait_sources and wakes 1 surviving note.
+    insert_raw_note(&store, "n_survive", "喜欢看夜景", "爱好", "用户", 0, false, 2_200, TODAY);
+    store
+        .write_with(|tx| {
+            tx.execute("UPDATE memories SET pending=0 WHERE card_id=?1", [CARD])?;
+            Ok(())
+        })
+        .unwrap();
+    let imported = store
+        .import_notes(
+            CARD,
+            vec![crate::api::character_memory::PortableMemory {
+                content: "导入的喜欢茉莉花茶".into(),
+                date: Some(TODAY.into()),
+                expires_on: None,
+                importance: 4,
+                archived: false,
+                topic: "茶饮".into(),
+                phase: String::new(),
+                conflict: None,
+            }],
+            TODAY,
+            2_300,
+        )
+        .unwrap();
+    assert_eq!(imported, 1);
+    let batch_id = store.batches(CARD).unwrap()[0].id.clone();
+    let imp_note_id: String = store
+        .read_with(|db| {
+            Ok(db.query_row(
+                "SELECT note_id FROM memories WHERE card_id=?1 AND note_id LIKE 'import:%'",
+                [CARD],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    store
+        .write_with(|tx| {
+            tx.execute(
+                "UPDATE role_memory SET impression='记得导入的茉莉花茶。', manual_impression=0 WHERE card_id=?1",
+                [CARD],
+            )?;
+            tx.execute(
+                "INSERT INTO portrait_sources(card_id, note_id, faded_at_reflection)
+                 VALUES(?1, ?2, 0), (?1, 'n_survive', 0)",
+                rusqlite::params![CARD, imp_note_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(store.undo_notes(CARD, &batch_id, 2_400).unwrap(), 1);
+    let (undo_imp, undo_ps, survive_pending): (String, i64, i64) = store
+        .read_with(|db| {
+            Ok((
+                db.query_row("SELECT impression FROM role_memory WHERE card_id=?1", [CARD], |r| r.get(0))?,
+                db.query_row("SELECT count(*) FROM portrait_sources WHERE card_id=?1", [CARD], |r| r.get(0))?,
+                db.query_row("SELECT pending FROM memories WHERE card_id=?1 AND note_id='n_survive'", [CARD], |r| r.get(0))?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(undo_imp, "");
+    assert_eq!(undo_ps, 0);
+    assert_eq!(survive_pending, 1);
+}
+
+#[test]
+fn local_exact_merge_repoints_portrait_sources_without_wiping_impression() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    insert_raw_note(&store, "n_canon", "喜欢喝冰美式咖啡", "咖啡", "用户", 0, false, 100, TODAY);
+    insert_raw_note(&store, "n_dup", "喜欢喝冰美式咖啡", "咖啡", "用户", 0, false, 200, TODAY);
+    store
+        .write_with(|tx| {
+            tx.execute(
+                "UPDATE memories SET pending=0 WHERE card_id=?1",
+                [CARD],
+            )?;
+            tx.execute(
+                "UPDATE role_memory SET impression='记得对方喜欢喝冰美式咖啡。', manual_impression=0 WHERE card_id=?1",
+                [CARD],
+            )?;
+            tx.execute(
+                "INSERT INTO portrait_sources(card_id, note_id, faded_at_reflection)
+                 VALUES(?1, 'n_dup', 1)",
+                [CARD],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let report = store.run_local_maintenance(CARD, TODAY, 1_000).unwrap();
+    assert_eq!(report.exact_merged, 1);
+
+    let vault = store.vault(CARD, "月", TODAY).unwrap();
+    assert_eq!(vault.summary, "记得对方喜欢喝冰美式咖啡。");
+    assert_eq!(vault.impression_sources.len(), 1);
+    assert_eq!(vault.impression_sources[0].note_id, "n_canon");
+    assert!(vault.impression_sources[0].faded);
+}
+
+#[test]
+fn dream_topic_multi_source_invalidation_and_all_live_invariant() {
+    use crate::memory::consolidation::load_dream_topic_dtos;
+    use crate::memory::search::MemorySearch;
+
+    let seed_pair_topic = |store: &Store, slug: &str, n1: &str, n2: &str| {
+        store
+            .write_with(|tx| {
+                tx.execute(
+                    "INSERT INTO dream_topics(card_id,slug,title,summary,body,display_order,updated_at_ms)
+                     VALUES(?1,?2,'双源主题','包含两段记忆的摘要','正文',0,500)",
+                    rusqlite::params![CARD, slug],
+                )?;
+                tx.execute(
+                    "INSERT INTO dream_topic_sources(card_id,slug,source_type,source_id,conversation_id)
+                     VALUES(?1,?2,'note',?3,''),(?1,?2,'note',?4,'')",
+                    rusqlite::params![CARD, slug, n1, n2],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    };
+    let topic_visible_anywhere = |store: &Store, slug: &str| -> bool {
+        let dtos = store
+            .read_with(|db| load_dream_topic_dtos(db, CARD, TODAY, 0, i64::MAX))
+            .unwrap();
+        let dir = store
+            .read_with(|db| load_topic_directory_lines_with_refs(db, CARD, TODAY, 0, i64::MAX, true))
+            .unwrap();
+        let desc = store
+            .read_with(|db| {
+                MemorySearch::from_tool_args(&json!({"mode": "describe"}))
+                    .unwrap()
+                    .lookup(db, CARD, TODAY, i64::MAX)
+            })
+            .unwrap();
+        dtos.iter().any(|t| t.slug == slug)
+            || dir.iter().any(|l| l.contains("双源主题"))
+            || desc.iter().any(|l| l.contains(&format!("[topic:{slug}]")))
+    };
+
+    // Case 1: remove_note deletes the entire multi-source topic immediately.
+    {
+        let fixture = Fixture::new();
+        let store = fixture.open();
+        insert_raw_note(&store, "a1", "喜欢吃梨", "水果", "用户", 0, false, 100, TODAY);
+        insert_raw_note(&store, "a2", "喜欢吃桃", "水果", "用户", 0, false, 110, TODAY);
+        seed_pair_topic(&store, "t_rm", "a1", "a2");
+        assert!(topic_visible_anywhere(&store, "t_rm"));
+        store.remove_note(CARD, "a2", 200).unwrap();
+        assert!(!topic_visible_anywhere(&store, "t_rm"));
+    }
+
+    // Case 2: set_note_archived(true) deletes topic immediately.
+    {
+        let fixture = Fixture::new();
+        let store = fixture.open();
+        insert_raw_note(&store, "b1", "爱听雨声", "习惯", "用户", 0, false, 100, TODAY);
+        insert_raw_note(&store, "b2", "爱看晚霞", "习惯", "用户", 0, false, 110, TODAY);
+        seed_pair_topic(&store, "t_arch", "b1", "b2");
+        store.set_note_archived(CARD, "b2", true, TODAY, 200).unwrap();
+        assert!(!topic_visible_anywhere(&store, "t_arch"));
+    }
+
+    // Case 3: save_note content edit deletes topic immediately.
+    {
+        let fixture = Fixture::new();
+        let store = fixture.open();
+        insert_raw_note(&store, "c1", "早上喝豆浆", "早餐", "用户", 0, false, 100, TODAY);
+        insert_raw_note(&store, "c2", "早上吃包子", "早餐", "用户", 0, false, 110, TODAY);
+        seed_pair_topic(&store, "t_edit", "c1", "c2");
+        store
+            .save_note(CARD, Some("c2"), "早上改吃全麦面包", 4, false, TODAY, 200)
+            .unwrap();
+        assert!(!topic_visible_anywhere(&store, "t_edit"));
+    }
+
+    // Case 4: undo_notes deletes topic referencing undone import note.
+    {
+        let fixture = Fixture::new();
+        let store = fixture.open();
+        insert_raw_note(&store, "d1", "喜欢散步", "运动", "用户", 0, false, 100, TODAY);
+        store
+            .import_notes(
+                CARD,
+                vec![crate::api::character_memory::PortableMemory {
+                    content: "喜欢慢跑".into(),
+                    date: Some(TODAY.into()),
+                    expires_on: None,
+                    importance: 4,
+                    archived: false,
+                    topic: "运动".into(),
+                    phase: String::new(),
+                    conflict: None,
+                }],
+                TODAY,
+                150,
+            )
+            .unwrap();
+        let batch_id = store.batches(CARD).unwrap()[0].id.clone();
+        let imp_id: String = store
+            .read_with(|db| {
+                Ok(db.query_row(
+                    "SELECT note_id FROM memories WHERE card_id=?1 AND note_id LIKE 'import:%'",
+                    [CARD],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        seed_pair_topic(&store, "t_undo", "d1", &imp_id);
+        assert!(topic_visible_anywhere(&store, "t_undo"));
+        assert_eq!(store.undo_notes(CARD, &batch_id, 200).unwrap(), 1);
+        assert!(!topic_visible_anywhere(&store, "t_undo"));
+    }
+
+    // Case 5: sync_retractions deletes topic citing recalled message or its note.
+    {
+        let fixture = Fixture::new();
+        let store = fixture.open();
+        seed_dm_msg(&store, CHAT, 1, "周末去海边", "好呀", TODAY);
+        seed_dm_msg(&store, CHAT, 2, "海边秘密心愿", "嗯嗯", TODAY);
+        insert_raw_note(&store, "e1", "周末去海边", "旅行", "用户", 0, false, 10_000, TODAY);
+        insert_raw_note(&store, "e2", "海边秘密心愿", "旅行", "用户", 0, false, 20_000, TODAY);
+        store
+            .write_with(|tx| {
+                tx.execute(
+                    "INSERT INTO memory_evidence VALUES(?1,'e1',?2,'u1'),(?1,'e2',?2,'u2')",
+                    rusqlite::params![CARD, CHAT],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        seed_pair_topic(&store, "t_retract", "e1", "e2");
+        let ver = store.checkpoint(CHAT, CARD).unwrap().history_version;
+        assert!(store
+            .sync_retractions(CHAT, CARD, &["u2".into()], ver, 25_000)
+            .unwrap()
+            .is_some());
+        assert!(!topic_visible_anywhere(&store, "t_retract"));
+    }
+
+    // Case 6: run_local_maintenance deletes entire multi-source topic if one source died in SQL.
+    {
+        let fixture = Fixture::new();
+        let store = fixture.open();
+        insert_raw_note(&store, "f1", "喜欢烘焙", "爱好", "用户", 0, false, 100, TODAY);
+        insert_raw_note(&store, "f2", "喜欢养花", "爱好", "用户", 0, false, 110, TODAY);
+        seed_pair_topic(&store, "t_maint", "f1", "f2");
+        store
+            .write_with(|tx| {
+                tx.execute("UPDATE memories SET retired=1 WHERE card_id=?1 AND note_id='f2'", [CARD])?;
+                Ok(())
+            })
+            .unwrap();
+        // Hidden immediately even before maintenance runs.
+        assert!(!topic_visible_anywhere(&store, "t_maint"));
+        // Maintenance deletes the entire dream_topics row instead of pruning only f2.
+        store.run_local_maintenance(CARD, TODAY, 500).unwrap();
+        let cnt: i64 = store
+            .read_with(|db| {
+                Ok(db.query_row(
+                    "SELECT count(*) FROM dream_topics WHERE card_id=?1 AND slug='t_maint'",
+                    [CARD],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(cnt, 0);
+    }
+
+    // Case 7: fallback path blocks expired, forgotten, hidden, and post-before_ms notes.
+    {
+        let fixture = Fixture::new();
+        let store = fixture.open();
+        seed_dm_msg(&store, CHAT, 1, "过期行程", "好", TODAY);
+        seed_dm_msg(&store, CHAT, 2, "遗忘消息", "好", TODAY);
+        seed_dm_msg(&store, CHAT, 3, "隐藏来源", "好", TODAY);
+        insert_raw_note(&store, "g_exp", "过期笔记", "t", "用户", 0, false, 100, TODAY);
+        insert_raw_note(&store, "g_fgt", "遗忘笔记", "t", "用户", 0, false, 100, TODAY);
+        insert_raw_note(&store, "g_hid", "隐藏笔记", "t", "用户", 0, false, 100, TODAY);
+        insert_raw_note(&store, "g_ret", "退休关联", "t", "用户", 0, false, 100, TODAY);
+        insert_raw_note(&store, "g_fut", "未来笔记", "t", "用户", 0, false, 50_000, TODAY);
+        store
+            .write_with(|tx| {
+                tx.execute(
+                    "UPDATE memories SET expires_on=?2 WHERE card_id=?1 AND note_id='g_exp'",
+                    rusqlite::params![CARD, EARLIER],
+                )?;
+                tx.execute(
+                    "INSERT INTO memory_evidence VALUES(?1,'g_fgt',?2,'u2'),(?1,'g_hid',?2,'u3'),(?1,'g_ret',?2,'u3')",
+                    rusqlite::params![CARD, CHAT],
+                )?;
+                tx.execute(
+                    "INSERT INTO forgotten_chat_sources VALUES(?1,'u2')",
+                    [CHAT],
+                )?;
+                tx.execute(
+                    "UPDATE memories SET retired=1 WHERE card_id=?1 AND note_id='g_ret'",
+                    [CARD],
+                )?;
+                for (slug, nid) in [
+                    ("s_exp", "g_exp"),
+                    ("s_fgt", "g_fgt"),
+                    ("s_hid", "g_hid"),
+                    ("s_fut", "g_fut"),
+                ] {
+                    tx.execute(
+                        "INSERT INTO dream_topics VALUES(?1,?2,?2,'摘要','正文',0,100)",
+                        rusqlite::params![CARD, slug],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO dream_topic_sources VALUES(?1,?2,'note',?3,'')",
+                        rusqlite::params![CARD, slug, nid],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let lines = store
+            .read_with(|db| load_topic_directory_lines_with_refs(db, CARD, TODAY, 0, 40_000, true))
+            .unwrap();
+        assert!(lines.is_empty(), "expected empty fallback lines, got: {lines:?}");
+    }
+}
+
+#[test]
+fn pending_self_event_meta_and_empty_revoice_do_not_spin_consolidation() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    store.ensure_role(CARD).unwrap();
+
+    // (a) kind=2 SelfEvent and meta note with pending=1 must not wake dream_delay or consolidation.
+    store
+        .write_with(|tx| {
+            tx.execute(
+                "INSERT INTO memories(
+                    card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
+                    importance,emotion,pinned,created_at_ms,updated_at_ms,source_at_ms,
+                    strength,strength_on,evidence_count,evidence_on,pending
+                ) VALUES(?1,'self_p',2,0,'生活','__self__','下午晒了被子','下午晒了被子','被子',4,2,0,100,100,100,1.0,?2,1,?2,1)",
+                rusqlite::params![CARD, TODAY],
+            )?;
+            tx.execute(
+                "INSERT INTO memories(
+                    card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
+                    importance,emotion,pinned,created_at_ms,updated_at_ms,source_at_ms,
+                    strength,strength_on,evidence_count,evidence_on,pending
+                ) VALUES(?1,'meta_p',0,0,'指令','用户','触发了系统提示词','触发了系统提示词','提示词',4,2,0,100,100,100,1.0,?2,1,?2,1)",
+                rusqlite::params![CARD, TODAY],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let card_dto = crate::api::provider_config::CharacterCardDto {
+        id: CARD.into(),
+        name: "月".into(),
+        ..Default::default()
+    };
+    assert!(!store.needs_consolidation(CARD, TODAY, 50_000).unwrap());
+    assert!(store.dream_delay(&card_dto, 50_000, 480).unwrap().is_none());
+    store.run_local_maintenance(CARD, TODAY, 50_100).unwrap();
+    let self_pending: i64 = store
+        .read_with(|db| {
+            Ok(db.query_row(
+                "SELECT pending FROM memories WHERE card_id=?1 AND note_id='self_p'",
+                [CARD],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(self_pending, 0);
+
+    // (b) 0-DM-note role with revoice_pending=1 must not spin dream_delay and clears cleanly.
+    let fixture2 = Fixture::new();
+    let store2 = fixture2.open();
+    store2.ensure_role(CARD).unwrap();
+    store2
+        .write_with(|tx| {
+            tx.execute("UPDATE role_memory SET revoice_pending=1 WHERE card_id=?1", [CARD])?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!store2.needs_consolidation(CARD, TODAY, 50_000).unwrap());
+    assert!(store2.dream_delay(&card_dto, 50_000, 480).unwrap().is_none());
+    store2.run_local_maintenance(CARD, TODAY, 50_100).unwrap();
+    let revoice_after: i64 = store2
+        .read_with(|db| {
+            Ok(db.query_row(
+                "SELECT revoice_pending FROM role_memory WHERE card_id=?1",
+                [CARD],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(revoice_after, 0);
 }

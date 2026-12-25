@@ -112,7 +112,7 @@ class _GroupMemoryScreenState extends State<GroupMemoryScreen> {
     if (!ok || !mounted) return;
     setState(() => _busy = true);
     try {
-      final detail = await memoryDetail(
+      final detail = await LunaRustBridge.loadMemoryDetail(
         cardId: note.cardId,
         entryId: note.noteId,
       );
@@ -121,7 +121,7 @@ class _GroupMemoryScreenState extends State<GroupMemoryScreen> {
         for (final g in detail.audience)
           if (g.allowed && g.groupId != widget.groupId) g.groupId,
       ];
-      await setMemoryAudience(
+      await LunaRustBridge.updateMemoryAudience(
         cardId: note.cardId,
         entryId: note.noteId,
         projection: projection,

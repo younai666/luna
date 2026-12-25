@@ -114,14 +114,14 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
     }
   }
 
-  Future<void> _changeVault(
+  Future<bool> _changeVault(
     String cardId,
     Future<CharacterMemoryVaultDto> Function() change, {
     required String failure,
     bool refresh = false,
   }) async {
     if (!mounted || _cardId != cardId || _pendingChanges.containsKey(cardId)) {
-      return;
+      return false;
     }
     final int view = _view;
     final previous = _vault;
@@ -131,12 +131,14 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
       _refreshing = refresh;
     });
     CharacterMemoryVaultDto? updated;
+    bool succeeded = false;
     try {
       final next = await change();
       if (next.cardId != cardId) {
         throw StateError('Memory vault belongs to a different role');
       }
       updated = next;
+      succeeded = true;
       if (refresh && next.summary.trim().isEmpty && mounted && _view == view) {
         final known = {
           for (final entry in previous?.entries ?? const <MemoryEntryDto>[])
@@ -176,6 +178,7 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
         });
       }
     }
+    return succeeded;
   }
 
   Future<void> _clearVault(CharacterMemoryVaultDto vault) =>
@@ -241,6 +244,7 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
         (vault.summary.trim().isNotEmpty ||
             vault.entries.isNotEmpty ||
             vault.recentBackground.isNotEmpty ||
+            vault.dreamTopics.isNotEmpty ||
             vault.totalTurnsIngested > 0);
     final String title = vault == null ? '记忆摘要' : '${vault.cardName} · 记忆';
     final int view = _view;

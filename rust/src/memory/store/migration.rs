@@ -391,16 +391,32 @@ fn backfill_dream_v27(tx: &Connection) -> DbResult<()> {
         "UPDATE chat_messages SET raw_terms='' WHERE recalled=1 AND raw_terms<>''",
         [],
     )?;
-    let mut cursor = 0_i64;
+    let mut cursor_conv = String::new();
+    let mut cursor_pos = -1_i64;
+    let mut last_conv = String::new();
+    let mut last_user_hidden = false;
     loop {
         let batch = {
             let mut query = tx.prepare_cached(
-                "SELECT row_id,content FROM chat_messages
-                 WHERE row_id>?1 AND recalled=0 AND raw_terms='' AND content<>''
-                 ORDER BY row_id LIMIT 256",
+                "SELECT row_id,conversation_id,position,is_user,recalled,raw_terms,content,
+                        EXISTS(SELECT 1 FROM hidden_memory_sources h
+                               WHERE h.conversation_id=chat_messages.conversation_id
+                                 AND h.message_id=chat_messages.message_id)
+                 FROM chat_messages
+                 WHERE conversation_id>?1 OR (conversation_id=?1 AND position>?2)
+                 ORDER BY conversation_id,position LIMIT 256",
             )?;
-            let rows = query.query_map([cursor], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            let rows = query.query_map(params![cursor_conv, cursor_pos], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, bool>(3)?,
+                    r.get::<_, bool>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, bool>(7)?,
+                ))
             })?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
@@ -409,12 +425,27 @@ fn backfill_dream_v27(tx: &Connection) -> DbResult<()> {
         }
         let mut update =
             tx.prepare_cached("UPDATE chat_messages SET raw_terms=?2 WHERE row_id=?1")?;
-        for (row_id, content) in batch {
-            let raw = index_raw_message(&content);
-            if !raw.is_empty() {
-                update.execute(params![row_id, raw])?;
+        for (row_id, conv, pos, is_user, recalled, raw_terms, content, hidden) in batch {
+            if conv != last_conv {
+                last_conv.clone_from(&conv);
+                last_user_hidden = false;
             }
-            cursor = row_id;
+            let suppress = recalled || hidden || (!is_user && last_user_hidden);
+            if is_user {
+                last_user_hidden = recalled || hidden;
+            }
+            if suppress {
+                if !raw_terms.is_empty() {
+                    update.execute(params![row_id, ""])?;
+                }
+            } else if raw_terms.is_empty() && !content.is_empty() {
+                let raw = index_raw_message(&content);
+                if !raw.is_empty() {
+                    update.execute(params![row_id, raw])?;
+                }
+            }
+            cursor_conv = conv;
+            cursor_pos = pos;
         }
     }
     let cards: Vec<String> = {

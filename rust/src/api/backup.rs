@@ -141,7 +141,11 @@ fn export(root: &Path, cache: &Path, password: &str, config: &[u8]) -> DbResult<
     let sources = DB.map(|(path, _)| root.join(path));
     let locks = sources
         .iter()
-        .map(|src| Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_WRITE))
+        .map(|src| {
+            let db = Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            db.busy_timeout(std::time::Duration::from_millis(5000))?;
+            Ok::<_, rusqlite::Error>(db)
+        })
         .collect::<Result<Vec<_>, _>>()?;
     for db in &locks {
         db.execute_batch("BEGIN IMMEDIATE")?;
@@ -149,6 +153,7 @@ fn export(root: &Path, cache: &Path, password: &str, config: &[u8]) -> DbResult<
     for ((name, _), src) in DB.into_iter().zip(sources) {
         let target = stage.0.join(src.file_name().ok_or("路径无效")?);
         let db = Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(std::time::Duration::from_millis(5000))?;
         db.execute("VACUUM INTO ?1", [target.to_str().ok_or("路径无效")?])?;
         if name == DB[0].0 {
             // Discard transient jobs and uncommitted dream drafts from the snapshot, never from the live DB.

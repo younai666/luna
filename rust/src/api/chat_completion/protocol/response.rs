@@ -42,11 +42,12 @@ pub(super) fn extract_openai_turn(root: &Value) -> Result<ModelTurn, &'static st
                 })
         })
         .unwrap_or_default();
-    let tool_calls = extract_openai_tool_calls(msg);
+    let (tool_calls, raw_tool_calls) = extract_openai_tool_calls(msg);
     if !tool_calls.is_empty() {
         let mut assistant_turn = msg.clone();
         if let Some(map) = assistant_turn.as_object_mut() {
             map.entry("role").or_insert_with(|| serde_json::json!("assistant"));
+            map.insert("tool_calls".to_owned(), Value::Array(raw_tool_calls));
         }
         return Ok(ModelTurn {
             text,
@@ -60,8 +61,9 @@ pub(super) fn extract_openai_turn(root: &Value) -> Result<ModelTurn, &'static st
     Err("模型返回内容为空")
 }
 
-fn extract_openai_tool_calls(msg: &Value) -> Vec<NativeToolCall> {
+fn extract_openai_tool_calls(msg: &Value) -> (Vec<NativeToolCall>, Vec<Value>) {
     let mut calls = Vec::new();
+    let mut raw_calls = Vec::new();
     for (index, item) in msg
         .get("tool_calls")
         .and_then(Value::as_array)
@@ -90,6 +92,11 @@ fn extract_openai_tool_calls(msg: &Value) -> Vec<NativeToolCall> {
             .get("arguments")
             .map(parse_tool_arguments)
             .unwrap_or_else(|| serde_json::json!({}));
+        let mut raw_item = item.clone();
+        if let Some(map) = raw_item.as_object_mut() {
+            map.insert("id".to_owned(), Value::String(id.clone()));
+        }
+        raw_calls.push(raw_item);
         calls.push(NativeToolCall {
             id,
             provider_id: None,
@@ -97,7 +104,7 @@ fn extract_openai_tool_calls(msg: &Value) -> Vec<NativeToolCall> {
             arguments,
         });
     }
-    calls
+    (calls, raw_calls)
 }
 
 #[cfg(test)]
@@ -117,8 +124,10 @@ pub(super) fn extract_anthropic_turn(root: &Value) -> Option<ModelTurn> {
     })
     .unwrap_or_default();
     let mut tool_calls = Vec::new();
+    let mut kept_parts = Vec::with_capacity(parts.len());
     for (index, part) in parts.iter().enumerate() {
         if part.get("type").and_then(Value::as_str) != Some("tool_use") {
+            kept_parts.push(part.clone());
             continue;
         }
         let Some(name) = part
@@ -139,6 +148,11 @@ pub(super) fn extract_anthropic_turn(root: &Value) -> Option<ModelTurn> {
             .get("input")
             .map(parse_tool_arguments)
             .unwrap_or_else(|| serde_json::json!({}));
+        let mut raw_part = part.clone();
+        if let Some(map) = raw_part.as_object_mut() {
+            map.insert("id".to_owned(), Value::String(id.clone()));
+        }
+        kept_parts.push(raw_part);
         tool_calls.push(NativeToolCall {
             id,
             provider_id: None,
@@ -152,7 +166,7 @@ pub(super) fn extract_anthropic_turn(root: &Value) -> Option<ModelTurn> {
             tool_calls,
             raw_assistant_turn: Some(serde_json::json!({
                 "role": "assistant",
-                "content": parts,
+                "content": kept_parts,
             })),
         });
     }
@@ -194,8 +208,10 @@ pub(super) fn extract_gemini_turn(root: &Value) -> Option<ModelTurn> {
     })
     .unwrap_or_default();
     let mut tool_calls = Vec::new();
+    let mut kept_parts = Vec::with_capacity(parts.len());
     for (index, part) in parts.iter().enumerate() {
         let Some(call) = part.get("functionCall") else {
+            kept_parts.push(part.clone());
             continue;
         };
         let Some(name) = call
@@ -218,6 +234,7 @@ pub(super) fn extract_gemini_turn(root: &Value) -> Option<ModelTurn> {
             .get("args")
             .map(parse_tool_arguments)
             .unwrap_or_else(|| serde_json::json!({}));
+        kept_parts.push(part.clone());
         tool_calls.push(NativeToolCall {
             id,
             provider_id,
@@ -229,6 +246,7 @@ pub(super) fn extract_gemini_turn(root: &Value) -> Option<ModelTurn> {
         let mut assistant_turn = content.clone();
         if let Some(map) = assistant_turn.as_object_mut() {
             map.entry("role").or_insert_with(|| serde_json::json!("model"));
+            map.insert("parts".to_owned(), Value::Array(kept_parts));
         }
         return Some(ModelTurn {
             text,

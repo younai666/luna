@@ -693,10 +693,14 @@ pub(crate) fn share(
     )?;
     for group in groups {
         db.execute(
-            "INSERT INTO note_sharing(card_id,note_id,group_id) VALUES(?1,?2,?3)",
+            "INSERT OR IGNORE INTO note_sharing(card_id,note_id,group_id) VALUES(?1,?2,?3)",
             params![card_id, entry_id, group],
         )?;
     }
+    db.execute(
+        "UPDATE role_memory SET updated_at_ms=max(updated_at_ms+1,?2) WHERE card_id=?1 AND deleted=0",
+        params![card_id, now_ms()],
+    )?;
     Ok(())
 }
 
@@ -765,4 +769,97 @@ pub fn undo_memory_batch(card_id: String, batch: String) -> Result<u32, String> 
     storage()?
         .undo_notes(&card_id, &batch, now_ms())
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::share;
+    use crate::memory::Store;
+    use rusqlite::params;
+
+    #[test]
+    fn share_bumps_updated_at_ms_without_changing_revision() {
+        let root = std::env::temp_dir().join(format!(
+            "luna-char-mem-share-{}-{}",
+            std::process::id(),
+            crate::memory::now_ms()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = Store::at(&root).unwrap();
+        store.ensure_role("c1").unwrap();
+        let initial_ts = 10_000_i64;
+        store
+            .write_with(|tx| {
+                tx.execute(
+                    "UPDATE role_memory SET updated_at_ms=?1, revision=7 WHERE card_id='c1'",
+                    [initial_ts],
+                )?;
+                tx.execute(
+                    "INSERT INTO conversations(conversation_id,card_id,changed_at_ms) VALUES('conv1','c1',100)",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO chat_messages(
+                        conversation_id,message_id,position,is_user,starts_turn,
+                        content,image_count,recalled,sent_at_ms,local_date,searchable,terms
+                    ) VALUES('conv1','m1',0,1,1,'我喜欢乌龙茶',0,0,100,'2026-12-24','我喜欢乌龙茶','乌龙茶')",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO memories(
+                        card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
+                        importance,emotion,created_at_ms,updated_at_ms,source_at_ms,
+                        strength_on,evidence_on,source_scope,is_private,group_summary
+                    ) VALUES(
+                        'c1','n1',0,0,'茶','用户','喜欢乌龙茶','喜欢乌龙茶','乌龙茶',
+                        4,1,100,100,100,'2026-12-24','2026-12-24','dm',0,'喜欢喝茶'
+                    )",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO memory_evidence(card_id,note_id,conversation_id,message_id) VALUES('c1','n1','conv1','m1')",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO chat_groups(group_id,name,announcement,created_at_ms,updated_at_ms) VALUES('g1','茶友群','',100,100)",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO chat_group_members(group_id,card_id,nickname,role_summary,joined_at_ms) VALUES('g1','c1','星河','',100)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let (ts_after_grant, rev_after_grant): (i64, i64) = store
+            .write_with(|tx| {
+                share(tx, "c1", "n1", "喜欢喝茶", &["g1".to_owned()])?;
+                // Idempotent duplicate group IDs must not fail on PK conflict.
+                share(tx, "c1", "n1", "喜欢喝茶", &["g1".to_owned(), "g1".to_owned()])?;
+                Ok(tx.query_row(
+                    "SELECT updated_at_ms, revision FROM role_memory WHERE card_id='c1'",
+                    params![],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert!(ts_after_grant > initial_ts);
+        assert_eq!(rev_after_grant, 7);
+
+        let (ts_after_revoke, rev_after_revoke): (i64, i64) = store
+            .write_with(|tx| {
+                share(tx, "c1", "n1", "喜欢喝茶", &[])?;
+                Ok(tx.query_row(
+                    "SELECT updated_at_ms, revision FROM role_memory WHERE card_id='c1'",
+                    params![],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert!(ts_after_revoke > ts_after_grant);
+        assert_eq!(rev_after_revoke, 7);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

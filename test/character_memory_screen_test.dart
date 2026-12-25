@@ -18,6 +18,7 @@ import 'package:luna/theme/luna_appearance.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_prism_localizations.dart';
 import 'package:luna/theme/luna_theme.dart';
+import 'package:luna/widgets/luna_glass_switch.dart';
 
 CharacterCardDto _role(String id, String name) => CharacterCardDto(
   id: id,
@@ -50,6 +51,7 @@ class _MemoryApi extends RustLibApi {
   GroupMemoryVaultDto? groupVault;
   MemoryVaultCountDto? summaryCount;
   Object? refreshError;
+  Object? resolveReviewError;
   VoidCallback? beforeRefresh;
   int _request = 0;
 
@@ -110,6 +112,35 @@ class _MemoryApi extends RustLibApi {
     required List<String> groups,
   }) async {
     revokedNotes.add((cardId, entryId, groups));
+    if (vault.cardId == cardId) {
+      _update(
+        entries: [
+          for (final e in vault.entries)
+            if (e.id != entryId)
+              e
+            else
+              MemoryEntryDto(
+                id: e.id,
+                content: e.content,
+                editableContent: e.editableContent,
+                importance: e.importance,
+                pinned: e.pinned,
+                active: e.active,
+                activation: e.activation,
+                pendingReview: e.pendingReview,
+                createdAtMs: e.createdAtMs,
+                updatedAtMs: e.updatedAtMs,
+                sourceScope: e.sourceScope,
+                sourceGroupName: e.sourceGroupName,
+                origin: e.origin,
+                evidenceCount: e.evidenceCount,
+                evidenceOn: e.evidenceOn,
+                sharedGroupCount: groups.length,
+                previousContent: e.previousContent,
+              ),
+        ],
+      );
+    }
     final gv = groupVault;
     if (gv != null) {
       groupVault = GroupMemoryVaultDto(
@@ -146,6 +177,7 @@ class _MemoryApi extends RustLibApi {
     String? editedContent,
     required String today,
   }) async {
+    if (resolveReviewError case final error?) throw error;
     resolvedReviews.add((entryId, accept, editedContent));
     _update(
       entries: [
@@ -1321,6 +1353,243 @@ void main() {
       expect(find.text('我周末想去海边吹风'), findsOneWidget);
       expect(find.text('海边不错，记得带件外套'), findsNothing);
       expect(api.dmSearches.last, ('海边', 'user'));
+    },
+  );
+
+  testWidgets(
+    'group revoke publishes refreshed active vault and audience-only edit refreshes non-active role immediately',
+    (tester) async {
+      final activeRole = _role('active_role_share', '星河');
+      final nonActiveRole = _role('other_role_share', '山茶');
+      await LunaRustBridge.saveCharacterCardEntry(activeRole, setActive: true);
+      await LunaRustBridge.saveCharacterCardEntry(
+        nonActiveRole,
+        setActive: false,
+      );
+
+      final api = _MemoryApi(
+        CharacterMemoryVaultDto(
+          cardId: activeRole.id,
+          cardName: activeRole.name,
+          summary: '',
+          impressionLimit: 560,
+          entries: const [
+            MemoryEntryDto(
+              id: 'n_active',
+              content: '喜欢晴天散步',
+              editableContent: '喜欢晴天散步',
+              importance: 4,
+              pinned: false,
+              active: true,
+              activation: MemoryActivation.active,
+              pendingReview: false,
+              createdAtMs: 1,
+              updatedAtMs: 1,
+              sourceScope: 'dm',
+              origin: 0,
+              evidenceCount: 1,
+              evidenceOn: '2026-12-10',
+              sharedGroupCount: 1,
+            ),
+          ],
+          recentBackground: const [],
+          updatedAtMs: 10,
+          totalTurnsIngested: 1,
+          manualImpression: false,
+          impressionSources: const [],
+          dreamTopics: const [],
+          lastDreamAtMs: 0,
+        ),
+      )..groupVault = GroupMemoryVaultDto(
+          groupId: 'g1',
+          lore: const [],
+          relations: const [],
+          sharedNotes: [
+            GroupSharedNoteDto(
+              cardId: activeRole.id,
+              cardName: activeRole.name,
+              noteId: 'n_active',
+              summary: '喜欢晴天散步',
+              evidenceOn: '2026-12-10',
+            ),
+          ],
+        );
+      addTearDown(LunaRustBridge.useMockMemoryApi(api));
+
+      // Seed activeCharacterMemory before revoking from GroupMemoryScreen.
+      await LunaRustBridge.loadMemoryVault(cardId: activeRole.id);
+      expect(
+        LunaRustBridge.activeCharacterMemory.value.entries.single.sharedGroupCount,
+        1,
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(home: GroupMemoryScreen(groupId: 'g1')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('撤销共享'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('撤销'));
+      await tester.pumpAndSettle();
+      expect(
+        LunaRustBridge.activeCharacterMemory.value.entries.single.sharedGroupCount,
+        0,
+      );
+      expect(
+        LunaRustBridge.activeCharacterMemory.value.updatedAtMs,
+        greaterThan(10),
+      );
+
+      // Now open a non-active role and toggle audience only (content & pin unchanged).
+      api.vault = CharacterMemoryVaultDto(
+        cardId: nonActiveRole.id,
+        cardName: nonActiveRole.name,
+        summary: '',
+        impressionLimit: 560,
+        entries: const [
+          MemoryEntryDto(
+            id: 'n_other',
+            content: '喜欢听爵士乐',
+            editableContent: '喜欢听爵士乐',
+            importance: 4,
+            pinned: false,
+            active: true,
+            activation: MemoryActivation.active,
+            pendingReview: false,
+            createdAtMs: 2,
+            updatedAtMs: 2,
+            sourceScope: 'dm',
+            origin: 0,
+            evidenceCount: 1,
+            evidenceOn: '2026-12-12',
+            sharedGroupCount: 1,
+          ),
+        ],
+        recentBackground: const [],
+        updatedAtMs: 20,
+        totalTurnsIngested: 1,
+        manualImpression: false,
+        impressionSources: const [],
+        dreamTopics: const [],
+        lastDreamAtMs: 0,
+      );
+      await tester.pumpWidget(
+        MaterialApp(home: CharacterMemoryScreen(cardId: nonActiveRole.id)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('已共享'), findsOneWidget);
+
+      await tester.tap(find.text('喜欢听爵士乐'));
+      await tester.pumpAndSettle();
+      final weekendSwitch = find.byWidgetPredicate(
+        (w) => w is LunaGlassSwitch && w.semanticsLabel == '允许分享到周末群',
+      );
+      await tester.tap(weekendSwitch);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(prism.PressSurface, '保存'));
+      await tester.pumpAndSettle();
+
+      expect(api.revokedNotes.last.$1, nonActiveRole.id);
+      expect(api.revokedNotes.last.$2, 'n_other');
+      expect(api.revokedNotes.last.$3, isEmpty);
+      expect(find.text('已共享'), findsNothing);
+    },
+  );
+
+  testWidgets('clear menu action is enabled when only dreamTopics exist', (
+    tester,
+  ) async {
+    final role = _role('mem_dream_only_clear', '青苔');
+    await LunaRustBridge.saveCharacterCardEntry(role, setActive: true);
+    final api = _MemoryApi(
+      CharacterMemoryVaultDto(
+        cardId: role.id,
+        cardName: role.name,
+        summary: '',
+        impressionLimit: 560,
+        entries: const [],
+        recentBackground: const [],
+        updatedAtMs: 1,
+        totalTurnsIngested: 0,
+        manualImpression: false,
+        impressionSources: const [],
+        dreamTopics: const [
+          DreamTopicDto(
+            slug: 'coffee',
+            title: '咖啡口味',
+            summary: '偏爱浅烘手冲',
+            body: '对方偏爱浅烘手冲咖啡。',
+            sourceCount: 1,
+            updatedAtMs: 1,
+          ),
+        ],
+        lastDreamAtMs: 1,
+      ),
+    );
+    addTearDown(LunaRustBridge.useMockMemoryApi(api));
+
+    await tester.pumpWidget(const MaterialApp(home: CharacterMemoryScreen()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(CharacterMemoryScreen.moreMenuKey));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(CharacterMemoryScreen.clearAllKey));
+    await tester.pumpAndSettle();
+    expect(find.text('清空「青苔」的记忆？'), findsOneWidget);
+  });
+
+  testWidgets(
+    'pending review stays open and keeps item when resolve fails',
+    (tester) async {
+      final role = _role('mem_review_fail', '若竹');
+      await LunaRustBridge.saveCharacterCardEntry(role, setActive: true);
+      final api = _MemoryApi(
+        CharacterMemoryVaultDto(
+          cardId: role.id,
+          cardName: role.name,
+          summary: '',
+          impressionLimit: 560,
+          entries: const [
+            MemoryEntryDto(
+              id: 'rev-fail-1',
+              content: '改住苏州',
+              editableContent: '改住苏州',
+              importance: 4,
+              pinned: false,
+              active: true,
+              activation: MemoryActivation.archived,
+              pendingReview: true,
+              createdAtMs: 2,
+              updatedAtMs: 2,
+              sourceScope: 'dm',
+              origin: 0,
+              evidenceCount: 1,
+              evidenceOn: '2026-12-12',
+              sharedGroupCount: 0,
+              previousContent: '住在南京',
+            ),
+          ],
+          recentBackground: const [],
+          updatedAtMs: 2,
+          totalTurnsIngested: 1,
+          manualImpression: false,
+          impressionSources: const [],
+          dreamTopics: const [],
+          lastDreamAtMs: 0,
+        ),
+      )..resolveReviewError = StateError('boom');
+      addTearDown(LunaRustBridge.useMockMemoryApi(api));
+
+      await tester.pumpWidget(const MaterialApp(home: CharacterMemoryScreen()));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(MemoryConflictBanner.bannerKey));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认替换'));
+      await tester.pumpAndSettle();
+
+      // Sheet and item remain because resolve failed (no silent false success).
+      expect(find.text('改住苏州'), findsWidgets);
+      expect(find.text('无法处理待确认变更'), findsOneWidget);
+      expect(find.byKey(MemoryConflictBanner.bannerKey), findsOneWidget);
     },
   );
 }

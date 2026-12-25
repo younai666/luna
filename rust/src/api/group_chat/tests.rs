@@ -357,6 +357,128 @@ fn group_style_and_participation_drift_then_persona_update_reanchors() {
 }
 
 #[test]
+fn beta_021_nine_field_persona_hash_stays_compatible_and_preserves_state() {
+    use ring::digest::{digest, SHA256};
+
+    let root = Temp::new();
+    let store = Store::at(&root.0).unwrap();
+    let at = 1_798_000_000_000_i64;
+    let legacy_card = CharacterCardDto {
+        id: "card_0".into(),
+        name: "林溪".into(),
+        remark_name: "溪溪".into(),
+        description: "喜欢胶片摄影".into(),
+        character_setting: "你是林溪，温柔安静。".into(),
+        relationship_baseline: String::new(),
+        scene: "住在杭州老小区".into(),
+        chat_style: "短句自然".into(),
+        advanced_prompt: String::new(),
+        opening_statement: "你好呀".into(),
+        marks: "慢热".into(),
+        ..Default::default()
+    };
+    let legacy_bytes = serde_json::to_vec(&[
+        &legacy_card.name,
+        &legacy_card.remark_name,
+        &legacy_card.description,
+        &legacy_card.character_setting,
+        &legacy_card.scene,
+        &legacy_card.chat_style,
+        &legacy_card.advanced_prompt,
+        &legacy_card.opening_statement,
+        &legacy_card.marks,
+    ])
+    .unwrap();
+    let beta_021_hash: String = digest(&SHA256, &legacy_bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+
+    assert_eq!(social::persona_hash(&legacy_card), beta_021_hash);
+    let whitespace_rel = CharacterCardDto {
+        relationship_baseline: "   ".into(),
+        ..legacy_card.clone()
+    };
+    assert_eq!(social::persona_hash(&whitespace_rel), beta_021_hash);
+    let with_rel = CharacterCardDto {
+        relationship_baseline: "刚认识的朋友".into(),
+        ..legacy_card.clone()
+    };
+    assert_ne!(social::persona_hash(&with_rel), beta_021_hash);
+
+    store.ensure_role("card_0").unwrap();
+    store
+        .write_with(|db| {
+            seed(db)?;
+            db.execute(
+                "INSERT INTO character_persona_versions(card_id,persona_hash) VALUES('card_0',?1)",
+                [&beta_021_hash],
+            )?;
+            db.execute(
+                "UPDATE chat_group_members SET persona_hash=?1,participation_ema=0.82,turns_seen=6
+                 WHERE group_id='group_test' AND card_id='card_0'",
+                [&beta_021_hash],
+            )?;
+            db.execute_batch(
+                "INSERT INTO character_daily_plans(card_id,local_date,slots_json,generated_at_ms)
+                   VALUES('card_0','2026-12-24','[]',10);
+                 INSERT INTO character_live_states(card_id,local_date,location,activity,mood,slot_index,source,updated_at_ms)
+                   VALUES('card_0','2026-12-24','咖啡馆','看书','放松',0,'daily_plan',10);
+                 INSERT INTO learned_expressions(scope_type,scope_id,normalized,situation,style,seen_count,last_batch_key,updated_at_ms)
+                   VALUES('dm','card_0','k1','招呼','嗨呀',3,'b1',10);",
+            )?;
+            // No-op save of legacy Beta 0.2.1 card must NOT clear plans/states/expressions,
+            // decay group weights, or mark revoice_pending=1.
+            social::refresh_persona(db, &legacy_card, Some(&beta_021_hash), at)?;
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM character_daily_plans WHERE card_id='card_0'", [], |r| r.get::<_, u32>(0))?,
+                1
+            );
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM character_live_states WHERE card_id='card_0'", [], |r| r.get::<_, u32>(0))?,
+                1
+            );
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM learned_expressions WHERE scope_type='dm' AND scope_id='card_0'", [], |r| r.get::<_, u32>(0))?,
+                1
+            );
+            assert_eq!(
+                db.query_row("SELECT revoice_pending FROM role_memory WHERE card_id='card_0'", [], |r| r.get::<_, i64>(0))?,
+                0
+            );
+            let ema: f64 = db.query_row(
+                "SELECT participation_ema FROM chat_group_members WHERE group_id='group_test' AND card_id='card_0'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert!((ema - 0.82).abs() < 1e-9);
+            Ok(())
+        })
+        .unwrap();
+
+    // Living timeline reactive replan must accept the legacy 9-field hash (not silently return Ok(None)).
+    let cue = crate::living_timeline::ScheduleMutationCue {
+        location: "书店".into(),
+        activity: "挑画册".into(),
+        mood: "开心".into(),
+        condition: None,
+    };
+    let replanned = crate::living_timeline::apply_reactive_replan(
+        &store,
+        &legacy_card,
+        at,
+        480,
+        Some(&cue),
+        crate::living_timeline::PlanSource::ChatMutation,
+        None,
+    )
+    .unwrap();
+    assert!(replanned.is_some(), "legacy 9-field hash must be treated as current");
+    assert_eq!(replanned.unwrap().1.location, "书店");
+}
+
+#[test]
 fn planned_reactions_target_peer_media_and_commit_at_most_once() {
     let root = Temp::new();
     let store = Store::at(&root.0).unwrap();

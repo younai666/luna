@@ -415,8 +415,16 @@ fn classify_diagnostic(
             ),
             (
                 Feature::Tools,
-                &["tools", "functiondeclarations", "function_declarations"],
-                payload.get("tools").is_some(),
+                &[
+                    "tools",
+                    "functiondeclarations",
+                    "function_declarations",
+                    "toolconfig",
+                    "tool_config",
+                    "functioncallingconfig",
+                    "function_calling_config",
+                ],
+                payload.get("tools").is_some() || payload.get("toolConfig").is_some(),
             ),
         ],
     };
@@ -467,7 +475,7 @@ fn classify_diagnostic(
             },
         );
     }
-    if payload.get("tools").is_some()
+    if (payload.get("tools").is_some() || payload.get("toolConfig").is_some())
         && unsupported
         && mentions(
             &message,
@@ -590,5 +598,37 @@ mod tests {
         }
         assert!(cache.lookup(0, first + TTL).is_empty());
         assert_eq!(cache.0.len(), MAX_REJECTIONS);
+    }
+
+    #[test]
+    fn gemini_classifies_tool_config_rejections_with_or_without_tools_field() {
+        let tool_config_only = json!({
+            "toolConfig": {
+                "functionCallingConfig": {
+                    "mode": "NONE"
+                }
+            }
+        });
+        for raw in [
+            r#"{"error":{"code":400,"message":"Unknown name \"toolConfig\": Cannot find field."}}"#,
+            r#"{"error":{"code":400,"message":"Invalid request","details":[{"fieldViolations":[{"field":"tool_config.function_calling_config","description":"Unknown field"}]}]}}"#,
+            r#"{"error":{"code":400,"message":"functionCallingConfig is not supported"}}"#,
+            r#"{"error":{"code":400,"message":"function_calling_config is unsupported"}}"#,
+            r#"{"error":{"code":400,"message":"Function calling is not supported for this model"}}"#,
+        ] {
+            assert_eq!(
+                classify(ApiProtocol::Gemini, &tool_config_only, raw),
+                Some(Rejection::Field(Feature::Tools)),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            classify(
+                ApiProtocol::Gemini,
+                &json!({"contents": []}),
+                r#"{"error":{"code":400,"message":"Unknown name \"toolConfig\": Cannot find field."}}"#
+            ),
+            None
+        );
     }
 }

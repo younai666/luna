@@ -194,9 +194,12 @@ where
     let mut memory_taint = search_grounding::MemoryTaintContext::default();
     let mut active_fields = fields;
     let mut silent_drop_retried = false;
+    let mut text_tool_recovered = false;
 
     for round in 0..=MAX_TOOL_ROUNDS {
-        let (active_tools, tool_choice) = if silent_drop_retried && exchanges.is_empty() {
+        let (active_tools, tool_choice) = if text_tool_recovered
+            || (silent_drop_retried && exchanges.is_empty())
+        {
             (protocol::ToolSet::None, protocol::ToolChoice::Auto)
         } else if round < MAX_TOOL_ROUNDS {
             (tool_set, protocol::ToolChoice::Auto)
@@ -208,18 +211,119 @@ where
             (protocol::ToolSet::None, protocol::ToolChoice::Auto)
         };
         let reply = complete(active_fields.clone(), active_tools, tool_choice, exchanges.clone()).await;
-        let Ok((status, mut turn, usage)) = reply else {
+        let Ok((status, turn, usage)) = reply else {
             return (Err(reply.unwrap_err()), used_web_search);
         };
 
         // Recover literal `<tool_call>{...}</tool_call>` blocks emitted in text by
-        // relays that fail to parse structured tool_calls.
-        if !turn.has_tool_calls() && round < MAX_TOOL_ROUNDS && tool_set != protocol::ToolSet::None {
-            let recovered = extract_text_tool_calls(&turn.text);
-            if !recovered.is_empty() {
-                turn.tool_calls = recovered;
-                turn.text = strip_thinking_blocks(&turn.text);
+        // relays that fail to parse structured tool_calls. Never fabricate fake
+        // ToolExchanges (which trigger HTTP 400 across OpenAI/Anthropic/Gemini);
+        // instead aggregate results into Depth-0 turn fields and finish without tools.
+        let recovered_calls = if !turn.has_tool_calls()
+            && round < MAX_TOOL_ROUNDS
+            && tool_set != protocol::ToolSet::None
+            && exchanges.is_empty()
+            && !text_tool_recovered
+        {
+            extract_text_tool_calls(&turn.text)
+        } else {
+            Vec::new()
+        };
+
+        if !recovered_calls.is_empty() {
+            let mut tail = active_fields.unwrap_or_default();
+            let mut web_results = Vec::new();
+            let mut memory_results = Vec::new();
+            for call in recovered_calls.into_iter().take(MAX_TOOL_CALLS_PER_ROUND) {
+                match call.name.as_str() {
+                    "web_search" => match authorize_web_tool(&call.arguments, &memory_taint) {
+                        search_grounding::ToolDecision::Run(target) => {
+                            let hits = search(target.clone()).await;
+                            let content = if hits.is_empty() {
+                                "未检索到可靠公开结果。请直接用自己的话自然说明未能核实，不要编造事实或来源。".to_owned()
+                            } else {
+                                used_web_search = true;
+                                let query = match &target {
+                                    SearchTarget::Query(q) => Some(q),
+                                    SearchTarget::Article(_) => None,
+                                };
+                                format_silent_search_context(target.label(), query, &hits)
+                            };
+                            web_results.push(content);
+                        }
+                        search_grounding::ToolDecision::Blocked(reason) => {
+                            web_results.push(format!("搜索未执行：{reason}"));
+                        }
+                    },
+                    "read_url" => match authorize_url_tool(&call.arguments) {
+                        search_grounding::ToolDecision::Run(target) => {
+                            let hits = search(target.clone()).await;
+                            let content = if hits.is_empty() {
+                                "未能读取该网页的有效正文摘录，请直接说明无法读取，不要猜测网页内容。".to_owned()
+                            } else {
+                                used_web_search = true;
+                                format_silent_search_context(target.label(), None, &hits)
+                            };
+                            web_results.push(content);
+                        }
+                        search_grounding::ToolDecision::Blocked(reason) => {
+                            web_results.push(format!("网页读取未执行：{reason}"));
+                        }
+                    },
+                    "memory_search" => {
+                        let content = if !tool_set.allows_memory() {
+                            "当前会话不支持检索私聊本地记忆。".to_owned()
+                        } else if memory_search_calls >= MAX_TOOL_ROUNDS {
+                            "本轮已查过本地记忆，请直接按已有原话接话或坦承一时想不起来。".to_owned()
+                        } else if let Some(ref run_local) = local_search {
+                            memory_search_calls += 1;
+                            memory_taint.tainted = true;
+                            match parse_memory_search_tool_args(&call.arguments) {
+                                Some(query) => match run_local(query).await {
+                                    Some(lines) if !lines.is_empty() => {
+                                        memory_taint.memory_lines.extend(lines.iter().cloned());
+                                        serde_json::json!({
+                                            "matched_lines": lines,
+                                            "guidance": "按能对上的原话自然接话，不复述标签或坐标。"
+                                        })
+                                        .to_string()
+                                    }
+                                    Some(_) => "本地记忆中未找到对应原话，请坦承一时想不起来，不要编造。".to_owned(),
+                                    None => "本地记忆暂时读取失败，请坦承一时想不起来，不要编造。".to_owned(),
+                                },
+                                None => "检索参数无效，请提供关键词、YYYY-MM-DD 日期、mode 或 around_ref。".to_owned(),
+                            }
+                        } else {
+                            "本地记忆检索当前不可用。".to_owned()
+                        };
+                        memory_results.push(content);
+                    }
+                    _ => {}
+                }
             }
+            if !web_results.is_empty() {
+                turn_context::remove_recall_option(&mut tail);
+                put_turn_field(
+                    &mut tail,
+                    "search_results",
+                    web_results.join("\n\n---\n\n").into(),
+                );
+            }
+            if !memory_results.is_empty() {
+                put_turn_field(
+                    &mut tail,
+                    "memory_search_results",
+                    serde_json::json!(memory_results),
+                );
+                put_turn_field(
+                    &mut tail,
+                    "memory_search_done",
+                    "本轮直接按能对上的原话接话，未查到则直说，不编造。".into(),
+                );
+            }
+            active_fields = Some(tail);
+            text_tool_recovered = true;
+            continue;
         }
 
         if turn.has_tool_calls() && round < MAX_TOOL_ROUNDS {
@@ -227,8 +331,11 @@ where
                 .raw_assistant_turn
                 .unwrap_or_else(|| serde_json::json!({"role":"assistant","content":turn.text}));
             let mut results = Vec::new();
-            for call in turn.tool_calls.into_iter().take(MAX_TOOL_CALLS_PER_ROUND) {
-                let content = match call.name.as_str() {
+            for (idx, call) in turn.tool_calls.into_iter().enumerate() {
+                let content = if idx >= MAX_TOOL_CALLS_PER_ROUND {
+                    "单轮工具调用已达上限（3次），本条未执行。".to_owned()
+                } else {
+                    match call.name.as_str() {
                     "web_search" => match authorize_web_tool(&call.arguments, &memory_taint) {
                         search_grounding::ToolDecision::Run(target) => {
                             let hits = search(target.clone()).await;
@@ -301,6 +408,7 @@ where
                         }
                     }
                     _ => "不支持该工具，请直接用自然语言回应用户。".to_owned(),
+                    }
                 };
                 let content = if round + 1 == MAX_TOOL_ROUNDS {
                     format!(
@@ -325,7 +433,7 @@ where
 
         // Fallback compatibility path for models/relays that downgrade off native
         // tools and emit legacy `[[MEM_SEARCH:...]]` or `[[WEB_SEARCH:...]]` tags.
-        if exchanges.is_empty() && (round == 0 || silent_drop_retried) {
+        if exchanges.is_empty() && !text_tool_recovered && (round == 0 || silent_drop_retried) {
             let mut parsed = parse_model_reply(&turn.text);
             let stripped_lookup =
                 !parsed.has_delivery() && turn.text.to_ascii_lowercase().contains("mem_search");
@@ -435,7 +543,7 @@ where
         if parse_model_reply(&turn.text).has_delivery() {
             return (Ok((status, turn.text, usage)), used_web_search);
         }
-        if !exchanges.is_empty() {
+        if !exchanges.is_empty() || text_tool_recovered {
             let fallback = if used_web_search {
                 if english {
                     "I'm not sure about the details."

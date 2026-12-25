@@ -143,6 +143,35 @@ abstract final class _LunaMemoryBridge {
     return loadGroupMemory(groupId: groupId);
   }
 
+  static Future<NoteDetailDto> loadMemoryDetail({
+    required String cardId,
+    required String entryId,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    if (!LunaRustBridge.hasMemoryStorage) {
+      throw StateError('记忆存储尚未初始化');
+    }
+    return memoryDetail(cardId: cardId, entryId: entryId);
+  }
+
+  static Future<CharacterMemoryVaultDto> updateMemoryAudience({
+    required String cardId,
+    required String entryId,
+    required String projection,
+    required List<String> groups,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    if (LunaRustBridge.hasMemoryStorage) {
+      await setMemoryAudience(
+        cardId: cardId,
+        entryId: entryId,
+        projection: projection,
+        groups: groups,
+      );
+    }
+    return loadMemoryVault(cardId: cardId);
+  }
+
   static Future<void> removeGroupLore({
     required String groupId,
     required String loreId,

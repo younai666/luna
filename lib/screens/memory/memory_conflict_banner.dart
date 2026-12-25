@@ -13,7 +13,7 @@ import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_surface.dart';
 
 typedef ResolvePendingReviewCallback =
-    Future<void> Function(
+    Future<bool> Function(
       MemoryEntryDto entry, {
       required bool accept,
       String? editedContent,
@@ -120,7 +120,7 @@ class _PendingReviewSheetState extends State<_PendingReviewSheet> {
       _citationExpanded = false;
     });
     try {
-      final detail = await memoryDetail(
+      final detail = await LunaRustBridge.loadMemoryDetail(
         cardId: widget.cardId,
         entryId: entry.id,
       );
@@ -142,12 +142,12 @@ class _PendingReviewSheetState extends State<_PendingReviewSheet> {
     final entry = _current;
     setState(() => _submitting = true);
     try {
-      await widget.onResolve(
+      final applied = await widget.onResolve(
         entry,
         accept: accept,
         editedContent: editedContent,
       );
-      if (!mounted) return;
+      if (!mounted || !applied) return;
       setState(() {
         _remaining.removeWhere((item) => item.id == entry.id);
         if (_index >= _remaining.length) _index = 0;

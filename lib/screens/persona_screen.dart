@@ -69,6 +69,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
   late final String _editingCardId, _defaultDraftName;
   late String _savedDigest;
   String _avatarPath = '', _savedAvatarPath = '';
+  String? _committingAvatarPath;
   bool _advancedExpanded = false, _isDirty = false, _isSaving = false;
   bool _isPickingAvatar = false, _confirmingDiscard = false;
 
@@ -95,7 +96,9 @@ class _PersonaScreenState extends State<PersonaScreen> {
   @override
   void dispose() {
     dismissLunaToast();
-    if (_avatarPath.isNotEmpty && _avatarPath != _savedAvatarPath) {
+    if (_avatarPath.isNotEmpty &&
+        _avatarPath != _savedAvatarPath &&
+        _avatarPath != _committingAvatarPath) {
       unawaited(LunaChatStorage.deleteCharacterAvatar(_avatarPath));
     }
     _scrollController.dispose();
@@ -143,31 +146,60 @@ class _PersonaScreenState extends State<PersonaScreen> {
   }
 
   Future<void> _clearAvatar() async {
-    if (_isSaving || _avatarPath.isEmpty) return;
+    if (_isPickingAvatar || _isSaving || _avatarPath.isEmpty) return;
     HapticFeedback.selectionClick();
+    setState(() => _isPickingAvatar = true);
     final prev = _avatarPath;
-    setState(() => _avatarPath = '');
-    if (prev != _savedAvatarPath) {
-      unawaited(LunaChatStorage.deleteCharacterAvatar(prev));
+    final prevSaved = _savedAvatarPath;
+    try {
+      setState(() => _avatarPath = '');
+      if (prev != prevSaved) {
+        unawaited(LunaChatStorage.deleteCharacterAvatar(prev));
+      }
+      await _applyAvatarChange('');
+    } finally {
+      if (mounted) setState(() => _isPickingAvatar = false);
     }
-    await _applyAvatarChange('');
   }
 
   Future<void> _applyAvatarChange(String nextAvatar) async {
     if (widget.isCreating) return _syncDirty();
+    final previousSaved = _savedAvatarPath;
+    _committingAvatarPath = nextAvatar.isEmpty ? null : nextAvatar;
     try {
       final ok = await savePersonaAvatarOnly(
         cardId: _editingCardId,
-        previousSavedPath: _savedAvatarPath,
+        previousSavedPath: previousSaved,
         nextAvatarPath: nextAvatar,
       );
-      if (!ok) return;
+      if (!ok) {
+        if (nextAvatar.isNotEmpty && nextAvatar != previousSaved) {
+          unawaited(LunaChatStorage.deleteCharacterAvatar(nextAvatar));
+        }
+        if (mounted) {
+          setState(() => _avatarPath = previousSaved);
+          _syncDirty();
+          showLunaToast(context, '头像更新失败', isError: true);
+        }
+        return;
+      }
       _savedAvatarPath = nextAvatar;
       _savedDigest = [..._savedDigest.split('\u0000').take(9), nextAvatar].join('\u0000');
       _syncDirty();
       if (mounted) showLunaToast(context, nextAvatar.isEmpty ? '已清除头像' : '已更新头像');
     } catch (_) {
-      if (mounted) showLunaToast(context, '头像更新失败', isError: true);
+      if (nextAvatar.isNotEmpty && nextAvatar != previousSaved) {
+        unawaited(LunaChatStorage.deleteCharacterAvatar(nextAvatar));
+      }
+      if (mounted) {
+        setState(() => _avatarPath = previousSaved);
+        _syncDirty();
+        showLunaToast(context, '头像更新失败', isError: true);
+      }
+    } finally {
+      if (_committingAvatarPath == nextAvatar) {
+        _committingAvatarPath = null;
+      }
     }
   }
 
@@ -223,7 +255,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
   }
 
   Future<void> _confirmDiscard() async {
-    if (_confirmingDiscard || _isSaving) return;
+    if (_confirmingDiscard || _isSaving || _isPickingAvatar) return;
     _confirmingDiscard = true;
     final discard = await showPersonaDiscardDialog(context);
     _confirmingDiscard = false;
@@ -276,7 +308,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
 
   @override
   Widget build(BuildContext context) => PopScope<Object?>(
-    canPop: !_isDirty && !_isSaving,
+    canPop: !_isDirty && !_isSaving && !_isPickingAvatar,
     onPopInvokedWithResult: (didPop, _) {
       if (!didPop) unawaited(_confirmDiscard());
     },

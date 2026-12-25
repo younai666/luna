@@ -211,6 +211,17 @@ pub(super) fn merge_notes_tx(
          FROM memory_entities WHERE card_id=?1 AND note_id=?3",
         params![card, keep_id, drop_id],
     )?;
+    // Repoint any portrait source referencing the retired duplicate to the canonical note.
+    tx.execute(
+        "INSERT OR IGNORE INTO portrait_sources(card_id, note_id, faded_at_reflection)
+         SELECT card_id, ?2, faded_at_reflection
+         FROM portrait_sources WHERE card_id=?1 AND note_id=?3",
+        params![card, keep_id, drop_id],
+    )?;
+    tx.execute(
+        "DELETE FROM portrait_sources WHERE card_id=?1 AND note_id=?2",
+        params![card, drop_id],
+    )?;
     // Repoint any topic source referencing the retired duplicate to the canonical note.
     tx.execute(
         "INSERT OR IGNORE INTO dream_topic_sources(card_id, slug, source_type, source_id, conversation_id)
@@ -312,24 +323,27 @@ pub(super) fn check_consolidation_needed_in_tx(
     {
         return Ok((false, revoice));
     }
+    let notes = load_consolidation_notes(tx, card, today)?;
+    if notes.is_empty() {
+        if !manual_impression {
+            let stored: String = tx.query_row(
+                "SELECT impression FROM role_memory WHERE card_id=?1",
+                [card],
+                |r| r.get(0),
+            )?;
+            let clock = Activity::read(tx, card, today)?;
+            let status = crate::memory::store::portrait_status(tx, card, today, &clock)?;
+            if stored != status.text || !status.newly_faded.is_empty() {
+                return Ok((true, revoice));
+            }
+        }
+        return Ok((false, false));
+    }
     if revoice {
         return Ok((true, true));
     }
-    let has_pending: bool = tx.query_row(
-        "SELECT EXISTS(
-            SELECT 1 FROM memories
-            WHERE card_id=?1 AND source_scope='dm' AND retired=0 AND archived=0 AND pending=1
-              AND (expires_on IS NULL OR expires_on>=?2)
-        )",
-        params![card, today],
-        |r| r.get(0),
-    )?;
-    if has_pending {
+    if notes.iter().any(|n| n.pending) {
         return Ok((true, false));
-    }
-    let notes = load_consolidation_notes(tx, card, today)?;
-    if notes.is_empty() {
-        return Ok((false, false));
     }
     let entities = load_note_entities(tx, card)?;
     let (clusters, conflicts) = detect_candidates(&notes, &entities);
@@ -382,16 +396,63 @@ impl Store {
                 params![card, at],
             )? as u32;
 
-            let dead_portrait = tx.execute(
-                "DELETE FROM portrait_sources
-                 WHERE card_id=?1 AND NOT EXISTS (
-                     SELECT 1 FROM memories m
-                     WHERE m.card_id=portrait_sources.card_id
-                       AND m.note_id=portrait_sources.note_id
-                       AND m.source_scope='dm' AND m.retired=0 AND m.archived=0
-                       AND (m.expires_on IS NULL OR m.expires_on>=?2)
-                 )",
-                params![card, today],
+            let portrait_sql = crate::memory::store::portrait_source();
+            let (manual_impression, has_impression, cleared_at_ms): (bool, bool, i64) = tx.query_row(
+                "SELECT manual_impression, impression <> '', cleared_at_ms FROM role_memory WHERE card_id=?1",
+                [card],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            let dead_portrait_exists: bool = tx.query_row(
+                &format!(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM portrait_sources
+                        WHERE card_id=?1 AND NOT EXISTS (
+                            SELECT 1 FROM memories m
+                            WHERE m.card_id=portrait_sources.card_id
+                              AND m.note_id=portrait_sources.note_id
+                              AND ({portrait_sql})
+                        )
+                    )"
+                ),
+                [card],
+                |r| r.get(0),
+            )?;
+            let mut cleared_auto_impression = false;
+            let dead_portrait = if dead_portrait_exists && !manual_impression && has_impression {
+                // Immediately erase the invalidated auto impression and all its
+                // portrait_sources rows (PRAGMA secure_delete=ON overwrites pages).
+                tx.execute(
+                    "UPDATE role_memory SET impression='' WHERE card_id=?1 AND manual_impression=0",
+                    [card],
+                )?;
+                let deleted =
+                    tx.execute("DELETE FROM portrait_sources WHERE card_id=?1", [card])? as u32;
+                cleared_auto_impression = true;
+                deleted
+            } else {
+                tx.execute(
+                    &format!(
+                        "DELETE FROM portrait_sources
+                         WHERE card_id=?1 AND NOT EXISTS (
+                             SELECT 1 FROM memories m
+                             WHERE m.card_id=portrait_sources.card_id
+                               AND m.note_id=portrait_sources.note_id
+                               AND ({portrait_sql})
+                         )"
+                    ),
+                    [card],
+                )? as u32
+            };
+
+            // Enforce the all-sources-must-be-live invariant on dream_topics BEFORE
+            // pruning any individual source row so a multi-source summary never
+            // survives after one of its citations dies.
+            let dead_topics = super::delete_topics_with_dead_sources(
+                tx,
+                card,
+                today,
+                cleared_at_ms,
+                i64::MAX,
             )? as u32;
 
             let dead_topic_notes = tx.execute(
@@ -427,14 +488,15 @@ impl Store {
                 [card],
             )? as u32;
 
-            let empty_topics = tx.execute(
-                "DELETE FROM dream_topics
-                 WHERE card_id=?1 AND NOT EXISTS (
-                     SELECT 1 FROM dream_topic_sources s
-                     WHERE s.card_id=dream_topics.card_id AND s.slug=dream_topics.slug
-                 )",
-                [card],
-            )? as u32;
+            let empty_topics = dead_topics
+                + tx.execute(
+                    "DELETE FROM dream_topics
+                     WHERE card_id=?1 AND NOT EXISTS (
+                         SELECT 1 FROM dream_topic_sources s
+                         WHERE s.card_id=dream_topics.card_id AND s.slug=dream_topics.slug
+                     )",
+                    [card],
+                )? as u32;
 
             // Exact normalized dedup across live DM notes of the same kind.
             let edited = load_edited_ids(tx, card)?;
@@ -477,6 +539,43 @@ impl Store {
             }
 
             recompute_card_is_current(tx, card)?;
+
+            // Clear stale pending flags on SelfEvent (`kind=2`) notes and clear
+            // `revoice_pending` when there are no consolidation notes and no impression.
+            tx.execute(
+                "UPDATE memories SET pending=0 WHERE card_id=?1 AND source_scope='dm' AND kind=2 AND pending=1",
+                [card],
+            )?;
+            let impression_empty = cleared_auto_impression || !has_impression;
+            if impression_empty && load_consolidation_notes(tx, card, today)?.is_empty() {
+                tx.execute(
+                    "UPDATE role_memory SET revoice_pending=0 WHERE card_id=?1 AND revoice_pending<>0",
+                    [card],
+                )?;
+            }
+
+            // Wake consolidation cleanly on the surviving highest-salience note
+            // after dedup without touching `revoice_pending`.
+            if cleared_auto_impression {
+                tx.execute(
+                    &format!(
+                        "UPDATE memories SET pending=1
+                         WHERE card_id=?1 AND note_id=(
+                             SELECT m.note_id FROM memories m
+                             WHERE m.card_id=?1 AND ({portrait_sql})
+                               AND NOT EXISTS (
+                                   SELECT 1 FROM note_context nc
+                                   WHERE nc.card_id=m.card_id AND nc.note_id=m.note_id AND nc.phase='review'
+                               )
+                             ORDER BY m.pinned DESC,
+                                      m.importance + m.emotion + min(m.evidence_count - 1, 3) DESC,
+                                      m.updated_at_ms DESC
+                             LIMIT 1
+                         )"
+                    ),
+                    [card],
+                )?;
+            }
 
             let dead_sources_pruned =
                 dead_portrait + dead_topic_notes + dead_topic_msgs + empty_topics;

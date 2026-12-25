@@ -567,3 +567,49 @@ fn unanchored_event_date_drops_only_date_preserving_replaces_and_aftereffect() {
     assert_eq!(live_bookstore.len(), 1);
     assert!(live_bookstore[0].contains("周日下午"), "{live_bookstore:?}");
 }
+
+#[test]
+fn single_element_array_replaces_and_corroborates_deserialize_safely() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    append(
+        &store,
+        CHAT,
+        CARD,
+        exchange(1, "2026-12-26周六下午去南山路二手书店。", TODAY),
+        10_000,
+    );
+    let plan1 = incremental(&store, CHAT, TODAY);
+    let mut old_entry = fact_entry(1, "书店行程", "2026-12-26周六下午去南山路二手书店。", 4, 0);
+    old_entry["event_date"] = json!("2026-12-26");
+    batch(&store, &plan1, json!([old_entry]), json!([]));
+    let old_id: String = store
+        .read_with(|db| {
+            Ok(db.query_row(
+                "SELECT note_id FROM memories WHERE card_id=?1 AND topic='书店行程' AND retired=0",
+                [CARD],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+
+    append(
+        &store,
+        CHAT,
+        CARD,
+        exchange(2, "去南山路二手书店那事改到周日下午了。", TODAY),
+        20_000,
+    );
+    let plan2 = incremental(&store, CHAT, TODAY);
+    let mut reschedule = fact_entry(3, "书店行程", "去南山路二手书店那事改到周日下午了。", 4, 0);
+    reschedule["replaces"] = json!([old_id]);
+    reschedule["new_value"] = json!("周日下午");
+    reschedule["corroborates"] = json!([]);
+    let observed = plan2
+        .input()
+        .validate(&json!({"entries": [reschedule]}).to_string())
+        .unwrap();
+    assert_eq!(observed.notes.len(), 1);
+    assert_eq!(observed.notes[0].replaces.as_deref(), Some(old_id.as_str()));
+    assert!(observed.notes[0].corroborates.is_none());
+}

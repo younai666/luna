@@ -152,11 +152,38 @@ impl Store {
                 "SELECT m.note_id FROM memory_imports i JOIN memories m USING(card_id,note_id)
                  WHERE i.card_id=?1 AND i.batch=?2 AND {UNCHANGED}"
             );
-            tx.execute(&format!(
-                "UPDATE role_memory SET impression='' WHERE card_id=?1 AND manual_impression=0
+            let cleared = tx.execute(&format!(
+                "UPDATE role_memory SET impression='' WHERE card_id=?1 AND manual_impression=0 AND impression<>''
                  AND EXISTS(SELECT 1 FROM portrait_sources WHERE card_id=?1 AND note_id IN ({targets}))"
             ),params![card,batch])?;
+            if cleared > 0 {
+                tx.execute("DELETE FROM portrait_sources WHERE card_id=?1", [card])?;
+            }
+            tx.execute(&format!(
+                "DELETE FROM dream_topics WHERE card_id=?1 AND EXISTS(
+                     SELECT 1 FROM dream_topic_sources s
+                     WHERE s.card_id=dream_topics.card_id AND s.slug=dream_topics.slug
+                       AND s.source_type='note' AND s.source_id IN ({targets})
+                 )"
+            ),params![card,batch])?;
             let count=tx.execute(&format!("DELETE FROM memories WHERE card_id=?1 AND note_id IN ({targets})"),params![card,batch])?;
+            if cleared > 0 {
+                let portrait_sql = crate::memory::store::portrait_source();
+                tx.execute(
+                    &format!(
+                        "UPDATE memories SET pending=1
+                         WHERE card_id=?1 AND note_id=(
+                             SELECT m.note_id FROM memories m
+                             WHERE m.card_id=?1 AND ({portrait_sql})
+                             ORDER BY m.pinned DESC,
+                                      m.importance + m.emotion + min(m.evidence_count - 1, 3) DESC,
+                                      m.updated_at_ms DESC
+                             LIMIT 1
+                         )"
+                    ),
+                    [card],
+                )?;
+            }
             if count>0 {revisions(tx,card,at)?;}
             Ok(count as u32)
         })

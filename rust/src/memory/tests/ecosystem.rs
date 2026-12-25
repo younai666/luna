@@ -75,7 +75,7 @@ fn call_snapshot_is_read_only_loads_l0_l1_and_persists_call_id() {
     store
         .write_with(|tx| {
             tx.execute(
-                "UPDATE role_memory SET impression='喜欢晚上看星星和喝热可可' WHERE card_id=?1",
+                "UPDATE role_memory SET impression='喜欢晚上看星星和喝热可可', manual_impression=1 WHERE card_id=?1",
                 [CARD],
             )?;
             tx.execute(

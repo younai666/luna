@@ -276,6 +276,7 @@ impl Store {
             dream_topics: super::consolidation::load_topic_directory_lines_with_refs(
                 tx,
                 card,
+                today,
                 cutoff,
                 query.before_ms,
                 query.explicit,

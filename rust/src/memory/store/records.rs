@@ -295,6 +295,9 @@ pub(in crate::memory) fn portrait_status(
         }
         status.sources.push(record.id);
     }
+    if status.sources.is_empty() {
+        return Ok(PortraitStatus::default());
+    }
     Ok(status)
 }
 
@@ -438,7 +441,9 @@ impl Store {
             })
             .collect::<DbResult<_>>()?
         };
-        let impression_sources = {
+        let impression_sources = if summary.is_empty() {
+            Vec::new()
+        } else {
             let mut q = tx.prepare_cached(
                 "SELECT m.note_id, m.content, p.faded_at_reflection
                  FROM portrait_sources p
@@ -455,7 +460,13 @@ impl Store {
             })?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
-        let dream_topics = crate::memory::consolidation::load_dream_topic_dtos(&tx, card)?;
+        let dream_topics = crate::memory::consolidation::load_dream_topic_dtos(
+            &tx,
+            card,
+            today,
+            cutoff,
+            i64::MAX,
+        )?;
         let turns = tx.query_row(
             "SELECT count(*) FROM chat_messages m JOIN conversations c USING(conversation_id)
             WHERE c.card_id=?1 AND c.deleted=0 AND m.starts_turn=1 AND m.recalled=0
@@ -503,11 +514,11 @@ impl Store {
             let subject = subject_boundary(text);
             if let Some(key) = key {
                 if pending_review(tx,card,key)? {return Err("请先确认记忆变更".into());}
-                let previous: Option<(String, Option<String>)> = tx.query_row(
-                    "SELECT subject,role_quote FROM memories WHERE card_id=?1 AND note_id=?2
+                let previous: Option<(String, Option<String>, String)> = tx.query_row(
+                    "SELECT subject,role_quote,content FROM memories WHERE card_id=?1 AND note_id=?2
                      AND retired=0 AND (expires_on IS NULL OR expires_on>=?3)", params![card,key,today],
-                    |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
-                let (previous_subject, role) = previous.ok_or("这条记忆已变更")?;
+                    |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+                let (previous_subject, role, previous_content) = previous.ok_or("这条记忆已变更")?;
                 let subject = subject.unwrap_or(&previous_subject);
                 let terms = index(&[text,subject,role.as_deref().unwrap_or("")]);
                 // Protect a manual correction without detaching the original retraction chain.
@@ -525,6 +536,9 @@ impl Store {
                     params![card,key,format!("{subject} {text} {}",role.as_deref().unwrap_or(""))])?;
                 tx.execute("UPDATE role_memory SET impression='' WHERE card_id=?1 AND manual_impression=0
                     AND EXISTS(SELECT 1 FROM portrait_sources WHERE card_id=?1 AND note_id=?2)",params![card,key])?;
+                if previous_content != text {
+                    crate::memory::consolidation::delete_topics_for_note(tx, card, key, false)?;
+                }
             } else {
                 if tx.query_row("SELECT EXISTS(SELECT 1 FROM memories WHERE card_id=?1 AND normalized=?2 AND retired=0 AND source_scope='dm'
                     AND (expires_on IS NULL OR expires_on>=?3))", params![card,normalized,today], |row| row.get::<_, bool>(0))? {
@@ -720,6 +734,15 @@ impl Store {
                 }
             }
             let background = super::history::forget_background(tx, card, target)? || removed;
+            if background {
+                crate::memory::consolidation::delete_topics_with_dead_sources(
+                    tx,
+                    card,
+                    today,
+                    0,
+                    i64::MAX,
+                )?;
+            }
             if !matched.is_empty() {
                 for note in matched {
                     clear_dm_raw_terms_for_note(tx, card, &note.id)?;
@@ -864,6 +887,7 @@ impl Store {
                 )?;
             }
             link_explicit_source(tx, card, entry_id)?;
+            crate::memory::consolidation::delete_topics_for_note(tx, card, &old_id, true)?;
             super::recompute_card_is_current(tx, card)?;
             revisions(tx, card, at)
         })
@@ -876,6 +900,7 @@ impl Store {
             if !retire(tx, card, id, at)? {
                 return Err("这条记忆已变更".into());
             }
+            crate::memory::consolidation::delete_topics_for_note(tx, card, id, true)?;
             revisions(tx, card, at)
         })
     }
@@ -956,6 +981,7 @@ fn set_visibility(
     link_explicit_source(conn, card, id)?;
     if archived {
         clear_dm_raw_terms_for_note(conn, card, id)?;
+        crate::memory::consolidation::delete_topics_for_note(conn, card, id, true)?;
     }
     revisions(conn, card, at)
 }

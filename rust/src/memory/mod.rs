@@ -1,3 +1,12 @@
+//! Character memory subsystem index:
+//! - `store`: SQLite pool, migrations (`SCHEMA_VERSION`), `records`, `history`, `maintenance`, `proactive`, `transfer`.
+//! - `consolidation`: sleep-time maintenance (`local.rs`) and CoW staging + CAS commit (`stage.rs`).
+//! - `pipeline` / `recall` / `search` / `continuity`: 6-stage retrieval, DM/group scope guards, and FTS5 search.
+//! - `observer` / `group_observer` / `jobs`: incremental turn extraction, deduped group fan-out, and async scheduler.
+//! - `portrait` / `dream` / `expressions` / `lifecycle` / `timeline`: impression validation, decay, and habits.
+//! - `commands` / `input` / `terms` / `calendar` / `transfer`: command parsing, tokenization, and import/export.
+//! - `tests`: regression suites (`consolidation`, `group_recall`, `v27`, `benchmark_suite`, `ecosystem`, etc.).
+
 pub(crate) mod calendar;
 mod commands;
 mod consolidation;

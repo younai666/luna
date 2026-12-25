@@ -304,7 +304,7 @@ impl Store {
             crate::memory::continuity::current(&tx, card_id, today, before_ms, &activity)?;
         out.impression = super::records::impression(&tx, card_id, today, &activity)?;
         out.dream_topics = crate::memory::consolidation::load_topic_directory_lines(
-            &tx, card_id, cutoff, before_ms,
+            &tx, card_id, today, cutoff, before_ms,
         )?;
         let current = current_state("?3");
         {

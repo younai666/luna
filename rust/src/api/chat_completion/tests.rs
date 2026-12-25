@@ -2010,7 +2010,8 @@ async fn silent_tool_drop_and_text_tool_call_blocks_recover_without_privacy_fals
     assert!(!looks_like_silent_tool_drop("银行卡密码和手机号属于隐私，我无法联网查。"));
     assert!(looks_like_silent_tool_drop("不好意思，我目前无法联网查询今天最新的新闻。"));
 
-    // 2. Literal `<tool_call>` block in text is recovered and executed as a native tool round.
+    // 2. Literal `<tool_call>` block in text is recovered without fabricating a ToolExchange,
+    //    writes results into `turn.search_results`, and forces ToolSet::None on the follow-up.
     let tc_rounds = Cell::new(0);
     let tc_searches = Cell::new(0);
     let (reply, used_web) = complete_native_routed_fields(
@@ -2022,9 +2023,10 @@ async fn silent_tool_drop_and_text_tool_call_blocks_recover_without_privacy_fals
         |_| search_grounding::ToolDecision::Blocked("unused"),
         None::<fn(&str) -> Option<Lookup>>,
         None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
-        |_, _, _, exchanges| {
+        |note, tools, choice, exchanges| {
             let step = tc_rounds.replace(tc_rounds.get() + 1);
             if step == 0 {
+                assert_eq!(tools, protocol::ToolSet::WebAndMemory);
                 ready(Ok((
                     200,
                     protocol::ModelTurn::text_only(
@@ -2034,7 +2036,14 @@ async fn silent_tool_drop_and_text_tool_call_blocks_recover_without_privacy_fals
                     None,
                 )))
             } else {
-                assert_eq!(exchanges.len(), 1);
+                assert!(exchanges.is_empty());
+                assert_eq!(tools, protocol::ToolSet::None);
+                assert_eq!(choice, protocol::ToolChoice::Auto);
+                let ctx = note.unwrap();
+                assert!(ctx["turn"]["search_results"]
+                    .as_str()
+                    .unwrap()
+                    .contains("八股鱼梗科普"));
                 ready(Ok((
                     200,
                     protocol::ModelTurn::text_only("恢复工具调用并查到了。".into()),
@@ -2352,4 +2361,577 @@ async fn live_e2e_persona_prompt_suite() {
     eprintln!("\n[LIVE-5 PersonaWriter] status={s5}\n  draft:\n{clean5}");
     assert_eq!(s5, 200);
     assert!(clean5.contains("闻溪") && clean5.contains("你"));
+}
+
+#[tokio::test]
+async fn text_tool_call_recovery_e2e_across_protocols_avoids_tool_history_400() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    for (protocol, first_body, second_body) in [
+        (
+            ApiProtocol::OpenAiCompatible,
+            r#"{"choices":[{"message":{"role":"assistant","content":"<tool_call>{\"name\":\"web_search\",\"arguments\":{\"query\":\"八股鱼\"}}</tool_call>"}}]}"#,
+            r#"{"choices":[{"message":{"role":"assistant","content":"查到了，是个谐音梗。"}}]}"#,
+        ),
+        (
+            ApiProtocol::Anthropic,
+            r#"{"content":[{"type":"text","text":"<tool_call>{\"name\":\"web_search\",\"arguments\":{\"query\":\"八股鱼\"}}</tool_call>"}]}"#,
+            r#"{"content":[{"type":"text","text":"查到了，是个谐音梗。"}]}"#,
+        ),
+        (
+            ApiProtocol::Gemini,
+            r#"{"candidates":[{"content":{"parts":[{"text":"<tool_call>{\"name\":\"web_search\",\"arguments\":{\"query\":\"八股鱼\"}}</tool_call>"}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"text":"查到了，是个谐音梗。"}]}}]}"#,
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let first_owned = first_body.to_owned();
+        let second_owned = second_body.to_owned();
+        let server = tokio::spawn(async move {
+            let mut bodies = Vec::new();
+            for reply_body in [first_owned, second_owned] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).await.unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap();
+                        }
+                    }
+                }
+                let mut buf = vec![0u8; content_len];
+                reader.read_exact(&mut buf).await.unwrap();
+                bodies.push(serde_json::from_slice::<serde_json::Value>(&buf).unwrap());
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    reply_body.len(),
+                    reply_body
+                );
+                reader.get_mut().write_all(resp.as_bytes()).await.unwrap();
+            }
+            bodies
+        });
+
+        let model = ChatModel {
+            protocol,
+            endpoint: &endpoint,
+            model: "relay-text-tool",
+            secret: "",
+            effort: ReasoningEffort::Off,
+            local_time: None,
+            reply_targets: None,
+            prompt_cache_key: None,
+        };
+        let turns = [plain_turn("user", "八股鱼是什么梗")];
+        let (reply, used_web) = complete_native_routed_fields(
+            None,
+            None,
+            false,
+            protocol::ToolSet::WebAndMemory,
+            |_, _| search_grounding::ToolDecision::Run(SearchTarget::Query(test_search_query())),
+            |_| search_grounding::ToolDecision::Blocked("unused"),
+            None::<fn(&str) -> Option<Lookup>>,
+            None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
+            |note, active_tools, choice, exchanges| {
+                let encoded = note.and_then(encode_context);
+                let model = model;
+                let turns = &turns;
+                async move {
+                    model
+                        .complete_turn_with_usage(
+                            "sys",
+                            turns,
+                            encoded.as_deref(),
+                            active_tools,
+                            choice,
+                            &exchanges,
+                        )
+                        .await
+                }
+            },
+            |_| {
+                std::future::ready(vec![WebSearchHit {
+                    title: "八股鱼梗科普".into(),
+                    snippet: "AI区谐音梗。".into(),
+                    url: "https://example.org/meme".into(),
+                    pub_date: None,
+                    source: "test",
+                }])
+            },
+        )
+        .await;
+        assert!(used_web, "{protocol:?}");
+        assert_eq!(reply.unwrap().1, "查到了，是个谐音梗。", "{protocol:?}");
+        let reqs = server.await.unwrap();
+        assert_eq!(reqs.len(), 2, "{protocol:?}");
+        assert!(reqs[0].get("tools").is_some(), "{protocol:?}");
+        let second = &reqs[1];
+        assert!(second.get("tools").is_none(), "{protocol:?}: {second}");
+        assert!(second.get("tool_choice").is_none(), "{protocol:?}: {second}");
+        assert!(second.get("toolConfig").is_none(), "{protocol:?}: {second}");
+        let second_str = second.to_string();
+        assert!(second_str.contains("search_results"), "{protocol:?}");
+        assert!(second_str.contains("八股鱼梗科普"), "{protocol:?}");
+        assert!(!second_str.contains("\"tool_result\""), "{protocol:?}");
+        assert!(!second_str.contains("\"functionResponse\""), "{protocol:?}");
+        assert!(!second_str.contains("\"role\":\"tool\""), "{protocol:?}");
+    }
+}
+
+#[tokio::test]
+async fn text_tool_call_recovery_aggregates_multi_calls_preserves_taint_and_guards_mixed_rounds() {
+    use std::cell::Cell;
+    use std::future::ready;
+
+    // 1. Same-round multi-call: memory_search + web_search (tainted, blocked) + read_url + clean web_search (capped at 3).
+    let rounds = Cell::new(0);
+    let mem_calls = Cell::new(0);
+    let (reply, used_web) = complete_native_routed_fields(
+        None,
+        None,
+        false,
+        protocol::ToolSet::WebAndMemory,
+        |args, taint| {
+            assert!(taint.tainted, "memory_search taint must guard later calls in the same round");
+            let q = args["query"].as_str().unwrap();
+            if q.contains("蓝鲸七号") {
+                search_grounding::ToolDecision::Blocked("tainted private quote")
+            } else {
+                search_grounding::ToolDecision::Run(SearchTarget::Query(test_search_query()))
+            }
+        },
+        |_| {
+            search_grounding::ToolDecision::Run(SearchTarget::Article(
+                url::Url::parse("https://example.org/post").unwrap(),
+            ))
+        },
+        None::<fn(&str) -> Option<Lookup>>,
+        Some(|_: MemorySearch| {
+            mem_calls.set(mem_calls.get() + 1);
+            ready(Some(vec!["[ref: msg:c1:1] 2026-12-01 · 对方说「秘密暗号是蓝鲸七号」".into()]))
+        }),
+        |note, tools, choice, exchanges| {
+            let step = rounds.replace(rounds.get() + 1);
+            if step == 0 {
+                ready(Ok((
+                    200,
+                    protocol::ModelTurn::text_only(concat!(
+                        r#"<tool_call>{"name":"memory_search","arguments":{"keyword":"暗号"}}</tool_call>"#,
+                        r#"<tool_call>{"name":"read_url","arguments":{"url":"https://example.org/post"}}</tool_call>"#,
+                        r#"<tool_call>{"name":"web_search","arguments":{"query":"蓝鲸七号"}}</tool_call>"#,
+                    ).into()),
+                    None,
+                )))
+            } else {
+                assert!(exchanges.is_empty());
+                assert_eq!((tools, choice), (protocol::ToolSet::None, protocol::ToolChoice::Auto));
+                let ctx = note.unwrap();
+                let web = ctx["turn"]["search_results"].as_str().unwrap();
+                assert!(web.contains("网页正文摘录") && web.contains("tainted private quote"));
+                assert!(web.contains("\n\n---\n\n"));
+                let mem = ctx["turn"]["memory_search_results"].as_array().unwrap();
+                assert_eq!(mem.len(), 1);
+                assert!(mem[0].as_str().unwrap().contains("蓝鲸七号"));
+                ready(Ok((200, protocol::ModelTurn::text_only(String::new()), None)))
+            }
+        },
+        |_| {
+            ready(vec![WebSearchHit {
+                title: "示例文章".into(),
+                snippet: "网页正文摘录。".into(),
+                url: "https://example.org/post".into(),
+                pub_date: None,
+                source: "test",
+            }])
+        },
+    )
+    .await;
+    assert!(used_web);
+    assert_eq!((rounds.get(), mem_calls.get()), (2, 1));
+    // Empty reply after text_tool_recovered must trigger fallback instead of empty string.
+    assert_eq!(reply.unwrap().1, "有一点线索，但还不能确认具体是怎么回事。");
+
+    // 2. Mixed-round guard: once native exchanges are non-empty, literal `<tool_call>` text is ignored.
+    let mixed_rounds = Cell::new(0);
+    let mixed_searches = Cell::new(0);
+    let (reply, _) = complete_native_routed_fields(
+        None,
+        None,
+        false,
+        protocol::ToolSet::WebAndMemory,
+        |_, _| search_grounding::ToolDecision::Run(SearchTarget::Query(test_search_query())),
+        |_| search_grounding::ToolDecision::Blocked("unused"),
+        None::<fn(&str) -> Option<Lookup>>,
+        None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
+        |_, _, _, _| {
+            let step = mixed_rounds.replace(mixed_rounds.get() + 1);
+            if step == 0 {
+                ready(Ok((
+                    200,
+                    protocol::ModelTurn {
+                        text: String::new(),
+                        tool_calls: vec![protocol::NativeToolCall {
+                            id: "call_1".into(),
+                            provider_id: None,
+                            name: "web_search".into(),
+                            arguments: serde_json::json!({"query": "八股鱼"}),
+                        }],
+                        raw_assistant_turn: None,
+                    },
+                    None,
+                )))
+            } else {
+                ready(Ok((
+                    200,
+                    protocol::ModelTurn::text_only(
+                        r#"<tool_call>{"name":"web_search","arguments":{"query":"二次文本调用"}}</tool_call>"#.into(),
+                    ),
+                    None,
+                )))
+            }
+        },
+        |_| {
+            mixed_searches.set(mixed_searches.get() + 1);
+            ready(vec![WebSearchHit {
+                title: "八股鱼".into(),
+                snippet: "梗。".into(),
+                url: "https://example.org/1".into(),
+                pub_date: None,
+                source: "test",
+            }])
+        },
+    )
+    .await;
+    assert_eq!((mixed_rounds.get(), mixed_searches.get()), (2, 1));
+    // strip_thinking_blocks removes the unrecovered `<tool_call>` block, so the
+    // non-empty native exchange triggers the safe fallback instead of running a second search.
+    assert_eq!(reply.unwrap().1, "有一点线索，但还不能确认具体是怎么回事。");
+}
+
+#[test]
+fn tool_choice_none_suppresses_tool_fallback_hint_across_protocols() {
+    for protocol in [
+        ApiProtocol::OpenAiCompatible,
+        ApiProtocol::Anthropic,
+        ApiProtocol::Gemini,
+    ] {
+        let base = match protocol {
+            ApiProtocol::OpenAiCompatible => serde_json::json!({
+                "messages": [{"role": "user", "content": "hi"}],
+                "tools": [{"type": "function"}],
+                "tool_choice": "none"
+            }),
+            ApiProtocol::Anthropic => serde_json::json!({
+                "messages": [{"role": "user", "content": "hi"}],
+                "tools": [{"name": "web_search"}],
+                "tool_choice": {"type": "none"}
+            }),
+            ApiProtocol::Gemini => serde_json::json!({
+                "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+                "tools": [{"functionDeclarations": []}],
+                "toolConfig": {"functionCallingConfig": {"mode": "NONE"}}
+            }),
+        };
+        let mut with_none = base.clone();
+        protocol::apply_tools_rejection_for_test(
+            protocol,
+            &mut with_none,
+            protocol::ToolSet::WebAndMemory,
+            protocol::ToolChoice::None,
+            false,
+        );
+        assert!(with_none.get("tools").is_none(), "{protocol:?}");
+        assert!(with_none.get("tool_choice").is_none(), "{protocol:?}");
+        assert!(with_none.get("toolConfig").is_none(), "{protocol:?}");
+        assert!(
+            !with_none.to_string().contains(directives::TOOL_FALLBACK_TAG),
+            "{protocol:?}: {with_none}"
+        );
+
+        let mut with_auto = base;
+        protocol::apply_tools_rejection_for_test(
+            protocol,
+            &mut with_auto,
+            protocol::ToolSet::WebAndMemory,
+            protocol::ToolChoice::Auto,
+            false,
+        );
+        assert!(
+            with_auto.to_string().contains(directives::TOOL_FALLBACK_TAG),
+            "{protocol:?}: {with_auto}"
+        );
+    }
+}
+
+#[test]
+fn read_url_tool_matches_uppercase_scheme_prefix_with_cjk_offset() {
+    let turns = [plain_turn("user", "帮忙看看链接HTTPS://EXAMPLE.ORG/notes")];
+    assert!(matches!(
+        search_grounding::from_read_url_tool(
+            &serde_json::json!({"url": "https://example.org/notes"}),
+            &turns[0].content,
+            &turns,
+        ),
+        search_grounding::ToolDecision::Run(SearchTarget::Article(_))
+    ));
+    let http_turns = [plain_turn("user", "前缀文本HTTP://example.org/notes")];
+    assert!(matches!(
+        search_grounding::from_read_url_tool(
+            &serde_json::json!({"url": "https://example.org/notes"}),
+            &http_turns[0].content,
+            &http_turns,
+        ),
+        search_grounding::ToolDecision::Blocked(_)
+    ));
+}
+
+#[tokio::test]
+async fn four_parallel_native_tool_calls_return_all_matching_results_across_protocols() {
+    use std::cell::Cell;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    for (protocol, first_body, second_body, expected_ids) in [
+        (
+            ApiProtocol::OpenAiCompatible,
+            r#"{"choices":[{"message":{"role":"assistant","tool_calls":[
+                {"id":"o1","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"q1\"}"}},
+                {"id":"o_bad","type":"function","function":{"name":"   ","arguments":"{}"}},
+                {"id":"o2","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"q2\"}"}},
+                {"id":"o3","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"q3\"}"}},
+                {"id":"o4","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"q4\"}"}}
+            ]}}]}"#,
+            r#"{"choices":[{"message":{"role":"assistant","content":"四条都对齐了。"}}]}"#,
+            vec!["o1", "o2", "o3", "o4"],
+        ),
+        (
+            ApiProtocol::Anthropic,
+            r#"{"content":[
+                {"type":"text","text":"查一下"},
+                {"type":"tool_use","id":"a1","name":"web_search","input":{"query":"q1"}},
+                {"type":"tool_use","id":"a_bad","name":"","input":{}},
+                {"type":"tool_use","id":"a2","name":"web_search","input":{"query":"q2"}},
+                {"type":"tool_use","id":"a3","name":"web_search","input":{"query":"q3"}},
+                {"type":"tool_use","id":"a4","name":"web_search","input":{"query":"q4"}}
+            ]}"#,
+            r#"{"content":[{"type":"text","text":"四条都对齐了。"}]}"#,
+            vec!["a1", "a2", "a3", "a4"],
+        ),
+        (
+            ApiProtocol::Gemini,
+            r#"{"candidates":[{"content":{"parts":[
+                {"functionCall":{"id":"g1","name":"web_search","args":{"query":"q1"}}},
+                {"functionCall":{"id":"g_bad","name":"","args":{}}},
+                {"functionCall":{"id":"g2","name":"web_search","args":{"query":"q2"}}},
+                {"functionCall":{"id":"g3","name":"web_search","args":{"query":"q3"}}},
+                {"functionCall":{"id":"g4","name":"web_search","args":{"query":"q4"}}}
+            ]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"text":"四条都对齐了。"}]}}]}"#,
+            vec!["g1", "g2", "g3", "g4"],
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let first_owned = first_body.to_owned();
+        let second_owned = second_body.to_owned();
+        let server = tokio::spawn(async move {
+            let mut bodies = Vec::new();
+            for reply_body in [first_owned, second_owned] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).await.unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap();
+                        }
+                    }
+                }
+                let mut buf = vec![0u8; content_len];
+                reader.read_exact(&mut buf).await.unwrap();
+                bodies.push(serde_json::from_slice::<serde_json::Value>(&buf).unwrap());
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    reply_body.len(),
+                    reply_body
+                );
+                reader.get_mut().write_all(resp.as_bytes()).await.unwrap();
+            }
+            bodies
+        });
+
+        let model = ChatModel {
+            protocol,
+            endpoint: &endpoint,
+            model: "parallel-tools",
+            secret: "",
+            effort: ReasoningEffort::Off,
+            local_time: None,
+            reply_targets: None,
+            prompt_cache_key: None,
+        };
+        let turns = [plain_turn("user", "同时查四个词")];
+        let exec_count = Cell::new(0);
+        let (reply, _) = complete_native_routed_fields(
+            None,
+            None,
+            false,
+            protocol::ToolSet::WebAndMemory,
+            |_, _| search_grounding::ToolDecision::Run(SearchTarget::Query(test_search_query())),
+            |_| search_grounding::ToolDecision::Blocked("unused"),
+            None::<fn(&str) -> Option<Lookup>>,
+            None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
+            |note, active_tools, choice, exchanges| {
+                let encoded = note.and_then(encode_context);
+                let model = model;
+                let turns = &turns;
+                async move {
+                    model
+                        .complete_turn_with_usage(
+                            "sys",
+                            turns,
+                            encoded.as_deref(),
+                            active_tools,
+                            choice,
+                            &exchanges,
+                        )
+                        .await
+                }
+            },
+            |_| {
+                exec_count.set(exec_count.get() + 1);
+                std::future::ready(vec![WebSearchHit {
+                    title: "命中".into(),
+                    snippet: "摘要".into(),
+                    url: "https://example.org/hit".into(),
+                    pub_date: None,
+                    source: "test",
+                }])
+            },
+        )
+        .await;
+        assert_eq!(reply.unwrap().1, "四条都对齐了。", "{protocol:?}");
+        assert_eq!(exec_count.get(), 3, "{protocol:?}: only first 3 calls execute");
+        let reqs = server.await.unwrap();
+        let second = &reqs[1];
+        match protocol {
+            ApiProtocol::OpenAiCompatible => {
+                let msgs = second["messages"].as_array().unwrap();
+                let assistant_ids: Vec<&str> = msgs
+                    .iter()
+                    .find(|m| m["role"] == "assistant")
+                    .unwrap()["tool_calls"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| c["id"].as_str().unwrap())
+                    .collect();
+                let tool_msgs: Vec<&serde_json::Value> =
+                    msgs.iter().filter(|m| m["role"] == "tool").collect();
+                let tool_ids: Vec<&str> = tool_msgs
+                    .iter()
+                    .map(|m| m["tool_call_id"].as_str().unwrap())
+                    .collect();
+                assert_eq!(assistant_ids, expected_ids);
+                assert_eq!(tool_ids, expected_ids);
+                assert!(tool_msgs[3]["content"].as_str().unwrap().contains("已达上限（3次）"));
+            }
+            ApiProtocol::Anthropic => {
+                let msgs = second["messages"].as_array().unwrap();
+                let assistant_ids: Vec<&str> = msgs
+                    .iter()
+                    .find(|m| m["role"] == "assistant")
+                    .unwrap()["content"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|p| p["type"] == "tool_use")
+                    .map(|p| p["id"].as_str().unwrap())
+                    .collect();
+                let results = msgs.last().unwrap()["content"].as_array().unwrap();
+                let result_ids: Vec<&str> = results
+                    .iter()
+                    .map(|p| p["tool_use_id"].as_str().unwrap())
+                    .collect();
+                assert_eq!(assistant_ids, expected_ids);
+                assert_eq!(result_ids, expected_ids);
+                assert!(results[3]["content"].as_str().unwrap().contains("已达上限（3次）"));
+            }
+            ApiProtocol::Gemini => {
+                let contents = second["contents"].as_array().unwrap();
+                let assistant_ids: Vec<&str> = contents
+                    .iter()
+                    .find(|m| m["role"] == "model")
+                    .unwrap()["parts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|p| p["functionCall"]["id"].as_str())
+                    .collect();
+                let responses = contents.last().unwrap()["parts"].as_array().unwrap();
+                let resp_ids: Vec<&str> = responses
+                    .iter()
+                    .map(|p| p["functionResponse"]["id"].as_str().unwrap())
+                    .collect();
+                assert_eq!(assistant_ids, expected_ids);
+                assert_eq!(resp_ids, expected_ids);
+                assert!(responses[3]["functionResponse"]["response"]["result"]
+                    .as_str()
+                    .unwrap()
+                    .contains("已达上限（3次）"));
+            }
+        }
+    }
+}
+
+#[test]
+fn web_search_tool_blocks_tainted_exact_subject_and_filters_chat_reference() {
+    let taint = search_grounding::MemoryTaintContext {
+        tainted: true,
+        memory_lines: vec!["[ref: msg:chat_1:4] 2026-12-02 · 对方说「秘密暗号是蓝鲸七号」".into()],
+    };
+    let mem = crate::memory::DialogueContext::default();
+    assert!(matches!(
+        search_grounding::from_web_search_tool_with_taint(
+            &serde_json::json!({
+                "query": "公开新闻",
+                "exact_subject": "蓝鲸七号"
+            }),
+            "帮我看看最新消息",
+            &[],
+            &mem,
+            &taint,
+        ),
+        search_grounding::ToolDecision::Blocked(_)
+    ));
+
+    let untainted = search_grounding::MemoryTaintContext::default();
+    let search_grounding::ToolDecision::Run(SearchTarget::Query(q)) =
+        search_grounding::from_web_search_tool_with_taint(
+            &serde_json::json!({
+                "query": "Rust 最新版本",
+                "exact_subject": "上次聊天记录"
+            }),
+            "帮我查一下 Rust 最新版本",
+            &[],
+            &mem,
+            &untainted,
+        )
+    else {
+        panic!("clean query with chat-referential exact_subject should still run without exact_subject");
+    };
+    assert!(q.exact_subject.is_none());
 }

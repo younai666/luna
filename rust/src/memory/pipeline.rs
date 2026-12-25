@@ -195,6 +195,11 @@ fn search_candidate(conn: &Connection, query: &PipelineQuery<'_>) -> DbResult<Ve
          WHERE memory_fts MATCH ?1 AND m.card_id=?2 AND m.retired=0 AND m.archived=0
          AND (m.expires_on IS NULL OR m.expires_on>=?4)
          AND m.source_at_ms<?3 AND {visibility}
+         AND (?6='dm' OR (
+             m.source_scope<>'dm' AND m.is_private=0
+             AND (?5=0 OR m.source_at_ms>?5)
+             AND (m.source_scope=?6 OR (m.kind=0 AND m.emotion<4))
+         ))
          AND (m.source_scope='dm' OR NOT EXISTS(
              SELECT 1 FROM memory_evidence e JOIN group_messages s
                  ON s.group_id=e.conversation_id AND s.message_id=e.message_id
@@ -204,13 +209,21 @@ fn search_candidate(conn: &Connection, query: &PipelineQuery<'_>) -> DbResult<Ve
     );
     let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(
-        params![query.expression, query.card, query.before_ms, query.today],
+        params![
+            query.expression,
+            query.card,
+            query.before_ms,
+            query.today,
+            query.cutoff_ms,
+            query.scope,
+        ],
         Memory::read,
     )?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// Stage 2: enforce canonical metadata predicates (scope, retired, archived, expiry, cutoff).
+/// Stage 2: enforce canonical metadata predicates (scope, privacy, retired, archived, expiry).
+/// Non-DM `source_at_ms > cutoff_ms` is enforced in SQL in stages 1 and 3.
 fn metadata_filter(
     candidates: Vec<Memory>,
     query: &PipelineQuery<'_>,
@@ -221,16 +234,13 @@ fn metadata_filter(
         let valid_scope = if query.scope == "dm" {
             true
         } else {
-            note.source_scope == query.scope || (note.source_scope != "dm" && note.kind == 0 && !note.is_private)
+            !note.is_private
+                && (note.source_scope == query.scope
+                    || (note.source_scope != "dm" && note.kind == 0 && note.emotion < 4))
         };
         let valid_current = !query.use_materialized_current || note.is_current;
         let valid_expiry = note.expires_on.as_deref().is_none_or(|d| d >= query.today);
-        let valid_cutoff = query.scope == "dm"
-            || query.cutoff_ms == 0
-            || note.updated_at > query.cutoff_ms
-            || note.pinned
-            || note.id.starts_with("import:");
-        if note.retired || note.archived || !valid_scope || !valid_current || !valid_expiry || !valid_cutoff {
+        if note.retired || note.archived || !valid_scope || !valid_current || !valid_expiry {
             report.canonical_filtered_out += 1;
             continue;
         }
@@ -324,11 +334,11 @@ fn authorized_graph_expand(
                 let current = current_state("?3");
                 format!("(m.source_scope<>'dm' OR {current})")
             };
-            let scope_guard = if query.scope == "dm" {
-                "1"
-            } else {
-                "m.source_scope<>'dm' AND m.is_private=0"
-            };
+            let scope_guard = "(?7='dm' OR (
+                m.source_scope<>'dm' AND m.is_private=0
+                AND (?6=0 OR m.source_at_ms>?6)
+                AND (m.source_scope=?7 OR (m.kind=0 AND m.emotion<4))
+            ))";
             let sql = format!(
                 "SELECT {ROW_FIELDS} FROM memories m
                  WHERE m.card_id=?1 AND m.note_id<>?2 AND m.archived=0 AND m.retired=0
@@ -343,7 +353,15 @@ fn authorized_graph_expand(
             );
             let mut stmt = conn.prepare_cached(&sql)?;
             for row in stmt.query_map(
-                params![query.card, seed_id, query.before_ms, query.today, seed_topic],
+                params![
+                    query.card,
+                    seed_id,
+                    query.before_ms,
+                    query.today,
+                    seed_topic,
+                    query.cutoff_ms,
+                    query.scope,
+                ],
                 Memory::read,
             )? {
                 let neighbor = row?;
@@ -626,6 +644,146 @@ mod tests {
             .unwrap();
         assert!(expired.hits.is_empty());
         assert!(expired.report.truncated_by_budget);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn non_dm_pipeline_blocks_cross_group_high_emotion_shared_and_pre_cutoff_graph_leaks() {
+        let root = std::env::temp_dir().join(format!(
+            "luna-pipeline-group-leak-{}-{}",
+            std::process::id(),
+            crate::memory::now_ms()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = Store::at(&root).unwrap();
+        store.ensure_role("card1").unwrap();
+        let today = "2026-12-24";
+
+        store
+            .write_with(|tx| {
+                // Seed note in group:g1 after cutoff.
+                tx.execute(
+                    "INSERT INTO memories(
+                        card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
+                        importance,emotion,pinned,created_at_ms,updated_at_ms,source_at_ms,
+                        strength,strength_on,evidence_count,evidence_on,source_scope,is_private
+                    ) VALUES(
+                        'card1','g1_seed',0,0,'露营','用户','群一聊到山谷露营','群一聊到山谷露营','山谷 露营',
+                        4,1,0,2000,2000,2000,1.0,?1,1,?1,'group:g1',0
+                    )",
+                    [today],
+                )?;
+                // Cross-group G2 high-emotion note sharing topic & entity.
+                tx.execute(
+                    "INSERT INTO memories(
+                        card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
+                        importance,emotion,pinned,created_at_ms,updated_at_ms,source_at_ms,
+                        strength,strength_on,evidence_count,evidence_on,source_scope,is_private
+                    ) VALUES(
+                        'card1','g2_high_emo',0,0,'露营','用户','群二秘密高情绪露营','群二秘密高情绪露营','山谷 露营',
+                        5,4,0,2100,2100,2100,1.0,?1,1,?1,'group:g2',0
+                    )",
+                    [today],
+                )?;
+                // Cross-group G2 shared-experience (kind=1) note sharing topic & entity.
+                tx.execute(
+                    "INSERT INTO memories(
+                        card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
+                        importance,emotion,pinned,created_at_ms,updated_at_ms,source_at_ms,
+                        strength,strength_on,evidence_count,evidence_on,source_scope,is_private
+                    ) VALUES(
+                        'card1','g2_shared',1,0,'露营','用户','群二共同经历露营','群二共同经历露营','山谷 露营',
+                        5,1,0,2200,2200,2200,1.0,?1,1,?1,'group:g2',0
+                    )",
+                    [today],
+                )?;
+                // Cross-group G2 low-emotion user_fact (allowed).
+                tx.execute(
+                    "INSERT INTO memories(
+                        card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
+                        importance,emotion,pinned,created_at_ms,updated_at_ms,source_at_ms,
+                        strength,strength_on,evidence_count,evidence_on,source_scope,is_private
+                    ) VALUES(
+                        'card1','g2_public_fact',0,0,'露营','用户','群二普通偏好带保温杯','群二普通偏好带保温杯','保温杯',
+                        4,1,0,2300,2300,2300,1.0,?1,1,?1,'group:g2',0
+                    )",
+                    [today],
+                )?;
+                // Same-group G1 pre-cutoff note whose updated_at_ms was bumped past cutoff.
+                tx.execute(
+                    "INSERT INTO memories(
+                        card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
+                        importance,emotion,pinned,created_at_ms,updated_at_ms,source_at_ms,
+                        strength,strength_on,evidence_count,evidence_on,source_scope,is_private
+                    ) VALUES(
+                        'card1','g1_old_cleared',0,0,'露营','用户','清空前旧山谷露营记录','清空前旧山谷露营记录','山谷 露营',
+                        5,2,1,500,3000,500,1.0,?1,1,?1,'group:g1',0
+                    )",
+                    [today],
+                )?;
+                // Same-group G1 private note (must stay hidden).
+                tx.execute(
+                    "INSERT INTO memories(
+                        card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
+                        importance,emotion,pinned,created_at_ms,updated_at_ms,source_at_ms,
+                        strength,strength_on,evidence_count,evidence_on,source_scope,is_private
+                    ) VALUES(
+                        'card1','g1_private',0,0,'露营','用户','群一私密露营备注','群一私密露营备注','山谷 露营',
+                        5,1,0,2400,2400,2400,1.0,?1,1,?1,'group:g1',1
+                    )",
+                    [today],
+                )?;
+                for nid in [
+                    "g1_seed",
+                    "g2_high_emo",
+                    "g2_shared",
+                    "g2_public_fact",
+                    "g1_old_cleared",
+                    "g1_private",
+                ] {
+                    tx.execute(
+                        "INSERT INTO memory_entities(card_id,entity,note_id) VALUES('card1','山谷',?1)",
+                        [nid],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        let kw = Keywords::new(["山谷露营".to_owned()]);
+        let expr = kw.expression();
+        let output = store
+            .read_with(|conn| {
+                let activity = Activity::read(conn, "card1", today)?;
+                let q = PipelineQuery {
+                    card: "card1",
+                    today,
+                    before_ms: 999_999,
+                    cutoff_ms: 1_000,
+                    scope: "group:g1",
+                    keywords: &kw,
+                    expression: &expr,
+                    raw_text: "山谷露营",
+                    explicit: false,
+                    top_k: 10,
+                    byte_budget: 4096,
+                    allow_graph_expand: true,
+                    use_materialized_current: true,
+                    deadline: None,
+                    spec: ScoringSpec::default(),
+                };
+                run(conn, &q, &activity)
+            })
+            .unwrap();
+
+        let ids: BTreeSet<&str> = output.hits.iter().map(|h| h.note.id.as_str()).collect();
+        assert!(ids.contains("g1_seed"));
+        assert!(ids.contains("g2_public_fact"));
+        assert!(!ids.contains("g2_high_emo"), "leaked G2 high-emotion note: {ids:?}");
+        assert!(!ids.contains("g2_shared"), "leaked G2 shared-experience note: {ids:?}");
+        assert!(!ids.contains("g1_old_cleared"), "leaked pre-cutoff note: {ids:?}");
+        assert!(!ids.contains("g1_private"), "leaked private note: {ids:?}");
 
         let _ = std::fs::remove_dir_all(&root);
     }

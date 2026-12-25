@@ -110,6 +110,7 @@ fn memory_search_supports_describe_around_ref_and_group_isolation() {
         pair[1].sent_at_ms = 10_000 * i64::from(i) + 1;
         msgs.extend(pair);
     }
+    let topic_src_id = msgs[0].id.clone();
     append(&store, CHAT, CARD, msgs, 100_000);
     store
         .write_with(|tx| {
@@ -117,6 +118,11 @@ fn memory_search_supports_describe_around_ref_and_group_isolation() {
                 "INSERT INTO dream_topics(card_id,slug,title,summary,body,display_order,updated_at_ms)
                  VALUES(?1,'pinecone','琥珀松果','记录了松果的故事','详细内容',0,50000)",
                 [CARD],
+            )?;
+            tx.execute(
+                "INSERT INTO dream_topic_sources(card_id,slug,source_type,source_id,conversation_id)
+                 VALUES(?1,'pinecone','message',?2,?3)",
+                params![CARD, topic_src_id, CHAT],
             )?;
             tx.execute(
                 "INSERT INTO chat_groups(group_id,name,created_at_ms,updated_at_ms) VALUES('g1','松林群',1,1)",
@@ -466,4 +472,182 @@ fn forget_clears_chat_raw_fts_and_delete_trigger_restores_is_current() {
         })
         .unwrap();
     assert_eq!(after_del, 1);
+}
+
+fn downgrade_to_v26(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch(
+        "DROP TRIGGER chat_raw_fts_ai;
+         DROP TRIGGER chat_raw_fts_ad;
+         DROP TRIGGER chat_raw_fts_au;
+         DROP TABLE chat_raw_fts;
+         DROP TRIGGER memories_is_current_ai;
+         DROP TRIGGER memories_is_current_au;
+         DROP TRIGGER memories_is_current_ad;
+         DROP TRIGGER note_context_is_current_ai;
+         DROP TRIGGER note_context_is_current_au;
+         DROP TRIGGER note_context_is_current_ad;
+         DROP INDEX memories_card_current_idx;
+         DROP TABLE dream_topic_sources;
+         DROP TABLE dream_topics;
+         DROP TABLE dream_runs;
+         DROP TABLE dream_staging;
+         ALTER TABLE chat_messages DROP COLUMN reply_to_message_id;
+         ALTER TABLE chat_messages DROP COLUMN call_id;
+         ALTER TABLE chat_messages DROP COLUMN raw_terms;
+         ALTER TABLE memories DROP COLUMN is_current;
+         ALTER TABLE memories DROP COLUMN access_count;
+         ALTER TABLE role_memory DROP COLUMN last_dream_at_ms;
+         ALTER TABLE role_memory DROP COLUMN projection_epoch;
+         ALTER TABLE role_memory DROP COLUMN revoice_pending;
+         PRAGMA user_version=26;",
+    )
+}
+
+#[test]
+fn upgrade_from_v26_skips_forgotten_and_hidden_dm_sources_in_raw_fts() {
+    let legacy_dir = Fixture::new();
+    let legacy_store = legacy_dir.open();
+    let msgs = [
+        transcript(1, "可见的翡翠书签", "翡翠书签确实好看", TODAY),
+        transcript(2, "要撤回的琥珀胸针", "撤回后不该搜到琥珀胸针", TODAY),
+        transcript(3, "忘记的珊瑚发夹", "遗忘回复里的珊瑚发夹也要隐藏", TODAY),
+        transcript(4, "归档来源的琉璃铃铛", "归档回复里的琉璃铃铛也要隐藏", TODAY),
+    ]
+    .concat();
+    append(&legacy_store, CHAT, CARD, msgs, 20_000);
+    legacy_store
+        .write_with(|tx| {
+            tx.execute(
+                "UPDATE chat_messages SET recalled=1, content='', searchable='', terms=''
+                 WHERE conversation_id=?1 AND message_id='m2-0'",
+                [CHAT],
+            )?;
+            tx.execute(
+                "INSERT INTO forgotten_chat_sources(conversation_id, message_id) VALUES(?1, 'm3-0')",
+                [CHAT],
+            )?;
+            tx.execute(
+                "INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,importance,archived,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,source_scope)
+                 VALUES(?1,'arch_note',0,0,'铃铛','','归档来源的琉璃铃铛','琉璃铃铛','琉璃 铃铛',3,1,1,1,1,?2,?2,'dm')",
+                params![CARD, TODAY],
+            )?;
+            tx.execute(
+                "INSERT INTO memory_evidence(card_id,note_id,conversation_id,message_id) VALUES(?1,'arch_note',?2,'m4-0')",
+                params![CARD, CHAT],
+            )?;
+            downgrade_to_v26(tx)?;
+            Ok(())
+        })
+        .unwrap();
+    drop(legacy_store);
+
+    let upgraded = legacy_dir.open();
+    upgraded
+        .read_with(|c| {
+            assert_eq!(
+                c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+                SCHEMA_VERSION
+            );
+            let fts_count = |term: &str| -> i64 {
+                c.query_row(
+                    "SELECT count(*) FROM chat_raw_fts WHERE chat_raw_fts MATCH ?1",
+                    [format!("\"{term}\"")],
+                    |r| r.get(0),
+                )
+                .unwrap()
+            };
+            assert_eq!(fts_count("翡翠"), 2);
+            assert_eq!(fts_count("琥珀"), 0);
+            assert_eq!(fts_count("珊瑚"), 0);
+            assert_eq!(fts_count("琉璃"), 0);
+            let hidden_raw: i64 = c.query_row(
+                "SELECT count(*) FROM chat_messages
+                 WHERE message_id IN ('m2-0','m2-1','m3-0','m3-1','m4-0','m4-1') AND raw_terms<>''",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(hidden_raw, 0);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn concurrent_first_open_with_short_deadline_upgrades_v26_without_busy_or_interrupt() {
+    use std::sync::{Arc, Barrier};
+    use std::time::{Duration, Instant};
+
+    let _guard = crate::api::provider_config::STATE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let temp = Fixture::new();
+    let config_root = temp.0.join("luna_config");
+    std::fs::create_dir_all(&config_root).unwrap();
+    let store = Store::at(&config_root).unwrap();
+    let mut msgs = Vec::new();
+    for i in 1..=320 {
+        msgs.extend(transcript(
+            i,
+            &format!("第{i}轮聊到老版本里的白桦树林"),
+            &format!("第{i}轮记得白桦树林的雪景"),
+            TODAY,
+        ));
+    }
+    for chunk in msgs.chunks(100) {
+        append(&store, CHAT, CARD, chunk.to_vec(), 50_000);
+    }
+    store
+        .write_with(|tx| {
+            downgrade_to_v26(tx)?;
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+
+    crate::api::provider_config::ensure_headless_storage(temp.0.to_str().unwrap()).unwrap();
+    let barrier = Arc::new(Barrier::new(6));
+    let handles: Vec<_> = (0..6)
+        .map(|idx| {
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                if idx % 2 == 0 {
+                    // Intentionally tiny deadline must NOT abort the one-time v26 -> v27 migration.
+                    Store::current_with_deadline(Some(Instant::now() + Duration::from_millis(1)))
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                } else {
+                    Store::current().map(|_| ()).map_err(|e| e.to_string())
+                }
+            })
+        })
+        .collect();
+    for handle in handles {
+        let res = handle.join().expect("thread panicked");
+        assert!(res.is_ok(), "concurrent cold open failed: {res:?}");
+    }
+
+    // Subsequent expired read fails closed on the leased connection without rolling back v27.
+    let expired_res = Store::read_current_with_deadline(
+        Instant::now() - Duration::from_millis(1),
+        |c| Ok(c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?),
+    );
+    assert!(expired_res.is_err());
+
+    let upgraded = Store::current().unwrap();
+    upgraded
+        .read_with(|c| {
+            assert_eq!(
+                c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+                SCHEMA_VERSION
+            );
+            let hits: i64 = c.query_row(
+                "SELECT count(*) FROM chat_raw_fts WHERE chat_raw_fts MATCH '\"白桦\"'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(hits, 640);
+            Ok(())
+        })
+        .unwrap();
 }
