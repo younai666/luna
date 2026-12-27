@@ -356,10 +356,9 @@ impl OpenAiStream {
             } else {
                 item.arguments
             };
-            let arguments = serde_json::from_str::<serde_json::Value>(raw_args.trim())
-                .ok()
-                .filter(serde_json::Value::is_object)
-                .unwrap_or_else(|| serde_json::json!({}));
+            let arguments = super::protocol::parse_tool_arguments(&serde_json::Value::String(
+                raw_args.clone(),
+            ));
             raw_calls.push(serde_json::json!({
                 "id": id,
                 "type": "function",
@@ -751,5 +750,31 @@ mod tests {
         assert_eq!(raw["reasoning_content"], "think step 1 step 2");
         assert_eq!(raw["tool_calls"][0]["id"], "call_abc");
         assert_eq!(raw["tool_calls"][0]["function"]["name"], "web_search");
+    }
+
+    #[test]
+    fn preserves_malformed_streamed_tool_arguments_instead_of_empty_object() {
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_bad\",\"type\":\"function\",\"function\":{\"name\":\"web_search\",\"arguments\":\"{\\\"query\\\":\\\"未闭合\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let mut stream = OpenAiStream::new();
+        stream.push(sse.as_bytes()).unwrap();
+        let turn = stream.finish_turn().unwrap();
+        assert_eq!(turn.tool_calls.len(), 1);
+        assert!(!turn.tool_calls[0].arguments.is_object());
+        assert_eq!(
+            turn.tool_calls[0].arguments.as_str(),
+            Some("{\"query\":\"未闭合")
+        );
+
+        let empty_sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_empty\",\"type\":\"function\",\"function\":{\"name\":\"web_trends\",\"arguments\":\"\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let mut empty_stream = OpenAiStream::new();
+        empty_stream.push(empty_sse.as_bytes()).unwrap();
+        let empty_turn = empty_stream.finish_turn().unwrap();
+        assert_eq!(empty_turn.tool_calls[0].arguments, serde_json::json!({}));
     }
 }

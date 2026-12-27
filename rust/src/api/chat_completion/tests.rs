@@ -3047,3 +3047,65 @@ fn web_search_tool_blocks_tainted_exact_subject_and_filters_chat_reference() {
     };
     assert!(q.exact_subject.is_none());
 }
+
+#[tokio::test]
+async fn malformed_native_tool_arguments_return_corrective_error_without_running_search() {
+    use std::cell::Cell;
+    use std::future::ready;
+    let round = Cell::new(0usize);
+    let searched = Cell::new(false);
+    let (result, used_web) = routing::complete_native_routed_fields(
+        None,
+        None,
+        false,
+        protocol::ToolSet::WebOnly,
+        |_, _| panic!("malformed tool args must not reach web authorization"),
+        |_| panic!("malformed tool args must not reach url authorization"),
+        None::<fn(&str) -> Option<Lookup>>,
+        None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
+        |_, _, _, exchanges| {
+            let current = round.get();
+            round.set(current + 1);
+            if current == 0 {
+                let args = protocol::parse_tool_arguments(&serde_json::json!("{\"query\":\"未闭合"));
+                assert!(!args.is_object());
+                ready(Ok((
+                    200,
+                    protocol::ModelTurn {
+                        text: String::new(),
+                        tool_calls: vec![protocol::NativeToolCall {
+                            id: "call_bad".into(),
+                            provider_id: None,
+                            name: "web_search".into(),
+                            arguments: args,
+                        }],
+                        raw_assistant_turn: Some(serde_json::json!({
+                            "role": "assistant",
+                            "content": null,
+                            "tool_calls": [{
+                                "id": "call_bad",
+                                "type": "function",
+                                "function": {"name": "web_search", "arguments": "{\"query\":\"未闭合"}
+                            }]
+                        })),
+                    },
+                    None,
+                )))
+            } else {
+                assert_eq!(exchanges.len(), 1);
+                let content = &exchanges[0].results[0].content;
+                assert!(content.contains("工具参数不是合法的 JSON 对象"), "{content}");
+                ready(Ok((200, protocol::ModelTurn::text_only("参数补好了。".into()), None)))
+            }
+        },
+        |_| {
+            searched.set(true);
+            ready(Vec::new())
+        },
+    )
+    .await;
+    assert!(!searched.get());
+    assert!(!used_web);
+    assert_eq!(result.unwrap().1, "参数补好了。");
+    assert_eq!(round.get(), 2);
+}

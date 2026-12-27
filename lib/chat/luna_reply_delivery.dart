@@ -17,12 +17,18 @@ extension _LunaReplyDelivery on LunaChatEngine {
   }
 
   void _previewReplyReaction(_LunaReplyTurn turn, String emoji) {
-    final owner = _messagesByConversation[turn.conversationId]!.lastWhere(
+    final messages = _messagesByConversation[turn.conversationId];
+    if (messages == null) return;
+    final ownerIndex = messages.lastIndexWhere(
       (message) =>
           message.isUser &&
           (message.replyTurnId == turn.id || message.replyGroupId == turn.id),
     );
-    turn.session.reactionPreview = (messageId: owner.id, emoji: emoji);
+    if (ownerIndex < 0) return;
+    turn.session.reactionPreview = (
+      messageId: messages[ownerIndex].id,
+      emoji: emoji,
+    );
     _emit();
   }
 

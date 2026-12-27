@@ -217,10 +217,17 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   TextSelection _initialSelection = const TextSelection.collapsed(offset: 0);
   double? _selectingTextWidth;
   int _selectionSessionId = 0;
+  late Listenable _composerGeometryListenable;
+
+  Listenable _mergeComposerListenables() => Listenable.merge([
+    widget.inputBarHeightListenable,
+    widget.drawerHeightListenable,
+  ]);
 
   @override
   void initState() {
     super.initState();
+    _composerGeometryListenable = _mergeComposerListenables();
     widget.groupController?._feed = this;
     widget.feedScrollController?._feed = this;
     WidgetsBinding.instance.addObserver(this);
@@ -251,6 +258,10 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   @override
   void didUpdateWidget(covariant LunaChatFeed oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.inputBarHeightListenable != widget.inputBarHeightListenable ||
+        oldWidget.drawerHeightListenable != widget.drawerHeightListenable) {
+      _composerGeometryListenable = _mergeComposerListenables();
+    }
     if (oldWidget.groupController != widget.groupController) {
       oldWidget.groupController?._feed = null;
       widget.groupController?._feed = this;
@@ -341,9 +352,12 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         _reportGroupCatchUp();
       } else if (widget.feedScrollController != null && _awayFromBottom) {
         int added = 0;
-        for (final message in widget.messages) {
-          if (!message.isUser && _freshMessageIds.contains(message.id)) {
-            added++;
+        int remaining = _freshMessageIds.length;
+        for (var i = widget.messages.length - 1; i >= 0 && remaining > 0; i--) {
+          final message = widget.messages[i];
+          if (_freshMessageIds.contains(message.id)) {
+            if (!message.isUser) added++;
+            remaining--;
           }
         }
         if (added > 0) {
@@ -836,6 +850,19 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       reduceMotion,
       groupMotion,
     );
+    final Widget? earlierRows = _paged
+        ? _buildRows(
+            messages,
+            meta,
+            canvas,
+            reduceMotion,
+            groupMotion,
+            earlier: true,
+          )
+        : null;
+    final Widget? boundary = _paged && _earlierRows < messages.length
+        ? _historyBoundary(meta, canvas)
+        : null;
     final Widget listView = _withComposerGeometry(
       onGeometry: _updateScrollGeometry,
       child: rows,
@@ -858,7 +885,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
                       parent: AlwaysScrollableScrollPhysics(),
                     ),
               slivers: [
-                if (_paged)
+                if (earlierRows != null)
                   SliverPadding(
                     padding: EdgeInsets.fromLTRB(
                       16,
@@ -866,17 +893,9 @@ class _LunaChatFeedState extends State<LunaChatFeed>
                       16,
                       0,
                     ),
-                    sliver: _buildRows(
-                      messages,
-                      meta,
-                      canvas,
-                      reduceMotion,
-                      groupMotion,
-                      earlier: true,
-                    ),
+                    sliver: earlierRows,
                   ),
-                if (_paged && _earlierRows < messages.length)
-                  _historyBoundary(meta, canvas),
+                ?boundary,
                 KeyedSubtree(
                   key: _centerKey,
                   child: SliverPadding(
@@ -918,10 +937,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         final safe = MediaQuery.viewPaddingOf(context);
         final keyboard = MediaQuery.viewInsetsOf(context).bottom;
         return AnimatedBuilder(
-          animation: Listenable.merge([
-            widget.inputBarHeightListenable,
-            widget.drawerHeightListenable,
-          ]),
+          animation: _composerGeometryListenable,
           child: child,
           builder: (context, content) {
             final drawer = widget.drawerHeightListenable?.value ?? 0.0;

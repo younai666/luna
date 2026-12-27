@@ -49,7 +49,13 @@ internal class LunaProactiveWorker(
                     LunaNativeBridge.executeProactiveTick(applicationContext, cardId)
                 }
             )
-            val response = future.get()
+            val response = try {
+                future.get(WAKELOCK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            } catch (timeout: java.util.concurrent.TimeoutException) {
+                future.cancel(true)
+                Log.w(TAG, "Proactive tick timed out for $cardId", timeout)
+                return Result.retry()
+            }
             val ok = response.optBoolean("ok", false)
             val action = response.optText("action", if (ok) "skip" else "error")
 

@@ -400,13 +400,20 @@ pub(super) fn append_exchanges(
     }
 }
 
-pub(super) fn parse_tool_arguments(raw: &Value) -> Value {
+pub(in crate::api::chat_completion) fn parse_tool_arguments(raw: &Value) -> Value {
     match raw {
         Value::Object(_) => raw.clone(),
-        Value::String(text) => serde_json::from_str::<Value>(text.trim())
-            .ok()
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({})),
-        _ => json!({}),
+        Value::Null => json!({}),
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return json!({});
+            }
+            match serde_json::from_str::<Value>(trimmed) {
+                Ok(parsed) if parsed.is_object() => parsed,
+                _ => Value::String(trimmed.to_owned()),
+            }
+        }
+        other => other.clone(),
     }
 }

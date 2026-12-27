@@ -470,6 +470,37 @@ extension _LunaChatDispatch on LunaChatEngine {
     final reaction = recall == null && turn.followup == null
         ? live.reactionEmoji
         : null;
+    final quoteIdsToResolve = _prefixes.containsKey(conversationId)
+        ? <String>{
+            for (final segment in segments) ?segment.quoteId,
+            ?imageQuoteId,
+            for (final segment in postImageSegments) ?segment.quoteId,
+          }
+        : const <String>{};
+
+    // Start independent prep work before waiting out the reading deadline so
+    // reactions, image generation, and TTS overlap instead of serializing.
+    final quoteFuture = quoteIdsToResolve.isEmpty
+        ? null
+        : _resolveReplyQuotes(conversationId, quoteIdsToResolve);
+    final imageFuture = !hasImageTask
+        ? null
+        : _prepareReplyImage(
+            turn: turn,
+            directive: imageDirective,
+            cardId: card.id,
+            history: allMessages,
+          );
+    final voiceFuture = live.voiceRequested == true && segments.isNotEmpty
+        ? LunaVoice.render(
+            conversationId,
+            turn.id,
+            card.id,
+            segments.first.text,
+            current: () => _isCurrentReply(turn),
+          )
+        : null;
+
     Future<bool>? reactionLead;
     if (reaction != null) {
       final remainingMs = turn.readyToTypeMs! - LunaChatEngine._epochMs();
@@ -486,49 +517,37 @@ extension _LunaChatDispatch on LunaChatEngine {
     }
 
     LunaPickedPhoto? photo;
-    final quoteIdsToResolve = _prefixes.containsKey(conversationId)
-        ? <String>{
-            for (final segment in segments) ?segment.quoteId,
-            ?imageQuoteId,
-            for (final segment in postImageSegments) ?segment.quoteId,
-          }
-        : const <String>{};
-    if (hasImageTask && quoteIdsToResolve.isNotEmpty) {
-      final quoteFuture = _resolveReplyQuotes(conversationId, quoteIdsToResolve);
-      photo = await _prepareReplyImage(
-        turn: turn,
-        directive: imageDirective,
-        cardId: card.id,
-        history: allMessages,
-      );
-      await quoteFuture;
+    if (imageFuture != null) {
+      final imageOutcome = await imageFuture;
       if (!_isCurrentReply(turn)) return;
-      LunaDiagnostics.record(LunaEvent.imageReady);
-    } else {
-      if (hasImageTask) {
-        photo = await _prepareReplyImage(
-          turn: turn,
-          directive: imageDirective,
-          cardId: card.id,
-          history: allMessages,
-        );
-        if (!_isCurrentReply(turn)) return;
+      photo = imageOutcome.photo;
+      if (photo != null) {
         LunaDiagnostics.record(LunaEvent.imageReady);
-      }
-      if (quoteIdsToResolve.isNotEmpty) {
-        await _resolveReplyQuotes(conversationId, quoteIdsToResolve);
-        if (!_isCurrentReply(turn)) return;
+      } else if (imageOutcome.failure case final failure?) {
+        final hasFallbackContent =
+            segments.isNotEmpty ||
+            postImageSegments.isNotEmpty ||
+            sticker != null ||
+            (reaction != null && reaction.trim().isNotEmpty);
+        if (!hasFallbackContent) {
+          throw _LunaReplyFailure(failure);
+        }
+        LunaDiagnostics.record(failure);
+        onToast?.call(
+          failure == LunaEvent.mediaSaveFailed
+              ? '图片保存失败，已保留原文'
+              : '图片生成失败，请稍后重试',
+          isError: true,
+        );
       }
     }
+    if (quoteFuture != null) {
+      await quoteFuture;
+      if (!_isCurrentReply(turn)) return;
+    }
     String? voice;
-    if (live.voiceRequested == true && segments.isNotEmpty) {
-      voice = await LunaVoice.render(
-        conversationId,
-        turn.id,
-        card.id,
-        segments.first.text,
-        current: () => _isCurrentReply(turn),
-      );
+    if (voiceFuture != null) {
+      voice = await voiceFuture;
       if (!_isCurrentReply(turn)) return;
       if (voice == null) onToast?.call('语音合成失败，已保留原文', isError: true);
     }

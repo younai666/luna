@@ -37,7 +37,7 @@ class LunaCallService : Service() {
                 .setOngoing(true).setSilent(true).setUsesChronometer(true).setContentIntent(open)
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .addAction(0, "挂断", end).build())
-            lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Luna:Call").apply { acquire() }
+            lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Luna:Call").apply { acquire(24L * 60 * 60 * 1000L + 60_000L) }
             onReady?.invoke()
         } catch (_: Exception) { onEnd?.invoke(); stopSelf() }
         return START_NOT_STICKY

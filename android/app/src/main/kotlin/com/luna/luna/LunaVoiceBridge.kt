@@ -109,7 +109,12 @@ internal class LunaVoiceBridge(private val owner: MainActivity, private val task
                     else -> result.notImplemented()
                 }
             } catch (_: Exception) {
-                if (method.method == "play") { playback = null; stopPlaying() }
+                if (method.method == "play" && playback === result) {
+                    main.removeCallbacks(progress)
+                    player?.release(); player = null
+                    playback = null
+                    if (!calling) manager.abandonAudioFocus(focus)
+                }
                 if (method.method == "call" && starting === result) { starting = null; end() }
                 result.error("AUDIO", "音频设备不可用，请检查权限", null)
             }

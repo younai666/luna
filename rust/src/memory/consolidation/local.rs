@@ -167,6 +167,34 @@ pub(super) fn load_consolidation_notes(
     Ok(out)
 }
 
+pub(in crate::memory) fn has_consolidation_notes(
+    conn: &Connection,
+    card: &str,
+    today: &str,
+) -> DbResult<bool> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {ROW_FIELDS} FROM memories m
+         WHERE m.card_id=?1 AND m.source_scope='dm' AND m.retired=0 AND m.archived=0
+         AND m.kind IN (0,1)
+         AND (m.expires_on IS NULL OR m.expires_on>=?2)
+         AND NOT EXISTS (
+             SELECT 1 FROM note_context c
+             WHERE c.card_id=m.card_id AND c.note_id=m.note_id AND c.phase='review'
+         )
+         ORDER BY m.pinned DESC, m.pending DESC,
+                  m.importance + m.emotion + min(m.evidence_count - 1, 3) DESC,
+                  m.updated_at_ms DESC
+         LIMIT ?3"
+    ))?;
+    let rows = stmt.query_map(params![card, today, MAX_VAULT_SCAN as i64], Memory::read)?;
+    for row in rows {
+        if !meta(&row?.wire_text()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn merge_notes_tx(
     tx: &Transaction<'_>,
     card: &str,
@@ -174,6 +202,7 @@ pub(super) fn merge_notes_tx(
     drop_id: &str,
     today: &str,
     at: i64,
+    edited: &HashSet<String>,
 ) -> DbResult<bool> {
     if keep_id == drop_id {
         return Ok(false);
@@ -195,8 +224,7 @@ pub(super) fn merge_notes_tx(
         return Ok(false);
     };
     // Never silently overwrite or retire a protected note.
-    let edited = load_edited_ids(tx, card)?;
-    if note_is_protected(&drop, &edited) {
+    if note_is_protected(&drop, edited) {
         return Ok(false);
     }
     tx.execute(
@@ -532,7 +560,7 @@ impl Store {
                     if note_is_protected(dup, &edited) {
                         continue;
                     }
-                    if merge_notes_tx(tx, card, &canonical.id, &dup.id, today, at)? {
+                    if merge_notes_tx(tx, card, &canonical.id, &dup.id, today, at, &edited)? {
                         exact_merged += 1;
                     }
                 }
@@ -547,7 +575,7 @@ impl Store {
                 [card],
             )?;
             let impression_empty = cleared_auto_impression || !has_impression;
-            if impression_empty && load_consolidation_notes(tx, card, today)?.is_empty() {
+            if impression_empty && !has_consolidation_notes(tx, card, today)? {
                 tx.execute(
                     "UPDATE role_memory SET revoice_pending=0 WHERE card_id=?1 AND revoice_pending<>0",
                     [card],

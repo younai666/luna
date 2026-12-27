@@ -8,8 +8,10 @@ class _StickerBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ratio = sticker.width / sticker.height;
-    final width = math.min(math.min(maxWidth, 146.0), 146.0 * ratio);
+    final hasSize = sticker.width > 0 && sticker.height > 0;
+    final ratio = hasSize ? sticker.width / sticker.height : 1.0;
+    final cap = math.min(maxWidth, hasSize ? 146.0 : 120.0);
+    final width = math.min(cap, cap * ratio);
     final height = width / ratio;
     final thumbnail = Image.file(
       File(sticker.thumbPath),

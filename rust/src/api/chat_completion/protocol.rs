@@ -42,7 +42,7 @@ pub(super) use request::{build_anthropic_message, build_gemini_content, build_op
 use response::{extract_anthropic_turn, extract_gemini_turn, extract_openai_turn, extract_usage, MISSING_REPLY_TEXT};
 #[cfg(test)]
 use response::extract_openai_reply;
-pub(super) use tools::{ModelTurn, NativeToolCall, ToolChoice, ToolExchange, ToolResult, ToolSet};
+pub(super) use tools::{parse_tool_arguments, ModelTurn, NativeToolCall, ToolChoice, ToolExchange, ToolResult, ToolSet};
 use capabilities::{Feature, Rejection};
 pub(super) use budget::{BoundedChat, ChatMode};
 use ring::digest::{digest, SHA256};
