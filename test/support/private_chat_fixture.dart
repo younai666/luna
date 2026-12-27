@@ -37,8 +37,19 @@ class PrivateChatFixture extends Fake implements PrivateChatDatabase {
                   (m) => !m.replyDeferred && (m.sentAtMs?.toInt() ?? 0) > 0,
                 )
                 ?.sentAtMs,
-            hasDeferredReply:
-                messages[chat.id]?.any((m) => m.replyDeferred) ?? false,
+            hasDeferredReply: () {
+              final rows = messages[chat.id];
+              if (rows == null || rows.isEmpty) return false;
+              if (rows.any((m) => m.replyDeferred)) return true;
+              final tailStart = rows.length > 192 ? rows.length - 192 : 0;
+              for (var i = tailStart; i < rows.length; i++) {
+                final m = rows[i];
+                if (m.sender == PrivateChatSender.ai && m.replyTurnId != null) {
+                  return true;
+                }
+              }
+              return false;
+            }(),
           ),
       ],
       state: state,

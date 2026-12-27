@@ -548,4 +548,29 @@ fn catalog_flags_orphan_delivered_ai_reply_turn_id_and_recent_completed_turns_fi
         )
         .unwrap();
     assert!(!db.catalog().unwrap().conversations[0].has_deferred_reply);
+
+    // An old orphan buried beyond the 192-row tail must not force a full-history startup load.
+    {
+        let mut conn = db.connection.lock().unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO private_chat_messages VALUES('chat_r','a_old_orphan',1,'{\"id\":\"a_old_orphan\",\"sender\":\"ai\",\"text\":\"old\",\"sentAtMs\":10,\"replyTurnId\":\"t_old\",\"replyDeferred\":false}')",
+            [],
+        )
+        .unwrap();
+        for i in 0..192 {
+            let id = format!("pad_{i}");
+            let pos = 1000 + i as i64;
+            let payload = format!(
+                "{{\"id\":\"{id}\",\"sender\":\"ai\",\"text\":\"ok\",\"sentAtMs\":{pos},\"replyDeferred\":false}}"
+            );
+            tx.execute(
+                "INSERT INTO private_chat_messages VALUES('chat_r',?1,?2,?3)",
+                params![id, pos, payload],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    assert!(!db.catalog().unwrap().conversations[0].has_deferred_reply);
 }

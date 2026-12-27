@@ -1297,7 +1297,7 @@ void main() {
             sender: i == 2 ? LunaMessageSender.user : LunaMessageSender.ai,
             sentAtMs: 1780000000000 + i,
             sentAtOffsetMinutes: 0,
-            replyTurnId: const {2, 64, 65, 320}.contains(i) ? 'pending' : null,
+            replyTurnId: const {2, 64, 65}.contains(i) ? 'pending' : null,
             replyState: i == 2 ? LunaReplyState.pending : null,
           ),
       ];
@@ -1343,27 +1343,27 @@ void main() {
       expect(chat.historyHydrated, isTrue);
       expect(privateChatFixture(storage.path).pageReads, ['chat_1']);
       expect(memory.syncs, isEmpty);
-      expect(memory.indexed, hasLength(317));
-      expect(memory.indexed.last.id, 'msg_319');
+      expect(memory.indexed, hasLength(318));
+      expect(memory.indexed.last.id, 'msg_320');
 
       memory.indexed.removeLast();
-      memory.timedCount = 314;
+      memory.timedCount = 315;
       await LunaRustBridge.syncHistoryBeforeMemoryRefresh!(cardId);
       final increment = memory.syncs.single;
       expect(increment.reset, isFalse);
-      expect(increment.expectedTimedCount, 314);
+      expect(increment.expectedTimedCount, 315);
       expect(increment.localMinutes, hasLength(2));
       expect(increment.localMinutes, everyElement(isNotNull));
-      expect(increment.messages.map((message) => message.id), ['msg_319']);
+      expect(increment.messages.map((message) => message.id), ['msg_320']);
       expect(privateChatFixture(storage.path).pageReads, ['chat_1', 'chat_1']);
 
       memory.indexed.removeLast();
       memory.indexed.add(memory.indexed.first);
       await LunaRustBridge.syncHistoryBeforeMemoryRefresh!(cardId);
       expect(memory.syncs[1].reset, isTrue);
-      expect(memory.indexed, hasLength(317));
+      expect(memory.indexed, hasLength(318));
       expect(memory.indexed[1].id, 'msg_2');
-      expect(memory.indexed.last.id, 'msg_319');
+      expect(memory.indexed.last.id, 'msg_320');
     },
   );
 

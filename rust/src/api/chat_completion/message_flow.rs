@@ -795,24 +795,6 @@ pub(crate) fn clear_turn_images(turn: &mut ChatTurnInput) {
     }
 }
 
-pub(crate) fn turn_has_content(turn: &ChatTurnInput) -> bool {
-    if !turn.content.trim().is_empty() || !turn.images.is_empty() {
-        return true;
-    }
-    turn.bubbles.as_deref().is_some_and(|items| {
-        items.iter().any(|b| {
-            !b.text.trim().is_empty()
-                || !b.images.is_empty()
-                || b.sticker_caption.is_some()
-                || b.photo_caption.is_some()
-                || b.has_snapshot
-                || b.has_unencoded_photo
-                || b.reply_quote.is_some()
-                || b.kind == ChatBubbleKind::Recalled
-        })
-    })
-}
-
 /// Checks whether a DM turn renders any non-empty content on the wire.
 /// Unlike group chat, recalled DM user bubbles emit an empty string and must not
 /// survive as empty turns after sanitization.

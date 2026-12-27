@@ -579,7 +579,12 @@ fn read_catalog(db: &mut Connection) -> DbResult<PrivateChatCatalogDto> {
                      WHERE conversation_id = c.id
                        AND (json_extract(payload,'$.recall') IS NOT NULL OR json_extract(payload,'$.replyTurnId') IS NOT NULL)
                        AND json_extract(payload,'$.replyTurnId') IS NOT NULL
-                       AND lower(json_extract(payload,'$.sender')) = 'ai')
+                       AND lower(json_extract(payload,'$.sender')) = 'ai'
+                       AND position >= coalesce(
+                           (SELECT position FROM private_chat_messages
+                            WHERE conversation_id = c.id ORDER BY position DESC LIMIT 1 OFFSET 191),
+                           -9223372036854775808
+                       ))
               FROM private_chat_conversations c ORDER BY list_order",
         )?;
         let rows = stmt.query_map([], |row| {
