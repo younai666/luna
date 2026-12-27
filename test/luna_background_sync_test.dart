@@ -545,19 +545,6 @@ void main() {
             ];
             return <String, Object?>{'jobId': jobId, 'status': 'running'};
           }
-          if (call.method == 'listActiveDetachedJobs') {
-            return [
-              for (final j in activeJobs)
-                <String, Object?>{
-                  'jobId': j.jobId,
-                  'kind': j.kind,
-                  'cardId': j.cardId,
-                  'conversationId': j.conversationId,
-                  'replyTurnId': j.replyTurnId,
-                  'status': j.status,
-                },
-            ];
-          }
           return null;
         });
 

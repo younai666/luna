@@ -252,18 +252,6 @@ class LunaBackgroundBridge {
     return LunaNativeDetachedJob.fromMap(raw);
   }
 
-  static Future<List<LunaNativeDetachedJob>> listActiveDetachedJobs() async {
-    final raw = await _invoke<List<Object?>?>(
-      'listActiveDetachedJobs',
-      fallback: const <Object?>[],
-    );
-    if (raw == null || raw.isEmpty) return const <LunaNativeDetachedJob>[];
-    return [
-      for (final item in raw)
-        if (item is Map<Object?, Object?>) ?LunaNativeDetachedJob.fromMap(item),
-    ];
-  }
-
   static Future<void> syncProactiveSchedule({
     required String cardId,
     required bool enabled,

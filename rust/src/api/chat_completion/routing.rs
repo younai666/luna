@@ -852,6 +852,8 @@ where
         return (Ok((status, turn.text, usage)), used_web_search);
     }
 
+    // Unreachable while the final round enforces ToolChoice::None and skips tool execution;
+    // retained as an exhaustive fallback if MAX_TOOL_ROUNDS changes.
     (
         Err((0, "工具调用轮次超出上限".into())),
         used_web_search,

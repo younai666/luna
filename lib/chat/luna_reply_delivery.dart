@@ -220,7 +220,8 @@ extension _LunaReplyDelivery on LunaChatEngine {
                     message.replyTurnId == turn.id && message.replyDeferred,
               )
               .toList(growable: false);
-    for (final message in staged) {
+    for (var i = 0; i < staged.length; i++) {
+      final message = staged[i];
       final timing = message.deliveryTiming!;
       if (message.reactionEmoji case final emoji?
           when session.reactionPreview == null &&
@@ -253,7 +254,9 @@ extension _LunaReplyDelivery on LunaChatEngine {
               entry.isUser &&
               (entry.replyTurnId == turn.id || entry.replyGroupId == turn.id),
         );
-        current[owner] = current[owner].copyWith(reactionEmoji: reaction);
+        if (owner >= 0) {
+          current[owner] = current[owner].copyWith(reactionEmoji: reaction);
+        }
         session.reactionPreview = null;
       }
       final draft = message.recall;
@@ -279,10 +282,23 @@ extension _LunaReplyDelivery on LunaChatEngine {
         );
       }
       current[index] = delivered;
+      turn.deliveredAny = true;
+      final isFinalBubble = i == staged.length - 1 || turn.stopAfterBubble;
+      if (isFinalBubble) {
+        for (var j = 0; j < current.length; j++) {
+          final entry = current[j];
+          if (entry.replyTurnId == turn.id && !entry.replyDeferred) {
+            current[j] = entry.copyWith(
+              completeReply: true,
+              replyGroupId: turn.id,
+            );
+          }
+        }
+      }
       final last = _lastDeliveredByConversation[conversationId];
       if (last == null || last.atMs <= sentAtMs) {
         _lastDeliveredByConversation[conversationId] = (
-          message: delivered,
+          message: isFinalBubble ? current[index] : delivered,
           atMs: sentAtMs,
         );
       }

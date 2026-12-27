@@ -215,6 +215,20 @@ class LunaDiagnostics {
     return '缓存命中 $clamped/$totalTokens ($pct%)';
   }
 
+  static String? promptSendSummary(int? turns, int? bubbles, bool? trimmed) {
+    if (turns == null || bubbles == null) return null;
+    final trimLabel = trimmed == null ? '' : ' · 裁剪=${trimmed ? "是" : "否"}';
+    return '$turns轮/$bubbles气泡$trimLabel';
+  }
+
+  static String? combineDetails(Iterable<String?> parts) {
+    final items = [
+      for (final part in parts)
+        if (part != null && part.isNotEmpty) part,
+    ];
+    return items.isEmpty ? null : items.join(' · ');
+  }
+
   static void record(
     LunaEvent event, {
     int? statusCode,

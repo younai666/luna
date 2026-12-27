@@ -323,6 +323,13 @@ extension _LunaChatDispatch on LunaChatEngine {
       );
     }
 
+    turn.sentTurnCount = turns.length;
+    turn.sentBubbleCount = turns.fold<int>(
+      0,
+      (sum, t) => sum + (t.bubbles?.length ?? 1),
+    );
+    turn.sentTrimmed = startIdx > 0;
+
     final bool autoGenerateImage = LunaRustBridge.isImageProviderReadyFor(
       card.id,
     );
@@ -393,7 +400,7 @@ extension _LunaChatDispatch on LunaChatEngine {
       if (!_isCurrentReply(turn)) return;
       await _waitForDetachedJob(turn, submitted.jobId);
       if (turn.detachedErrorEvent case final LunaEvent err) {
-        throw _LunaReplyFailure(err);
+        throw _LunaReplyFailure(err, detail: turn.failureDetail);
       }
       return;
     }
@@ -425,6 +432,7 @@ extension _LunaChatDispatch on LunaChatEngine {
     if (!live.ok) {
       throw _LunaReplyFailure(
         LunaDiagnostics.chatFailureFor(live.statusCode, live.errorMessage),
+        detail: live.errorMessage,
       );
     }
     turn.sustain = live.followupSustain == true;

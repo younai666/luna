@@ -654,22 +654,54 @@ fn reply_inbox_payload(
     }
 }
 
-fn timed_turn(
-    is_user: bool,
-    content: String,
+fn structured_bubble(
+    text: String,
+    message_id: Option<String>,
     sent_at: Option<String>,
-    reply_targets: Option<Vec<ReplyTargetInput>>,
-) -> ChatTurnInput {
-    let after_bytes = content.len() as u32;
-    ChatTurnInput {
-        role: if is_user { "user" } else { "assistant" }.to_owned(),
-        content,
+    kind: ChatBubbleKind,
+    is_current_turn: bool,
+    sticker_caption: Option<String>,
+    has_unencoded_photo: bool,
+) -> ChatBubbleInput {
+    ChatBubbleInput {
+        text,
+        message_id,
+        sent_at,
+        kind,
+        batch_id: None,
+        is_current_turn,
+        images: Vec::new(),
+        reply_quote: None,
+        sticker_caption,
+        photo_caption: None,
+        has_snapshot: false,
+        has_unencoded_photo,
+        sender_name: None,
+        is_peer: None,
+        addressed_names: None,
+        is_mention_all: false,
+        local_date: None,
+        local_hhmm: None,
+    }
+}
+
+fn push_coalesced_bubble(turns: &mut Vec<ChatTurnInput>, is_user: bool, bubble: ChatBubbleInput) {
+    let role = if is_user { "user" } else { "assistant" };
+    if let Some(prev) = turns.last_mut().filter(|t| t.role == role) {
+        if let Some(bubbles) = prev.bubbles.as_mut() {
+            bubbles.push(bubble);
+            return;
+        }
+    }
+    turns.push(ChatTurnInput {
+        role: role.to_owned(),
+        content: String::new(),
         images: Vec::new(),
         reply_quotes: None,
-        reply_targets,
-        message_times: Some(vec![ChatMessageTimeInput { after_bytes, sent_at }]),
-        bubbles: None,
-    }
+        reply_targets: None,
+        message_times: None,
+        bubbles: Some(vec![bubble]),
+    });
 }
 
 fn finish_detached_job(
@@ -759,45 +791,175 @@ async fn execute_quick_reply(
     }
     let display_name = display_name_for_card(&card);
 
+    const QUICK_REPLY_HISTORY_LIMIT: usize = 32;
     let clock = crate::living_timeline::resolve_local_clock(user_sent_at_ms, local_offset_minutes);
     let role_ctx = store
         .role_context_for_proactive(&card.id, &clock.local_date, user_sent_at_ms, 14)
         .map_err(|e| e.to_string())?;
-    let conversation_id = role_ctx
-        .conversation_id
-        .clone()
-        .unwrap_or_else(|| format!("chat_proactive_{}", card.id));
+    let (cleared_at_ms, hidden_ids) = store
+        .read_with(|conn| {
+            let cutoff: i64 = conn
+                .query_row(
+                    "SELECT cleared_at_ms FROM role_memory WHERE card_id=?1 AND deleted=0",
+                    [&card.id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .unwrap_or(0);
+            let mut stmt = conn.prepare_cached(
+                "SELECT conversation_id, message_id FROM hidden_memory_sources",
+            )?;
+            let hidden = stmt
+                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<HashSet<(String, String)>>>()?;
+            Ok((cutoff, hidden))
+        })
+        .map_err(|e| e.to_string())?;
+    let private_recent = crate::api::private_chat::recent_completed_turns(
+        data_root,
+        &card.id,
+        cleared_at_ms,
+        &hidden_ids,
+        QUICK_REPLY_HISTORY_LIMIT,
+    )
+    .map_err(|e| format!("无法读取单聊记录：{e}"))?;
+
+    let conversation_id = match &private_recent {
+        Some((Some(conv_id), _)) => conv_id.clone(),
+        _ => role_ctx
+            .conversation_id
+            .clone()
+            .unwrap_or_else(|| format!("chat_proactive_{}", card.id)),
+    };
 
     let user_message_id = format!("msg_{job_id}");
     let mut turns = Vec::new();
     let mut previous_msg_at: Option<i64> = None;
+    let mut seen_user_ids = HashSet::new();
+    let mut seen_ai_turns = HashSet::new();
+    let mut seen_exact = HashSet::new();
 
-    for t in &role_ctx.recent_turns {
-        let sent_rfc =
-            (t.sent_at_ms > 0).then(|| rfc3339_from_ms(t.sent_at_ms, local_offset_minutes));
-        if t.sent_at_ms > 0 {
-            previous_msg_at = Some(t.sent_at_ms);
+    match private_recent {
+        Some((_, messages)) => {
+            for msg in messages {
+                let is_user = msg.sender == crate::api::private_chat::PrivateChatSender::User;
+                let ts = msg.sent_at_ms.filter(|&v| v > 0);
+                if let Some(at) = ts {
+                    previous_msg_at = Some(at);
+                }
+                if is_user {
+                    seen_user_ids.insert(msg.id.clone());
+                } else {
+                    if let Some(group_id) = &msg.reply_group_id {
+                        seen_ai_turns.insert(group_id.clone());
+                    }
+                    if let Some(turn_id) = &msg.reply_turn_id {
+                        seen_ai_turns.insert(turn_id.clone());
+                    }
+                }
+                if let Some(at) = ts {
+                    seen_exact.insert((is_user, msg.text.trim().to_owned(), at));
+                }
+                let kind = if msg.voice_path.is_some() {
+                    ChatBubbleKind::Voice
+                } else {
+                    ChatBubbleKind::Normal
+                };
+                let sticker_caption = msg
+                    .sticker
+                    .as_ref()
+                    .map(|item| crate::stickers::caption(item.description.as_deref()));
+                let sent_rfc = ts.map(|at| rfc3339_from_ms(at, local_offset_minutes));
+                push_coalesced_bubble(
+                    &mut turns,
+                    is_user,
+                    structured_bubble(
+                        msg.text,
+                        Some(msg.id),
+                        sent_rfc,
+                        kind,
+                        false,
+                        sticker_caption,
+                        !msg.photos.is_empty(),
+                    ),
+                );
+            }
         }
-        turns.push(timed_turn(t.is_user, t.content.clone(), sent_rfc, None));
+        None => {
+            for t in &role_ctx.recent_turns {
+                let sent_rfc = (t.sent_at_ms > 0)
+                    .then(|| rfc3339_from_ms(t.sent_at_ms, local_offset_minutes));
+                if t.sent_at_ms > 0 {
+                    previous_msg_at = Some(t.sent_at_ms);
+                    seen_exact.insert((t.is_user, t.content.trim().to_owned(), t.sent_at_ms));
+                }
+                push_coalesced_bubble(
+                    &mut turns,
+                    t.is_user,
+                    structured_bubble(
+                        t.content.clone(),
+                        None,
+                        sent_rfc,
+                        ChatBubbleKind::Normal,
+                        false,
+                        None,
+                        false,
+                    ),
+                );
+            }
+        }
     }
-    for (is_user, text, ts) in pending_turns_for_card(store, &card.id)? {
-        previous_msg_at = Some(ts);
-        turns.push(timed_turn(is_user, text, Some(rfc3339_from_ms(ts, local_offset_minutes)), None));
+    for pending in pending_turns_with_ids_for_card(store, &card.id)? {
+        let duplicate = (pending.is_user
+            && pending
+                .user_message_id
+                .as_deref()
+                .is_some_and(|id| seen_user_ids.contains(id)))
+            || (!pending.is_user
+                && pending
+                    .reply_turn_id
+                    .as_deref()
+                    .is_some_and(|id| seen_ai_turns.contains(id)))
+            || seen_exact.contains(&(
+                pending.is_user,
+                pending.text.trim().to_owned(),
+                pending.sent_at_ms,
+            ));
+        if duplicate {
+            continue;
+        }
+        previous_msg_at = Some(pending.sent_at_ms);
+        push_coalesced_bubble(
+            &mut turns,
+            pending.is_user,
+            structured_bubble(
+                pending.text,
+                pending.user_message_id,
+                Some(rfc3339_from_ms(pending.sent_at_ms, local_offset_minutes)),
+                ChatBubbleKind::Normal,
+                false,
+                None,
+                false,
+            ),
+        );
     }
 
     let current_rfc = rfc3339_from_ms(user_sent_at_ms, local_offset_minutes);
     let prev_rfc = previous_msg_at.map(|ts| rfc3339_from_ms(ts, local_offset_minutes));
     let is_first = turns.is_empty();
-    turns.push(timed_turn(
+    push_coalesced_bubble(
+        &mut turns,
         true,
-        trimmed_text.to_owned(),
-        Some(current_rfc.clone()),
-        Some(vec![ReplyTargetInput {
-            message_id: user_message_id.clone(),
-            after_bytes: trimmed_text.len() as u32,
-            photo_index: None,
-        }]),
-    ));
+        structured_bubble(
+            trimmed_text.to_owned(),
+            Some(user_message_id.clone()),
+            Some(current_rfc.clone()),
+            ChatBubbleKind::Normal,
+            true,
+            None,
+            false,
+        ),
+    );
 
     let attention = advance_live_state_0token(store, &card.id, user_sent_at_ms, local_offset_minutes)?
         .map_or(ReplyAttention::Regular, |(_, live)| live.attention_at(user_sent_at_ms))

@@ -69,6 +69,32 @@ impl CapabilityCache {
 
 static CACHE: LazyLock<Mutex<CapabilityCache>> = LazyLock::new(Mutex::default);
 
+const MAX_CONTEXT_CAPS: usize = 128;
+
+#[derive(Default)]
+#[flutter_rust_bridge::frb(ignore)]
+struct ContextCapCache(VecDeque<(u64, usize, Instant)>);
+
+impl ContextCapCache {
+    fn lookup(&mut self, key: u64, now: Instant) -> Option<usize> {
+        self.0.retain(|&(_, _, expiry)| expiry > now);
+        self.0
+            .iter()
+            .find(|&&(entry_key, _, _)| entry_key == key)
+            .map(|&(_, cap, _)| cap)
+    }
+
+    fn record(&mut self, key: u64, cap: usize, now: Instant) {
+        self.0.retain(|&(entry_key, _, expiry)| expiry > now && entry_key != key);
+        if self.0.len() == MAX_CONTEXT_CAPS {
+            self.0.pop_front();
+        }
+        self.0.push_back((key, cap, now + TTL));
+    }
+}
+
+static CONTEXT_CAPS: LazyLock<Mutex<ContextCapCache>> = LazyLock::new(Mutex::default);
+
 pub(super) fn key(protocol: ApiProtocol, endpoint: &str, model: &str) -> u64 {
     static HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
     // Retain no raw endpoint paths, model identifiers, or request credentials.
@@ -89,6 +115,20 @@ pub(super) fn record(key: u64, rejection: Rejection) {
         .record(key, rejection, Instant::now());
 }
 
+pub(super) fn context_cap(key: u64) -> Option<usize> {
+    CONTEXT_CAPS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .lookup(key, Instant::now())
+}
+
+pub(super) fn record_context_cap(key: u64, cap: usize) {
+    CONTEXT_CAPS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .record(key, cap, Instant::now());
+}
+
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
         .filter(|word| !word.is_empty())
@@ -102,20 +142,13 @@ fn mentions(text: &str, phrases: &[&str]) -> bool {
     phrases.iter().any(|phrase| text.contains(phrase))
 }
 
-fn business_error(text: &str) -> bool {
+fn context_overflow_match(text: &str) -> bool {
     has_word(
         text,
         &[
             "context_length_exceeded",
             "context_window_exceeded",
-            "insufficient_quota",
-            "quota_exceeded",
-            "resource_exhausted",
-            "billing_hard_limit_reached",
-            "model_not_found",
-            "invalid_api_key",
-            "authentication_error",
-            "permission_denied",
+            "max_tokens_exceeded",
         ],
     ) || mentions(
         text,
@@ -126,17 +159,161 @@ fn business_error(text: &str) -> bool {
             "prompt is too long",
             "input is too long",
             "too many tokens",
-            "quota exceeded",
-            "insufficient quota",
-            "insufficient balance",
-            "model does not exist",
-            "model not found",
-            "unknown model",
+            "input token count",
+            "exceeds the maximum number of tokens",
             "上下文过长",
-            "额度不足",
-            "模型不存在",
         ],
     )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ContextOverflowInfo {
+    pub limit_tokens: Option<usize>,
+    pub prompt_tokens: Option<usize>,
+}
+
+fn leading_uint(s: &str) -> Option<usize> {
+    let trimmed = s.trim_start_matches([' ', ':', '=', '(', '[', '"', '\'']);
+    let digits: String = trimmed
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit() || *ch == ',')
+        .filter(|ch| ch.is_ascii_digit())
+        .collect();
+    (!digits.is_empty()).then(|| digits.parse().ok()).flatten()
+}
+
+fn trailing_uint(s: &str) -> Option<usize> {
+    let trimmed = s.trim_end_matches([' ', ')', ']', '"', '\'', '.']);
+    let rev: String = trimmed
+        .chars()
+        .rev()
+        .take_while(|ch| ch.is_ascii_digit() || *ch == ',')
+        .filter(|ch| ch.is_ascii_digit())
+        .collect();
+    if rev.is_empty() {
+        return None;
+    }
+    rev.chars().rev().collect::<String>().parse().ok()
+}
+
+fn find_after(text: &str, markers: &[&str], min: usize, max: usize) -> Option<usize> {
+    for marker in markers {
+        if let Some(pos) = text.find(marker) {
+            if let Some(value) = leading_uint(&text[pos + marker.len()..]) {
+                if (min..=max).contains(&value) {
+                    return Some(value);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_before(text: &str, markers: &[&str], min: usize, max: usize) -> Option<usize> {
+    for marker in markers {
+        if let Some(pos) = text.find(marker) {
+            if let Some(value) = trailing_uint(&text[..pos]) {
+                if (min..=max).contains(&value) {
+                    return Some(value);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn parse_context_overflow(raw: &str) -> Option<ContextOverflowInfo> {
+    let raw = raw.trim().trim_start_matches('\u{feff}').trim_start();
+    let (message, code) = if let Ok(root) = serde_json::from_str::<Value>(raw) {
+        let error = root.get("error").unwrap_or(&root);
+        let msg = error["message"]
+            .as_str()
+            .or_else(|| error["detail"].as_str())
+            .or_else(|| error.as_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let code = error["code"]
+            .as_str()
+            .or_else(|| error["type"].as_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        (msg, code)
+    } else {
+        (raw.to_ascii_lowercase(), String::new())
+    };
+    if !context_overflow_match(&message) && !context_overflow_match(&code) {
+        return None;
+    }
+    const MIN_LIMIT: usize = 1_024;
+    const MAX_LIMIT: usize = 4_194_304;
+    const MIN_PROMPT: usize = 1;
+    const MAX_PROMPT: usize = 8_388_608;
+    let limit_tokens = find_after(
+        &message,
+        &[
+            "maximum context length is",
+            "maximum context length of",
+            "max context length",
+            "context length is",
+            "context window is",
+            "context window of",
+            "maximum of",
+            "exceeds the limit of",
+            "maximum number of tokens allowed",
+            "tokens >",
+        ],
+        MIN_LIMIT,
+        MAX_LIMIT,
+    )
+    .or_else(|| find_before(&message, &["maximum", "limit"], MIN_LIMIT, MAX_LIMIT));
+    let prompt_tokens = find_after(
+        &message,
+        &[
+            "resulted in",
+            "prompt is too long:",
+            "input token count",
+            "prompt tokens",
+            "input has",
+            "request has",
+        ],
+        MIN_PROMPT,
+        MAX_PROMPT,
+    )
+    .or_else(|| find_before(&message, &["tokens >"], MIN_PROMPT, MAX_PROMPT));
+    Some(ContextOverflowInfo {
+        limit_tokens,
+        prompt_tokens,
+    })
+}
+
+fn business_error(text: &str) -> bool {
+    context_overflow_match(text)
+        || has_word(
+            text,
+            &[
+                "insufficient_quota",
+                "quota_exceeded",
+                "resource_exhausted",
+                "billing_hard_limit_reached",
+                "model_not_found",
+                "invalid_api_key",
+                "authentication_error",
+                "permission_denied",
+            ],
+        )
+        || mentions(
+            text,
+            &[
+                "quota exceeded",
+                "insufficient quota",
+                "insufficient balance",
+                "model does not exist",
+                "model not found",
+                "unknown model",
+                "额度不足",
+                "模型不存在",
+            ],
+        )
 }
 
 fn names_rejected_field(text: &str, field: &str) -> bool {

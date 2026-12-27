@@ -640,3 +640,69 @@ async fn request_budget_never_sends_when_required_content_exceeds_capacity() {
         );
     }
 }
+
+#[test]
+fn context_overflow_parser_extracts_provider_limits_and_prompts() {
+    let openai = r#"{"error":{"message":"This model's maximum context length is 32768 tokens. However, your messages resulted in 41234 tokens.","code":"context_length_exceeded"}}"#;
+    assert_eq!(
+        capabilities::parse_context_overflow(openai),
+        Some(capabilities::ContextOverflowInfo {
+            limit_tokens: Some(32768),
+            prompt_tokens: Some(41234),
+        })
+    );
+    let anthropic = r#"{"error":{"type":"invalid_request_error","message":"prompt is too long: 135210 tokens > 128000 maximum"}}"#;
+    assert_eq!(
+        capabilities::parse_context_overflow(anthropic),
+        Some(capabilities::ContextOverflowInfo {
+            limit_tokens: Some(128000),
+            prompt_tokens: Some(135210),
+        })
+    );
+    let generic = r#"{"error":{"code":"context_length_exceeded","message":"context_length_exceeded"}}"#;
+    assert_eq!(
+        capabilities::parse_context_overflow(generic),
+        Some(capabilities::ContextOverflowInfo {
+            limit_tokens: None,
+            prompt_tokens: None,
+        })
+    );
+    assert_eq!(
+        capabilities::parse_context_overflow(r#"{"error":{"message":"quota exceeded"}}"#),
+        None
+    );
+}
+
+#[tokio::test]
+async fn context_overflow_retries_with_trimmed_history_without_losing_current_turn() {
+    let (system, turns) = history();
+    let (endpoint, server) = provider_fixture(vec![
+        response(
+            400,
+            &[br#"{"error":{"code":"context_length_exceeded","message":"context_length_exceeded"}}"#],
+        ),
+        fixture_text(ApiProtocol::OpenAiCompatible, "S-900"),
+    ])
+    .await;
+    let model = chat(ApiProtocol::OpenAiCompatible, &endpoint);
+    let reply = model
+        .complete_bounded_turn(
+            &system,
+            &turns,
+            BoundedChat {
+                fields: None,
+                retained_start: 0,
+                capacity: CAPACITY,
+                mode: ChatMode::Dialog,
+            },
+            ToolSet::None,
+            ToolChoice::Auto,
+            &[],
+        )
+        .await;
+    assert_eq!(reply.unwrap().1.text, "S-900");
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].2 < requests[0].2);
+    assert!(requests[1].1.to_string().contains("S-299"));
+}

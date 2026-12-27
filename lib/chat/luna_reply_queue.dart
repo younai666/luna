@@ -66,17 +66,23 @@ class _LunaReplyTurn {
   int? responseLatencyMs;
   int? cachedInputTokens;
   int? totalInputTokens;
+  int? sentTurnCount;
+  int? sentBubbleCount;
+  bool? sentTrimmed;
+  bool deliveredAny = false;
   String? detachedJobId;
   String? inboxEventId;
   bool retry = false;
   bool stagedFromInbox = false;
   LunaEvent? detachedErrorEvent;
+  String? failureDetail;
 }
 
 class _LunaReplyFailure implements Exception {
-  const _LunaReplyFailure(this.event);
+  const _LunaReplyFailure(this.event, {this.detail});
 
   final LunaEvent event;
+  final String? detail;
 }
 
 extension _LunaReplyQueue on LunaChatEngine {
@@ -257,9 +263,11 @@ extension _LunaReplyQueue on LunaChatEngine {
     if (active == null) return (const <String>{}, null, null);
 
     final imminent = active.typing.bubbleImminent;
-    final hasLanded = history.any(
-      (m) => !m.isUser && !m.replyDeferred && m.replyTurnId == active.id,
-    );
+    final hasLanded =
+        active.deliveredAny ||
+        history.any(
+          (m) => !m.isUser && !m.replyDeferred && m.replyTurnId == active.id,
+        );
     if (hasLanded || (active.followup != null && imminent)) {
       if (imminent) {
         active.stopAfterBubble = true;
@@ -416,6 +424,7 @@ extension _LunaReplyQueue on LunaChatEngine {
       await _deliverReplySegments(turn);
     } on _LunaReplyFailure catch (error) {
       failure = error.event;
+      turn.failureDetail = error.detail;
     } on TimeoutException {
       failure = LunaEvent.chatTimedOut;
     } catch (_) {
@@ -429,7 +438,7 @@ extension _LunaReplyQueue on LunaChatEngine {
     _stopActiveReply(turn);
     final current = _messagesByConversation[conversationId]!;
     final completed = <LunaChatMessage>[];
-    var delivered = false;
+    var delivered = turn.deliveredAny;
     for (final message in current) {
       // A native result may already have been acknowledged after staging.
       // Keep its schedule intact for recovery rather than exposing or losing it.
@@ -478,11 +487,18 @@ extension _LunaReplyQueue on LunaChatEngine {
         statusCode: turn.responseStatus,
         latencyMs: turn.responseLatencyMs,
         detail: failure == null
-            ? LunaDiagnostics.cacheHitSummary(
-                turn.cachedInputTokens,
-                turn.totalInputTokens,
-              )
-            : null,
+            ? LunaDiagnostics.combineDetails([
+                LunaDiagnostics.cacheHitSummary(
+                  turn.cachedInputTokens,
+                  turn.totalInputTokens,
+                ),
+                LunaDiagnostics.promptSendSummary(
+                  turn.sentTurnCount,
+                  turn.sentBubbleCount,
+                  turn.sentTrimmed,
+                ),
+              ])
+            : turn.failureDetail,
       );
     }
     if (failure == null) _scheduleMaintenance(turn.conversationId);

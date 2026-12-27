@@ -67,93 +67,147 @@ impl ChatModel<'_> {
         tool_choice: ToolChoice,
         exchanges: &[ToolExchange],
     ) -> DetailedTurnReply {
+        const MAX_OVERFLOW_RETRIES: usize = 2;
         let group = request.mode == ChatMode::Group;
         let followup = request.mode == ChatMode::Followup;
         let has_history = !exchanges.is_empty();
         let keep_from = required_turn(turns, request.mode);
-        self.send_attempts(Value::Null, has_history, |body, known| {
-            let make_payload = |start, tail: Option<&str>| {
-                let local_time = if group || followup {
-                    None
-                } else {
-                    self.local_time
-                };
-                let (wire, patches) = request::build_provider_window(
-                    self.protocol,
-                    &turns[start..],
-                    if group { &turns[..start] } else { &[] },
-                    local_time,
-                    tail.filter(|_| !followup),
-                    !system.is_empty(),
-                );
-                let mut payload = self.conversation_payload(
-                    system,
-                    wire,
-                    tail.filter(|_| followup),
-                    group,
-                    tool_set,
-                    tool_choice,
-                    exchanges,
-                );
-                self.apply_capabilities(&mut payload, known, tool_set, tool_choice, has_history);
-                let reserve = self.reserve_output(&mut payload, request, tool_set, has_history);
-                (payload, patches, reserve)
-            };
+        let key = capabilities::key(self.protocol, self.endpoint, self.model);
+        let mut effective_capacity = request
+            .capacity
+            .min(capabilities::context_cap(key).unwrap_or(usize::MAX));
+        let mut base_input_units: Option<usize> = None;
+        let mut overflow_retries = 0usize;
 
-            // Count the shaped request, without variable context. The history slice
-            // retains its protocol wrappers, and tool history is outside that slice.
-            let (draft, patches, reserve) = make_payload(0, None);
-            let input_limit = request.capacity.saturating_sub(reserve);
-            let draft_units = input_units(self.protocol, &draft, patches.len());
-            if draft_units <= input_limit && request.fields.is_none() {
-                *body = draft;
-                return Ok(Cow::Owned(patches));
-            }
-            let offset =
-                usize::from(self.protocol == ApiProtocol::OpenAiCompatible && !system.is_empty());
-            let mut costs: Vec<_> = messages(self.protocol, &draft)[offset..offset + turns.len()]
-                .iter()
-                .map(message_units)
-                .collect();
-            for patch in patches {
-                costs[patch.turn_index - offset] += window::IMAGE_UNITS;
-            }
-            let fixed = draft_units - costs.iter().sum::<usize>();
-            let mut left = input_limit.saturating_sub(fixed);
-            drop(draft);
+        loop {
+            let mut last_input_units = 0usize;
+            let mut last_reserve = 0usize;
+            let mut last_start = 0usize;
+            let attempt = self
+                .send_attempts(Value::Null, has_history, |body, known| {
+                    let make_payload = |start, tail: Option<&str>| {
+                        let local_time = if group || followup {
+                            None
+                        } else {
+                            self.local_time
+                        };
+                        let (wire, patches) = request::build_provider_window(
+                            self.protocol,
+                            &turns[start..],
+                            if group { &turns[..start] } else { &[] },
+                            local_time,
+                            tail.filter(|_| !followup),
+                            !system.is_empty(),
+                        );
+                        let mut payload = self.conversation_payload(
+                            system,
+                            wire,
+                            tail.filter(|_| followup),
+                            group,
+                            tool_set,
+                            tool_choice,
+                            exchanges,
+                        );
+                        self.apply_capabilities(
+                            &mut payload,
+                            known,
+                            tool_set,
+                            tool_choice,
+                            has_history,
+                        );
+                        let reserve =
+                            self.reserve_output(&mut payload, request, tool_set, has_history);
+                        (payload, patches, reserve)
+                    };
 
-            loop {
-                let mut fields = request.fields.clone();
-                let kept = window::prepare_costed(
-                    turns,
-                    &costs,
-                    request.retained_start,
-                    left,
-                    keep_from,
-                    &mut fields,
-                )?;
-                let tail = fields.and_then(crate::api::chat_completion::encode_context);
-                let start = turns.len() - kept.len();
-                let (payload, patches, _) = make_payload(start, tail.as_deref());
-                let cost = input_units(self.protocol, &payload, patches.len());
-                let excess = cost.saturating_sub(input_limit);
-                if excess == 0 {
-                    *body = payload;
-                    return Ok(Cow::Owned(patches));
+                    // Count the shaped request, without variable context. The history slice
+                    // retains its protocol wrappers, and tool history is outside that slice.
+                    let (draft, patches, reserve) = make_payload(0, None);
+                    let input_limit = effective_capacity.saturating_sub(reserve);
+                    let draft_units = input_units(self.protocol, &draft, patches.len());
+                    last_reserve = reserve;
+                    if draft_units <= input_limit && request.fields.is_none() {
+                        last_input_units = draft_units;
+                        last_start = 0;
+                        *body = draft;
+                        return Ok(Cow::Owned(patches));
+                    }
+                    let offset = usize::from(
+                        self.protocol == ApiProtocol::OpenAiCompatible && !system.is_empty(),
+                    );
+                    let mut costs: Vec<_> = messages(self.protocol, &draft)
+                        [offset..offset + turns.len()]
+                        .iter()
+                        .map(message_units)
+                        .collect();
+                    for patch in patches {
+                        costs[patch.turn_index - offset] += window::IMAGE_UNITS;
+                    }
+                    let fixed = draft_units - costs.iter().sum::<usize>();
+                    let mut left = input_limit.saturating_sub(fixed);
+                    drop(draft);
+
+                    loop {
+                        let mut fields = request.fields.clone();
+                        let kept = window::prepare_costed(
+                            turns,
+                            &costs,
+                            request.retained_start,
+                            left,
+                            keep_from,
+                            &mut fields,
+                        )?;
+                        let tail = fields.and_then(crate::api::chat_completion::encode_context);
+                        let start = turns.len() - kept.len();
+                        let (payload, patches, _) = make_payload(start, tail.as_deref());
+                        let cost = input_units(self.protocol, &payload, patches.len());
+                        let excess = cost.saturating_sub(input_limit);
+                        if excess == 0 {
+                            last_input_units = cost;
+                            last_start = start;
+                            *body = payload;
+                            return Ok(Cow::Owned(patches));
+                        }
+                        // A new first message may gain a date anchor and adding depth-0
+                        // context or carrying a quoted photo can change the envelope.
+                        if start > 0 {
+                            let selected = costs[start..].iter().sum::<usize>()
+                                + tail.as_deref().map_or(0, window::units);
+                            left = left.min(selected);
+                        }
+                        left = left
+                            .checked_sub(excess)
+                            .ok_or_else(|| (0, window::CAPACITY_ERROR.into()))?;
+                    }
+                })
+                .await;
+
+            match attempt {
+                Err((400, err_msg))
+                    if overflow_retries < MAX_OVERFLOW_RETRIES && last_start < keep_from =>
+                {
+                    let Some(info) = capabilities::parse_context_overflow(&err_msg) else {
+                        return Err((400, err_msg));
+                    };
+                    let base_input = *base_input_units.get_or_insert(last_input_units);
+                    let next_capacity = compute_overflow_capacity(
+                        key,
+                        info,
+                        effective_capacity,
+                        base_input,
+                        last_input_units,
+                        last_reserve,
+                        overflow_retries,
+                    );
+                    let Some(next) = next_capacity else {
+                        return Err((400, err_msg));
+                    };
+                    effective_capacity = next;
+                    overflow_retries += 1;
                 }
-                // A new first message may gain a date anchor and adding depth-0
-                // context or carrying a quoted photo can change the envelope.
-                if group && start > 0 {
-                    let selected = costs[start..].iter().sum::<usize>()
-                        + tail.as_deref().map_or(0, window::units);
-                    left = left.min(selected);
-                }
-                left = left
-                    .checked_sub(excess)
-                    .ok_or_else(|| (0, window::CAPACITY_ERROR.into()))?;
+                other => return other,
             }
-        })
-        .await
+        }
     }
 
     fn reserve_output(
@@ -268,4 +322,43 @@ pub(super) fn input_units(protocol: ApiProtocol, payload: &Value, images: usize)
         .filter_map(|key| payload.get(key))
         .map(window::json_units)
         .sum::<usize>()
+}
+
+fn compute_overflow_capacity(
+    key: u64,
+    info: capabilities::ContextOverflowInfo,
+    effective_capacity: usize,
+    base_input_units: usize,
+    last_input_units: usize,
+    last_reserve: usize,
+    overflow_retries: usize,
+) -> Option<usize> {
+    if last_input_units == 0 {
+        return None;
+    }
+    let next_capacity = if let Some(limit) = info.limit_tokens {
+        capabilities::record_context_cap(key, limit);
+        if let Some(prompt) = info.prompt_tokens.filter(|&p| p > 0) {
+            let target_provider_input = limit.saturating_sub(last_reserve);
+            if target_provider_input == 0 {
+                return None;
+            }
+            let scaled = ((target_provider_input as u128) * (last_input_units as u128)
+                / (prompt as u128))
+                .min(usize::MAX as u128) as usize;
+            let buffered = scaled.saturating_mul(97) / 100;
+            let capped = if prompt > target_provider_input {
+                buffered.min(last_input_units.saturating_sub(1))
+            } else {
+                buffered
+            };
+            capped.saturating_add(last_reserve)
+        } else {
+            limit.min(effective_capacity.saturating_mul(80) / 100)
+        }
+    } else {
+        let ratio = if overflow_retries == 0 { 80 } else { 55 };
+        (base_input_units.saturating_mul(ratio) / 100).saturating_add(last_reserve)
+    };
+    (next_capacity > last_reserve && next_capacity < effective_capacity).then_some(next_capacity)
 }

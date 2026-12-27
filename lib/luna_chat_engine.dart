@@ -119,6 +119,7 @@ class LunaChatEngine extends ChangeNotifier {
   final Map<String, Completer<void>> _detachedJobCompleters =
       <String, Completer<void>>{};
   final List<String> _mergedInboxEventIds = <String>[];
+  final Map<String, int> _clearEpochByCard = <String, int>{};
   Future<void>? _inboxSyncInFlight;
   bool _inboxSyncQueued = false;
   final ValueNotifier<LunaTopPillStatus> topPillStatus =
@@ -505,6 +506,7 @@ class LunaChatEngine extends ChangeNotifier {
         ?turn.inboxEventId,
     };
     // A sync already in progress must not restore bubbles the user cleared.
+    _clearEpochByCard[cardId] = (_clearEpochByCard[cardId] ?? 0) + 1;
     for (final id in discardedEvents) {
       _rememberMergedEventId(id);
     }
@@ -572,6 +574,19 @@ class LunaChatEngine extends ChangeNotifier {
         : await _historyForDeletion(conv.id);
     if (_disposed || (conv != null && _conversation(conv.id) == null)) return;
     if (_openCardId == cardId) _endFollowupChain();
+    final session = _replySessions[cardId];
+    final discardedEvents = <String>{
+      for (final turn in [
+        ?session?.active,
+        ?session?.activeInbox,
+        ...?session?.inboxQueue,
+      ])
+        ?turn.inboxEventId,
+    };
+    _clearEpochByCard[cardId] = (_clearEpochByCard[cardId] ?? 0) + 1;
+    for (final id in discardedEvents) {
+      _rememberMergedEventId(id);
+    }
     _cancelPendingReply(cardId);
     if (conv != null) {
       if (_activeConversationId == conv.id) {
@@ -596,6 +611,9 @@ class LunaChatEngine extends ChangeNotifier {
       throw '无法删除单聊记录';
     }
     if (saved) {
+      if (discardedEvents.isNotEmpty) {
+        await LunaRustBridge.ackBackgroundInboxEvents(discardedEvents.toList());
+      }
       if (conv != null) {
         await _composerDrafts.forgetConversation(conv.id);
         await LunaChatStorage.deleteConversationMedia(

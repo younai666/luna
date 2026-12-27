@@ -222,21 +222,64 @@ abstract final class LunaPrivateChatStorage {
   static Future<bool> commit(PrivateChatBatchDto batch) {
     if (!LunaChatStorage.isPersistenceAvailable) return Future.value(false);
     LunaChatStorage._pendingCommits.addLast(batch);
+    LunaChatStorage._commitBackoffUntil = null;
     return LunaChatStorage.flushPending();
+  }
+
+  static bool _isTransientSqliteError(String message) {
+    final lower = message.toLowerCase();
+    return lower.contains('sqlite_busy') ||
+        lower.contains('sqlite_locked') ||
+        lower.contains('database is locked') ||
+        lower.contains('database table is locked') ||
+        lower.contains('busy');
   }
 
   static Future<bool> _drainCommits() async {
     final queue = LunaChatStorage._pendingCommits;
     try {
+      final backoff = LunaChatStorage._commitBackoffUntil;
+      if (backoff != null && DateTime.now().isBefore(backoff)) {
+        return false;
+      }
       final db = await _database;
       while (queue.isNotEmpty) {
-        await db.commit(batch: queue.first);
-        queue.removeFirst();
+        var transientRetries = 0;
+        while (true) {
+          try {
+            await db.commit(batch: queue.first);
+            queue.removeFirst();
+            LunaChatStorage._commitFailureCount = 0;
+            LunaChatStorage._commitBackoffUntil = null;
+            break;
+          } on String catch (error) {
+            final transient = _isTransientSqliteError(error);
+            if (transient && transientRetries < 2) {
+              transientRetries++;
+              await Future<void>.delayed(
+                Duration(milliseconds: 50 << transientRetries),
+              );
+              continue;
+            }
+            rethrow;
+          }
+        }
       }
       return true;
     } on String catch (error) {
       if (kDebugMode) debugPrint('[LunaChatStorage] $error');
-      LunaDiagnostics.record(LunaEvent.storageFailed);
+      final transient = _isTransientSqliteError(error);
+      final attempts = ++LunaChatStorage._commitFailureCount;
+      final shift = min(attempts, 4);
+      final delay = transient
+          ? Duration(milliseconds: min(2000, 200 << shift))
+          : Duration(seconds: min(30, 2 << shift));
+      LunaChatStorage._commitBackoffUntil = DateTime.now().add(delay);
+      final kind = transient ? 'transient' : 'deterministic';
+      LunaDiagnostics.record(
+        LunaEvent.storageFailed,
+        detail: '$kind: $error',
+      );
       return false;
     } finally {
       LunaChatStorage._writer = null;

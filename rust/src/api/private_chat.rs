@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -292,6 +292,72 @@ pub(crate) fn observer_reply_targets(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Reads up to `limit` newest completed DM bubbles for `card_id` directly from
+/// `private_chat.sqlite3` in chronological order.
+/// Returns `Ok(None)` only when `private_chat.sqlite3` does not exist yet so callers
+/// never fall back to stale memory indices after a user clears or deletes a chat.
+pub(crate) fn recent_completed_turns(
+    data_dir: &Path,
+    card_id: &str,
+    cleared_at_ms: i64,
+    hidden_ids: &HashSet<(String, String)>,
+    limit: usize,
+) -> DbResult<Option<(Option<String>, Vec<PrivateChatMessageDto>)>> {
+    let path = data_dir.join("luna_core").join("private_chat.sqlite3");
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    pool::configure_read_pragmas(&db)?;
+    let conv_id: Option<String> = db
+        .prepare_cached(
+            "SELECT id FROM private_chat_conversations
+             WHERE card_id = ?1 ORDER BY list_order ASC LIMIT 1",
+        )?
+        .query_row([card_id], |row| row.get(0))
+        .optional()?;
+    let Some(conv_id) = conv_id else {
+        return Ok(Some((None, Vec::new())));
+    };
+    if limit == 0 {
+        return Ok(Some((Some(conv_id), Vec::new())));
+    }
+    let mut stmt = db.prepare_cached(
+        "SELECT payload FROM private_chat_messages
+         WHERE conversation_id = ?1 AND deferred = 0 ORDER BY position DESC",
+    )?;
+    let mut rows = stmt.query([&conv_id])?;
+    let mut messages = Vec::with_capacity(limit);
+    while messages.len() < limit {
+        let Some(row) = rows.next()? else { break };
+        let message = decode_payload(row.get(0)?)?;
+        if message.call_id.as_deref() == Some(message.id.as_str())
+            || message.recall.is_some()
+            || message.reply_state == Some(PrivateChatReplyState::Failed)
+            || message.is_system_event == Some(true)
+            || hidden_ids
+                .iter()
+                .any(|(c, id)| c == &conv_id && id == &message.id)
+            || (cleared_at_ms > 0
+                && message.sent_at_ms.is_some_and(|ms| ms <= cleared_at_ms))
+        {
+            continue;
+        }
+        let has_content = !message.text.trim().is_empty()
+            || message.sticker.is_some()
+            || !message.photos.is_empty();
+        if !has_content {
+            continue;
+        }
+        messages.push(message);
+    }
+    messages.reverse();
+    Ok(Some((Some(conv_id), messages)))
+}
+
 impl PrivateChatDatabase {
     fn open(root: &Path) -> DbResult<Self> {
         fs::create_dir_all(root)?;
@@ -506,10 +572,15 @@ fn read_catalog(db: &mut Connection) -> DbResult<PrivateChatCatalogDto> {
     let mut conversations = {
         let mut stmt = tx.prepare_cached(
             "SELECT id, card_id, title, pinned, archived, unread_count,
-                (SELECT payload FROM private_chat_messages
-                 WHERE conversation_id = c.id AND deferred = 0 ORDER BY position DESC LIMIT 1),
-                EXISTS(SELECT 1 FROM private_chat_messages WHERE conversation_id = c.id AND deferred = 1)
-             FROM private_chat_conversations c ORDER BY list_order",
+                 (SELECT payload FROM private_chat_messages
+                  WHERE conversation_id = c.id AND deferred = 0 ORDER BY position DESC LIMIT 1),
+                 EXISTS(SELECT 1 FROM private_chat_messages WHERE conversation_id = c.id AND deferred = 1)
+                 OR EXISTS(SELECT 1 FROM private_chat_messages INDEXED BY private_chat_memory_exceptions_cov
+                     WHERE conversation_id = c.id
+                       AND (json_extract(payload,'$.recall') IS NOT NULL OR json_extract(payload,'$.replyTurnId') IS NOT NULL)
+                       AND json_extract(payload,'$.replyTurnId') IS NOT NULL
+                       AND lower(json_extract(payload,'$.sender')) = 'ai')
+              FROM private_chat_conversations c ORDER BY list_order",
         )?;
         let rows = stmt.query_map([], |row| {
             let latest = row

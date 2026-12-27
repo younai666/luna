@@ -10,8 +10,8 @@ abstract final class _LunaModelBridge {
     models: <ModelCatalogEntry>[],
     hasApiKey: false,
     apiKeyPreview: '',
-    contextLength: 262144,
-    contextThreshold: 209715,
+    contextLength: 131072,
+    contextThreshold: 104857,
     reasoningEffort: ReasoningEffort.off,
   );
   static final _textModels = <String, ValueNotifier<ProviderConfigDto>>{};

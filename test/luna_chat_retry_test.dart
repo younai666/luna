@@ -3057,7 +3057,7 @@ void main() {
       final withCache = LunaDiagnostics.entries.value.firstWhere(
         (entry) => entry.event == LunaEvent.chatReady,
       );
-      expect(withCache.detail, '缓存命中 4120/4800 (85%)');
+      expect(withCache.detail, '缓存命中 4120/4800 (85%) · 1轮/1气泡 · 裁剪=否');
 
       await tester.runAsync(LunaDiagnostics.clear);
       await _send(tester, '测试无usage静默省略');
@@ -3067,7 +3067,7 @@ void main() {
       final withoutCache = LunaDiagnostics.entries.value.firstWhere(
         (entry) => entry.event == LunaEvent.chatReady,
       );
-      expect(withoutCache.detail, isNull);
+      expect(withoutCache.detail, '3轮/3气泡 · 裁剪=否');
     },
   );
 

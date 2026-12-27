@@ -148,23 +148,12 @@ internal class LunaBackgroundBridge(
                         result.error("INVALID_ARGS", "Missing jobId.", null)
                         return@setMethodCallHandler
                     }
-                    tasks.executeIo(tasks.vaultExecutor) {
+                    tasks.executeIo(LunaNativeBridge.boundedDispatcher) {
                         try {
                             val status = LunaDetachedTaskCoordinator.getJobStatusMap(activity, jobId)
                             tasks.postSuccess(result, status)
                         } catch (e: Exception) {
                             tasks.postError(result, "JOB_STATUS_FAILED", e.message ?: "Failed to read job status.")
-                        }
-                    }
-                }
-
-                "listActiveDetachedJobs" -> {
-                    tasks.executeIo(tasks.vaultExecutor) {
-                        try {
-                            val active = LunaDetachedTaskCoordinator.listActiveJobs()
-                            tasks.postSuccess(result, active)
-                        } catch (e: Exception) {
-                            tasks.postError(result, "JOB_LIST_FAILED", e.message ?: "Failed to list active jobs.")
                         }
                     }
                 }

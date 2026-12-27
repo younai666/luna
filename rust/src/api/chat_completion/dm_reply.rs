@@ -85,7 +85,7 @@ pub(crate) async fn complete_chat_internal(
     }
     let mut clean_turns: Vec<ChatTurnInput> =
         messages.into_iter().map(sanitize_chat_turn).collect();
-    let has_content = message_flow::turn_has_content;
+    let has_content = message_flow::turn_has_wire_content;
     // A discarded current turn must not move its time note onto an older turn.
     let time_context = time_context.as_ref().filter(|_| {
         clean_turns
@@ -97,6 +97,7 @@ pub(crate) async fn complete_chat_internal(
         .filter(|_| clean_turns.last().is_some_and(has_content))
         .and_then(|raw| parse_message_time(Some(raw)).map(|time| (raw, time)));
     clean_turns.retain(has_content);
+    clean_turns = message_flow::coalesce_adjacent_turns(clean_turns);
     if clean_turns.is_empty() {
         return err_reply(0, 0, "消息内容不能为空", model, effort);
     }
@@ -189,7 +190,7 @@ pub(crate) async fn complete_chat_internal(
                     clean_turns
                         .last()
                         .filter(|turn| turn.role == "user")
-                        .map(|turn| turn.content.clone())
+                        .map(|turn| message_flow::turn_plain_text(turn).into_owned())
                 })
                 .unwrap_or_else(|| query.to_owned())
         } else {
@@ -240,11 +241,16 @@ pub(crate) async fn complete_chat_internal(
             };
             let mut failed = false;
             let checkin = if need_checkin {
-                match store.reserve_event_checkin(&card, &day, timeline_now_ms) {
-                    Ok(event) => event,
-                    Err(_) => {
-                        failed = true;
-                        None
+                if Instant::now() >= deadline {
+                    failed = true;
+                    None
+                } else {
+                    match store.reserve_event_checkin(&card, &day, timeline_now_ms) {
+                        Ok(event) => event,
+                        Err(_) => {
+                            failed = true;
+                            None
+                        }
                     }
                 }
             } else {
