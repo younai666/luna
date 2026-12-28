@@ -24,8 +24,6 @@ class MemorySearchBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool isStandard = LunaSurface.isStandardOf(context);
-    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
     final Color ink = LunaBackdropStyle.glassForegroundOf(context);
     final Color muted = memoryMuted(context);
     return LunaSurface(
@@ -35,9 +33,6 @@ class MemorySearchBar extends StatelessWidget {
         key: searchInputKey,
         controller: controller,
         textInputAction: TextInputAction.search,
-        cursorColor: isStandard
-            ? scheme.primary
-            : Theme.of(context).colorScheme.primary,
         contextMenuBuilder: buildLunaTextMenu,
         onChanged: onQueryChanged,
         style: TextStyle(color: ink, fontSize: 15),

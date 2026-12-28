@@ -87,9 +87,6 @@ class _LunaGroupSearchScreenState extends State<LunaGroupSearchScreen> {
             key: LunaGroupSearchScreen.inputKey,
             controller: _query,
             textInputAction: TextInputAction.search,
-            cursorColor: isStandard
-                ? scheme.primary
-                : Theme.of(context).colorScheme.primary,
             contextMenuBuilder: buildLunaTextMenu,
             onChanged: (_) => _scheduleSearch(),
             onSubmitted: (_) => _scheduleSearch(immediate: true),

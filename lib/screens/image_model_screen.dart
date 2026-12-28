@@ -308,7 +308,6 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                     contextMenuBuilder: buildLunaTextMenu,
                     controller: ctrl,
                     autofocus: true,
-                    cursorColor: accent,
                     textInputAction: TextInputAction.done,
                     onSubmitted: (String v) =>
                         Navigator.of(context).pop(v.trim()),

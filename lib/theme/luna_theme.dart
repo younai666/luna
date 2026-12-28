@@ -953,6 +953,18 @@ void configureLunaSystemUi() {
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
 }
 
+TextSelectionThemeData buildLunaTextSelectionTheme(
+  Color accentColor,
+  Color surface,
+) {
+  final Color cursor = LunaColors.accentOnFill(accentColor, surface);
+  return TextSelectionThemeData(
+    cursorColor: cursor,
+    selectionColor: cursor.withAlpha(0x45),
+    selectionHandleColor: cursor,
+  );
+}
+
 ThemeData buildLunaTheme({
   Color accentColor = LunaColors.sakuraPink,
   ColorScheme? colorScheme,
@@ -966,16 +978,18 @@ ThemeData buildLunaTheme({
         primary: accentColor,
       );
   final Color bg = scaffoldBackgroundColor ?? effectiveScheme.surface;
+  final Color selectionSurface = effectiveScheme.brightness == Brightness.light
+      ? effectiveScheme.surfaceContainerLowest
+      : effectiveScheme.surfaceContainerHigh;
   return ThemeData(
     brightness: effectiveScheme.brightness,
     useMaterial3: true,
     scaffoldBackgroundColor: bg,
     canvasColor: bg,
     colorScheme: effectiveScheme,
-    textSelectionTheme: TextSelectionThemeData(
-      cursorColor: accentColor,
-      selectionColor: accentColor.withAlpha(0x45),
-      selectionHandleColor: accentColor,
+    textSelectionTheme: buildLunaTextSelectionTheme(
+      accentColor,
+      selectionSurface,
     ),
   );
 }

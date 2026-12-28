@@ -412,7 +412,10 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
           ? Brightness.dark
           : Brightness.light,
       textInputAction: TextInputAction.newline,
-      cursorColor: LunaThemeScope.of(context).accentColor,
+      cursorColor: LunaColors.accentOnFill(
+        LunaThemeScope.of(context).accentColor,
+        LunaColors.onFill(foreground),
+      ),
       cursorWidth: 2.0,
       cursorRadius: const Radius.circular(1.2),
       style: TextStyle(

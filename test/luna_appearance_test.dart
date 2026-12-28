@@ -1124,7 +1124,25 @@ void main() {
             changed.materialTheme.colorScheme.surfaceTint,
             base.materialTheme.colorScheme.surfaceTint,
           );
-          expect(changed.materialTheme.textSelectionTheme.cursorColor, accent);
+          final selectionSurface = brightness == Brightness.light
+              ? changed.materialTheme.colorScheme.surfaceContainerLowest
+              : changed.materialTheme.colorScheme.surfaceContainerHigh;
+          final expectedCursor = LunaColors.accentOnFill(
+            accent,
+            selectionSurface,
+          );
+          expect(
+            changed.materialTheme.textSelectionTheme.cursorColor,
+            expectedCursor,
+          );
+          expect(
+            changed.materialTheme.textSelectionTheme.selectionHandleColor,
+            expectedCursor,
+          );
+          expect(
+            changed.materialTheme.textSelectionTheme.selectionColor,
+            expectedCursor.withAlpha(0x45),
+          );
           expect(changed.seedColor, base.seedColor);
           expect(changed.homeBackgroundColor, base.homeBackgroundColor);
           expect(changed.chatBackgroundColor, base.chatBackgroundColor);
@@ -1132,6 +1150,71 @@ void main() {
           expect(changed.aiBubbleColor, base.aiBubbleColor);
         }
       }
+    });
+
+    test('text selection cursor and handle stay legible for extreme accents', () {
+      double contrast(Color a, Color b) {
+        final l1 = a.computeLuminance();
+        final l2 = b.computeLuminance();
+        final hi = l1 > l2 ? l1 : l2;
+        final lo = l1 > l2 ? l2 : l1;
+        return (hi + 0.05) / (lo + 0.05);
+      }
+
+      for (final accent in const [
+        Color(0xFFFFFFFF),
+        Color(0xFF000000),
+        LunaColors.sakuraPink,
+      ]) {
+        for (final brightness in Brightness.values) {
+          final resolved = LunaThemeResolver.resolve(
+            lunaDefaultAppearance.copyWith(
+              accentColor: accent.toARGB32(),
+              customColorMask: LunaCustomColorBit.accent,
+            ),
+            platformBrightness: brightness,
+          );
+          // Primary accent stays untouched for buttons/swatches.
+          expect(resolved.accentColor, accent);
+          expect(resolved.prismScheme.primary, accent);
+
+          final selection = resolved.materialTheme.textSelectionTheme;
+          final surface = brightness == Brightness.light
+              ? resolved.materialTheme.colorScheme.surfaceContainerLowest
+              : resolved.materialTheme.colorScheme.surfaceContainerHigh;
+          expect(selection.cursorColor, isNotNull);
+          expect(selection.selectionHandleColor, selection.cursorColor);
+          expect(selection.selectionColor, selection.cursorColor!.withAlpha(0x45));
+          expect(
+            contrast(selection.cursorColor!, surface),
+            greaterThanOrEqualTo(4.5),
+            reason: 'accent=$accent brightness=$brightness surface=$surface',
+          );
+        }
+      }
+
+      final whiteLight = LunaThemeResolver.resolve(
+        lunaDefaultAppearance.copyWith(
+          accentColor: 0xFFFFFFFF,
+          customColorMask: LunaCustomColorBit.accent,
+        ),
+        platformBrightness: Brightness.light,
+      );
+      expect(
+        whiteLight.materialTheme.textSelectionTheme.cursorColor,
+        isNot(const Color(0xFFFFFFFF)),
+      );
+      final whiteDark = LunaThemeResolver.resolve(
+        lunaDefaultAppearance.copyWith(
+          accentColor: 0xFFFFFFFF,
+          customColorMask: LunaCustomColorBit.accent,
+        ),
+        platformBrightness: Brightness.dark,
+      );
+      expect(
+        whiteDark.materialTheme.textSelectionTheme.cursorColor,
+        const Color(0xFFFFFFFF),
+      );
     });
 
     test('manual overrides win over Monet and restore cleanly when cleared', () {

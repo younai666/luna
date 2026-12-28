@@ -125,7 +125,6 @@ class _MemoryEditorDialogState extends State<MemoryEditorDialog> {
             contextMenuBuilder: buildLunaTextMenu,
             readOnly: widget.review,
             autofocus: !widget.review,
-            cursorColor: accent,
             minLines: 2,
             maxLines: 5,
             style: memoryBodyStyle(context),

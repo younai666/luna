@@ -102,8 +102,6 @@ class _DmChatSearchScreenState extends State<DmChatSearchScreen> {
         onBack: () => Navigator.of(context).maybePop(),
       ),
       buildChildren: (context) {
-        final bool isStandard = LunaSurface.isStandardOf(context);
-        final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
         final ink = LunaBackdropStyle.glassForegroundOf(context);
         final muted = memoryMuted(context);
         final results = _results;
@@ -116,9 +114,6 @@ class _DmChatSearchScreenState extends State<DmChatSearchScreen> {
               key: DmChatSearchScreen.inputKey,
               controller: _query,
               textInputAction: TextInputAction.search,
-              cursorColor: isStandard
-                  ? scheme.primary
-                  : Theme.of(context).colorScheme.primary,
               contextMenuBuilder: buildLunaTextMenu,
               onChanged: (_) => _scheduleSearch(),
               onSubmitted: (_) => _scheduleSearch(immediate: true),

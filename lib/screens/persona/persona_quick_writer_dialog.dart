@@ -370,7 +370,6 @@ class _PersonaQuickWriterDialogState extends State<PersonaQuickWriterDialog> {
                   key: PersonaQuickWriterDialog.hintFieldKey,
                   controller: _hintController,
                   readOnly: _generating,
-                  cursorColor: accent,
                   contextMenuBuilder: buildLunaTextMenu,
                   minLines: 2,
                   maxLines: 4,

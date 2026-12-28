@@ -306,7 +306,11 @@ class _AiInlineSelectableTextState extends State<_AiInlineSelectableText> {
 
   @override
   Widget build(BuildContext context) {
-    final Color accent = LunaThemeScope.of(context).accentColor;
+    final LunaResolvedTheme resolved = LunaThemeScope.of(context);
+    final Color accent = LunaColors.accentOnFill(
+      resolved.accentColor,
+      resolved.aiBubbleColor,
+    );
     // The overlay needs the chat's backdrop style for both the glass and text.
     return OverlayPortal(
       controller: _selectionPortal,

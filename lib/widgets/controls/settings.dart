@@ -257,15 +257,28 @@ class LunaPageBackdrop extends StatelessWidget {
                 )
               : content,
         );
+        final bool flipSelection =
+            (isChat || adaptiveGlass) &&
+            existingPath != null &&
+            light != null &&
+            (light.light ? Brightness.light : Brightness.dark) !=
+                effectiveResolved.brightness;
+        final ThemeData materialTheme = flipSelection
+            ? effectiveResolved.materialTheme.copyWith(
+                textSelectionTheme: buildLunaTextSelectionTheme(
+                  effectiveResolved.accentColor,
+                  light.light
+                      ? LunaColors.pureWhite
+                      : effectiveResolved.prismScheme.surfaceContainerHigh,
+                ),
+              )
+            : effectiveResolved.materialTheme;
         Widget themed = LunaThemeScope(
           resolved: effectiveResolved,
           child: prism.Theme(
             data: effectiveResolved.prismTheme,
-            child: scoped != null || preview != null
-                ? Theme(
-                    data: effectiveResolved.materialTheme,
-                    child: surfaced,
-                  )
+            child: scoped != null || preview != null || flipSelection
+                ? Theme(data: materialTheme, child: surfaced)
                 : surfaced,
           ),
         );

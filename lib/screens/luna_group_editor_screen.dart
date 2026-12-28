@@ -290,9 +290,6 @@ class _LunaGroupEditorScreenState extends State<LunaGroupEditorScreen> {
     final Color hintColor = isStandard
         ? scheme.onSurfaceVariant
         : ink.withValues(alpha: .62);
-    final Color cursorColor = isStandard
-        ? scheme.primary
-        : Theme.of(context).colorScheme.primary;
     return LunaSurface(
       borderRadius: prism.AppCorner.xl,
       child: Column(
@@ -304,7 +301,6 @@ class _LunaGroupEditorScreenState extends State<LunaGroupEditorScreen> {
             maxLength: 64,
             ink: ink,
             hintColor: hintColor,
-            cursorColor: cursorColor,
           ),
           const LunaGlassCardDivider(),
           _field(
@@ -315,7 +311,6 @@ class _LunaGroupEditorScreenState extends State<LunaGroupEditorScreen> {
             maxLines: 4,
             ink: ink,
             hintColor: hintColor,
-            cursorColor: cursorColor,
           ),
         ],
       ),
@@ -329,13 +324,11 @@ class _LunaGroupEditorScreenState extends State<LunaGroupEditorScreen> {
     required int maxLength,
     required Color ink,
     required Color hintColor,
-    required Color cursorColor,
     int maxLines = 1,
   }) => TextField(
     key: key,
     controller: controller,
     enabled: !_saving,
-    cursorColor: cursorColor,
     contextMenuBuilder: buildLunaTextMenu,
     keyboardType: maxLines == 1 ? TextInputType.text : TextInputType.multiline,
     minLines: 1,

@@ -58,7 +58,6 @@ Future<String?> showLunaGlassTextEditor(
                   minLines: 1,
                   maxLines: maxLines,
                   inputFormatters: [LengthLimitingTextInputFormatter(limit)],
-                  cursorColor: LunaSurface.accentOf(context),
                   style: TextStyle(color: ink, fontSize: 15.5, height: 1.4),
                   decoration: LunaSurface.inputDecoration(context),
                 ),
