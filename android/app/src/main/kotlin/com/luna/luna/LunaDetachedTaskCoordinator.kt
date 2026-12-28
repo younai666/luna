@@ -159,7 +159,7 @@ internal object LunaDetachedTaskCoordinator {
 
         try {
             registration = LunaNativeBridge.getDetachedJobStatus(context, jobId)
-            if ((registration == null || registration?.optText("status") == "running") &&
+            if ((registration == null || registration.optText("status") == "running") &&
                 legacyPayload != null && !LunaDetachedJobFiles.exists(context, jobId)) {
                 legacyPayload()?.let { registration = registerPayload(context, jobId, it) }
             }

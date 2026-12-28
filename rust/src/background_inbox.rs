@@ -790,7 +790,6 @@ pub(crate) struct PendingInboxTurn {
 /// Returns un-acknowledged background turns (`(is_user, text, sent_at_ms)`) for `card_id`
 /// in chronological order so headless quick-replies and proactive ticks stay coherent
 /// even before Flutter merges `background_inbox`.
-#[cfg(test)]
 pub(crate) fn pending_turns_for_card(
     store: &Store,
     card_id: &str,
