@@ -21,7 +21,7 @@ pub(super) const STATE_FILE_NAME: &str = "luna_state_v1.json";
 
 pub(super) const CONFIG_SUBDIR: &str = "luna_config";
 
-const DEFAULT_CONTEXT_LENGTH: u32 = 262_144; // 256K
+const DEFAULT_CONTEXT_LENGTH: u32 = 131_072; // 128K
 
 pub(super) const MIN_CONTEXT_LENGTH: u32 = 4_096;
 

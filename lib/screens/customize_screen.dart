@@ -45,6 +45,9 @@ class CustomizeScreen extends StatefulWidget {
 
   static const List<({String label, int tokens})> contextPresets =
       <({String label, int tokens})>[
+        (label: '16K', tokens: 16384),
+        (label: '32K', tokens: 32768),
+        (label: '64K', tokens: 65536),
         (label: '128K', tokens: 131072),
         (label: '256K', tokens: 262144),
         (label: '512K', tokens: 524288),
@@ -799,7 +802,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                       context,
                       key: CustomizeScreen.contextLengthFieldKey,
                       controller: _contextLengthController,
-                      hintText: '262144',
+                      hintText: '131072',
                     ),
                   ),
                 ],
@@ -814,7 +817,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                 ),
                 accent: accent,
                 height: 34.0,
-                fontSize: 12.2,
+                fontSize: 11.5,
                 onSelected: (int idx) => _selectContextPreset(
                   CustomizeScreen.contextPresets[idx].tokens,
                 ),

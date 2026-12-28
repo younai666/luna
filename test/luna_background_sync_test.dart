@@ -19,6 +19,7 @@ import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/services/luna_voice.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
 import 'package:luna/src/rust/api/proactive.dart';
@@ -544,19 +545,6 @@ void main() {
               ),
             ];
             return <String, Object?>{'jobId': jobId, 'status': 'running'};
-          }
-          if (call.method == 'listActiveDetachedJobs') {
-            return [
-              for (final j in activeJobs)
-                <String, Object?>{
-                  'jobId': j.jobId,
-                  'kind': j.kind,
-                  'cardId': j.cardId,
-                  'conversationId': j.conversationId,
-                  'replyTurnId': j.replyTurnId,
-                  'status': j.status,
-                },
-            ];
           }
           return null;
         });
@@ -1636,4 +1624,339 @@ void main() {
       await _drainDiskIo(tester);
     },
   );
+
+  testWidgets(
+    'merged user bubbles recover together on background event.ok and fail together on !event.ok',
+    (tester) async {
+      final temp = Directory.systemTemp.createTempSync('luna_bug1_merge_');
+      LunaChatStorage.storageDirOverride = temp.path;
+      addTearDown(() {
+        if (temp.existsSync()) temp.deleteSync(recursive: true);
+      });
+      final card = LunaRustBridge.activeCharacterCard.id;
+      final events = <BackgroundInboxEventDto>[];
+      LunaRustBridge.listInboxEventsOverrideForTest = () async => [...events];
+      LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async =>
+          events.removeWhere((e) => ids.contains(e.eventId));
+      addTearDown(LunaRustBridge.resetProactiveTestOverrides);
+
+      await tester.runAsync(
+        () => seedPrivateHistory(
+          LunaChatHistorySnapshot(
+            conversations: [
+              LunaConversationSummary(
+                id: 'chat_1',
+                title: '合并恢复',
+                characterCardId: card,
+              ),
+            ],
+            messagesByConversation: const {
+              'chat_1': [
+                LunaChatMessage(
+                  id: 'u1',
+                  sender: LunaMessageSender.user,
+                  text: '第一句',
+                  sentAtMs: 1000,
+                  replyGroupId: 't_merge',
+                  replyTurnId: 't_merge',
+                  replyState: LunaReplyState.pending,
+                ),
+                LunaChatMessage(
+                  id: 'u2',
+                  sender: LunaMessageSender.user,
+                  text: '第二句',
+                  sentAtMs: 1100,
+                  replyGroupId: 't_merge',
+                  replyTurnId: 't_merge',
+                  replyState: LunaReplyState.pending,
+                ),
+                LunaChatMessage(
+                  id: 'u3',
+                  sender: LunaMessageSender.user,
+                  text: '失败第一句',
+                  sentAtMs: 2000,
+                  replyGroupId: 't_fail',
+                  replyTurnId: 't_fail',
+                  replyState: LunaReplyState.pending,
+                ),
+                LunaChatMessage(
+                  id: 'u4',
+                  sender: LunaMessageSender.user,
+                  text: '失败第二句',
+                  sentAtMs: 2100,
+                  replyGroupId: 't_fail',
+                  replyTurnId: 't_fail',
+                  replyState: LunaReplyState.pending,
+                ),
+              ],
+            },
+            activeConversationId: 'chat_1',
+            conversationSeq: 1,
+            messageSeq: 4,
+          ),
+        ),
+      );
+
+      Future<void> enterAndWait(LunaChatEngine engine, String cardId) async {
+        var done = false;
+        unawaited(engine.enterRoleChat(cardId).whenComplete(() => done = true));
+        await pumpUntilIo(tester, () => done);
+      }
+
+      final engine = LunaChatEngine();
+      addTearDown(engine.dispose);
+      await pumpUntilIo(tester, () => engine.historyHydrated);
+      await enterAndWait(engine, card);
+
+      final now = clock.now().millisecondsSinceEpoch;
+      events.addAll([
+        BackgroundInboxEventDto(
+          seq: 1,
+          eventId: 'evt_merge_ok',
+          kind: 'detached_reply',
+          cardId: card,
+          conversationId: 'chat_1',
+          replyTurnId: 't_merge',
+          userMessageId: 'u2',
+          aiSegments: const ['两句都收到啦'],
+          postImageSegments: const [],
+          segmentQuotes: const [],
+          typingRhythm: ReplyTypingRhythm.steady,
+          deliveryTiming: [
+            ReplyDeliveryTiming(typingAtMs: now - 800, deliverAtMs: now - 500),
+          ],
+          generatedImageIsSpriteSheet: false,
+          createdAtMs: now - 500,
+          localOffsetMinutes: 480,
+          ok: true,
+          errorMessage: '',
+        ),
+        BackgroundInboxEventDto(
+          seq: 2,
+          eventId: 'evt_merge_fail',
+          kind: 'detached_reply',
+          cardId: card,
+          conversationId: 'chat_1',
+          replyTurnId: 't_fail',
+          userMessageId: 'u4',
+          aiSegments: const [],
+          postImageSegments: const [],
+          segmentQuotes: const [],
+          typingRhythm: ReplyTypingRhythm.steady,
+          generatedImageIsSpriteSheet: false,
+          createdAtMs: now - 400,
+          localOffsetMinutes: 480,
+          ok: false,
+          errorMessage: 'upstream timeout',
+        ),
+      ]);
+
+      var synced = false;
+      unawaited(engine.syncBackgroundInbox().whenComplete(() => synced = true));
+      await pumpUntilIo(tester, () => synced && events.isEmpty);
+      await tester.pumpAndSettle();
+
+      final messages = engine.visibleMessagesForCard(card);
+      final u1 = messages.firstWhere((m) => m.id == 'u1');
+      final u2 = messages.firstWhere((m) => m.id == 'u2');
+      final u3 = messages.firstWhere((m) => m.id == 'u3');
+      final u4 = messages.firstWhere((m) => m.id == 'u4');
+      expect(u1.replyState, isNull);
+      expect(u1.replyTurnId, isNull);
+      expect(u2.replyState, isNull);
+      expect(u2.replyTurnId, isNull);
+      expect(u3.replyState, LunaReplyState.failed);
+      expect(u4.replyState, LunaReplyState.failed);
+      final memoryIds = LunaChatStorage.messagesForMemory(
+        messages,
+      ).map((m) => m.id);
+      expect(memoryIds, containsAll(['u1', 'u2']));
+      await _drainDiskIo(tester);
+    },
+  );
+
+  testWidgets(
+    'orphan delivered AI bubble heals on startup resume and restores memory indexing',
+    (tester) async {
+      final temp = Directory.systemTemp.createTempSync('luna_bug2_orphan_');
+      LunaChatStorage.storageDirOverride = temp.path;
+      addTearDown(() {
+        if (temp.existsSync()) temp.deleteSync(recursive: true);
+      });
+      final card = LunaRustBridge.activeCharacterCard.id;
+      final events = <BackgroundInboxEventDto>[];
+      LunaRustBridge.listInboxEventsOverrideForTest = () async => [...events];
+      LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async =>
+          events.removeWhere((e) => ids.contains(e.eventId));
+      addTearDown(LunaRustBridge.resetProactiveTestOverrides);
+
+      await tester.runAsync(
+        () => seedPrivateHistory(
+          LunaChatHistorySnapshot(
+            conversations: [
+              LunaConversationSummary(
+                id: 'chat_1',
+                title: '孤儿自愈',
+                characterCardId: card,
+              ),
+            ],
+            messagesByConversation: const {
+              'chat_1': [
+                LunaChatMessage(
+                  id: 'u1',
+                  sender: LunaMessageSender.user,
+                  text: '在吗',
+                  sentAtMs: 1000,
+                  replyGroupId: 't_orphan',
+                  replyState: LunaReplyState.failed,
+                ),
+                LunaChatMessage(
+                  id: 'a1',
+                  sender: LunaMessageSender.ai,
+                  text: '已投递但残留turnId',
+                  sentAtMs: 1500,
+                  replyGroupId: 't_orphan',
+                  replyTurnId: 't_orphan',
+                  replyDeferred: false,
+                ),
+              ],
+            },
+            activeConversationId: 'chat_1',
+            conversationSeq: 1,
+            messageSeq: 2,
+          ),
+        ),
+      );
+
+      final engine = LunaChatEngine();
+      addTearDown(engine.dispose);
+      await pumpUntilIo(tester, () => engine.historyHydrated);
+      var entered = false;
+      unawaited(engine.enterRoleChat(card).whenComplete(() => entered = true));
+      await pumpUntilIo(tester, () => entered);
+      await _drainDiskIo(tester);
+
+      final messages = engine.visibleMessagesForCard(card);
+      expect(messages.every((m) => m.replyTurnId == null), isTrue);
+      expect(messages.every((m) => m.replyState == null), isTrue);
+      expect(
+        LunaChatStorage.messagesForMemory(messages).map((m) => m.id),
+        containsAll(['u1', 'a1']),
+      );
+
+      await _drainDiskIo(tester);
+    },
+  );
+
+  testWidgets(
+    'clearRoleChat during async voice render prevents resurrecting cleared chat and acks stale event',
+    (tester) async {
+      final temp = Directory.systemTemp.createTempSync('luna_a4_clear_race_');
+      LunaChatStorage.storageDirOverride = temp.path;
+      addTearDown(() {
+        if (temp.existsSync()) temp.deleteSync(recursive: true);
+      });
+      final card = LunaRustBridge.activeCharacterCard.id;
+      final events = <BackgroundInboxEventDto>[];
+      LunaRustBridge.listInboxEventsOverrideForTest = () async => [...events];
+      LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async =>
+          events.removeWhere((e) => ids.contains(e.eventId));
+      final prevVoice = LunaVoice.config.value;
+      final synthesisStarted = Completer<void>();
+      final synthesisGate = Completer<Uint8List>();
+      LunaVoice.config.value = _DelayedVoiceConfig(
+        onSpeak: () {
+          if (!synthesisStarted.isCompleted) synthesisStarted.complete();
+          return synthesisGate.future;
+        },
+      );
+      addTearDown(() {
+        LunaVoice.config.value = prevVoice;
+        LunaRustBridge.resetProactiveTestOverrides();
+      });
+
+      await tester.runAsync(
+        () => seedPrivateHistory(
+          LunaChatHistorySnapshot(
+            conversations: [
+              LunaConversationSummary(
+                id: 'chat_1',
+                title: '清空竞态',
+                characterCardId: card,
+              ),
+            ],
+            messagesByConversation: const {
+              'chat_1': [
+                LunaChatMessage(
+                  id: 'u1',
+                  sender: LunaMessageSender.user,
+                  text: '旧消息',
+                  sentAtMs: 1000,
+                ),
+              ],
+            },
+            activeConversationId: 'chat_1',
+            conversationSeq: 1,
+            messageSeq: 1,
+          ),
+        ),
+      );
+
+      final engine = LunaChatEngine();
+      addTearDown(engine.dispose);
+      await pumpUntilIo(tester, () => engine.historyHydrated);
+      var entered = false;
+      unawaited(engine.enterRoleChat(card).whenComplete(() => entered = true));
+      await pumpUntilIo(tester, () => entered);
+
+      final now = clock.now().millisecondsSinceEpoch;
+      events.add(
+        BackgroundInboxEventDto(
+          seq: 1,
+          eventId: 'evt_voice_before_clear',
+          kind: 'quick_reply',
+          cardId: card,
+          conversationId: 'chat_1',
+          userText: '清空前的快捷回复',
+          aiSegments: const ['清空前的语音回复'],
+          postImageSegments: const [],
+          segmentQuotes: const [],
+          typingRhythm: ReplyTypingRhythm.steady,
+          voiceRequested: true,
+          generatedImageIsSpriteSheet: false,
+          createdAtMs: now - 200,
+          localOffsetMinutes: 480,
+          ok: true,
+          errorMessage: '',
+        ),
+      );
+
+      var synced = false;
+      unawaited(engine.syncBackgroundInbox().whenComplete(() => synced = true));
+      await pumpUntilIo(tester, () => synthesisStarted.isCompleted);
+      var cleared = false;
+      unawaited(engine.clearRoleChat(card).whenComplete(() => cleared = true));
+      await pumpUntilIo(tester, () => cleared);
+      synthesisGate.complete(Uint8List.fromList(const [0, 1, 2, 3]));
+      await pumpUntilIo(tester, () => synced);
+      await _drainDiskIo(tester);
+
+      expect(engine.conversationForCard(card), isNull);
+      expect(events, isEmpty);
+    },
+  );
+}
+
+class _DelayedVoiceConfig extends VoiceConfig {
+  _DelayedVoiceConfig({required this.onSpeak})
+    : super('https://example.invalid/v1', 'k', 'tts-1', '', const {});
+
+  final Future<Uint8List> Function() onSpeak;
+
+  @override
+  Future<Uint8List> speak(
+    String card,
+    String text, {
+    bool original = false,
+  }) => onSpeak();
 }

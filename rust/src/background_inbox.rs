@@ -8,9 +8,10 @@ use rusqlite::{params, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::api::chat_completion::{
-    complete_chat_internal, ChatImageInput, ChatInteractionContextDto, ChatMessageTimeInput,
-    ChatTimeContextDto, ChatTurnInput, RecallDirectiveDto, ReplyQuoteSource, ReplySegmentQuoteDto,
-    ReplyTargetInput, ReplyTypingRhythm, MAX_IMAGE_BASE64_CHARS, MAX_REQUEST_BASE64_BYTES,
+    complete_chat_internal, ChatBubbleInput, ChatBubbleKind, ChatImageInput,
+    ChatInteractionContextDto, ChatTimeContextDto, ChatTurnInput, RecallDirectiveDto,
+    ReplyQuoteSource, ReplySegmentQuoteDto, ReplyTypingRhythm, MAX_IMAGE_BASE64_CHARS,
+    MAX_REQUEST_BASE64_BYTES,
 };
 use crate::api::image_generation::{decode_base64_bytes, encode_downloaded_image, generate_luna_image};
 use crate::api::group_chat::GroupMessageDto;
@@ -778,6 +779,14 @@ pub(crate) fn ack_inbox_events_internal(store: &Store, event_ids: &[String]) -> 
         .map_err(|e| e.to_string())
 }
 
+pub(crate) struct PendingInboxTurn {
+    pub is_user: bool,
+    pub text: String,
+    pub sent_at_ms: i64,
+    pub user_message_id: Option<String>,
+    pub reply_turn_id: Option<String>,
+}
+
 /// Returns un-acknowledged background turns (`(is_user, text, sent_at_ms)`) for `card_id`
 /// in chronological order so headless quick-replies and proactive ticks stay coherent
 /// even before Flutter merges `background_inbox`.
@@ -785,6 +794,16 @@ pub(crate) fn pending_turns_for_card(
     store: &Store,
     card_id: &str,
 ) -> Result<Vec<(bool, String, i64)>, String> {
+    Ok(pending_turns_with_ids_for_card(store, card_id)?
+        .into_iter()
+        .map(|turn| (turn.is_user, turn.text, turn.sent_at_ms))
+        .collect())
+}
+
+pub(crate) fn pending_turns_with_ids_for_card(
+    store: &Store,
+    card_id: &str,
+) -> Result<Vec<PendingInboxTurn>, String> {
     let now = now_ms();
     store
         .read_with(|conn| {
@@ -804,8 +823,15 @@ pub(crate) fn pending_turns_for_card(
                 p.clean_assistant_text();
                 // Foreground followup drafts may still be interrupted before delivery.
                 if p.kind == "short_followup" || cutoff != 0 && p.user_sent_at_ms.is_some_and(|at| at <= cutoff) { continue; }
+                let turn_id = p.reply_turn_id.clone().or_else(|| Some(p.event_id.clone()));
                 if let Some(utext) = p.user_text.as_ref().filter(|t| !t.trim().is_empty()) {
-                    turns.push((true, utext.clone(), p.user_sent_at_ms.unwrap_or(p.created_at_ms)));
+                    turns.push(PendingInboxTurn {
+                        is_user: true,
+                        text: utext.clone(),
+                        sent_at_ms: p.user_sent_at_ms.unwrap_or(p.created_at_ms),
+                        user_message_id: p.user_message_id.clone(),
+                        reply_turn_id: turn_id.clone(),
+                    });
                 }
                 let mut at = p.created_at_ms;
                 let media_caption = p.sticker.as_ref().map(|item| crate::stickers::caption(item.description.as_deref()));
@@ -823,7 +849,13 @@ pub(crate) fn pending_turns_for_card(
                 }
                 let joined = due.join("\n");
                 if !joined.trim().is_empty() {
-                    turns.push((false, joined, at));
+                    turns.push(PendingInboxTurn {
+                        is_user: false,
+                        text: joined,
+                        sent_at_ms: at,
+                        user_message_id: None,
+                        reply_turn_id: turn_id,
+                    });
                 }
             }
             Ok(turns)

@@ -493,3 +493,84 @@ fn audio_attachments_and_call_lines_survive_reopening_alongside_old_text() {
     assert!(photo.text.is_empty());
     assert!(page.messages[1].voice_path.is_none() && page.messages[1].call_id.is_none());
 }
+
+#[test]
+fn catalog_flags_orphan_delivered_ai_reply_turn_id_and_recent_completed_turns_filters() {
+    let files = Fixture::new();
+    let missing_root = files.0.join("absent");
+    assert!(recent_completed_turns(&missing_root, "role", 0, &HashSet::new(), 32)
+        .unwrap()
+        .is_none());
+
+    let core = files.0.join("luna_core");
+    let db = PrivateChatDatabase::open(&core).unwrap();
+    db.connection
+        .lock()
+        .unwrap()
+        .execute_batch(
+            r#"
+        INSERT INTO private_chat_conversations VALUES('chat_r','role','R',0,0,0,0);
+        INSERT INTO private_chat_messages VALUES
+          ('chat_r','u1',10,'{"id":"u1","sender":"user","text":"old","sentAtMs":100,"replyDeferred":false}'),
+          ('chat_r','u2',20,'{"id":"u2","sender":"user","text":"hi","sentAtMs":500,"replyDeferred":false}'),
+          ('chat_r','u_fail',25,'{"id":"u_fail","sender":"user","text":"bad","sentAtMs":510,"replyState":"failed","replyDeferred":false}'),
+          ('chat_r','u_hide',26,'{"id":"u_hide","sender":"user","text":"hidden","sentAtMs":520,"replyDeferred":false}'),
+          ('chat_r','a_rec',27,'{"id":"a_rec","sender":"ai","text":"x","recall":{"text":"x","atMs":530},"sentAtMs":530,"replyDeferred":false}'),
+          ('chat_r','call_1',28,'{"id":"call_1","callId":"call_1","sender":"user","text":"call","sentAtMs":540,"replyDeferred":false}'),
+          ('chat_r','a_orphan',30,'{"id":"a_orphan","sender":"ai","text":"hey","sentAtMs":600,"replyTurnId":"t_orphan","replyDeferred":false}'),
+          ('chat_r','a_wait',40,'{"id":"a_wait","sender":"ai","text":"draft","sentAtMs":700,"replyTurnId":"t_wait","replyDeferred":true}');
+    "#,
+        )
+        .unwrap();
+    let catalog = db.catalog().unwrap();
+    assert!(catalog.conversations[0].has_deferred_reply);
+
+    let mut hidden = HashSet::new();
+    hidden.insert(("chat_r".to_owned(), "u_hide".to_owned()));
+    let (conv_opt, rows) = recent_completed_turns(&files.0, "role", 200, &hidden, 32)
+        .unwrap()
+        .expect("db exists");
+    assert_eq!(conv_opt.as_deref(), Some("chat_r"));
+    let ids: Vec<&str> = rows.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, vec!["u2", "a_orphan"]);
+
+    let (_, empty_after_clear) = recent_completed_turns(&files.0, "role", 9999, &hidden, 32)
+        .unwrap()
+        .expect("existing empty db must not return None");
+    assert!(empty_after_clear.is_empty());
+
+    db.connection
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM private_chat_messages WHERE id='a_wait';
+             UPDATE private_chat_messages SET payload='{\"id\":\"a_orphan\",\"sender\":\"ai\",\"text\":\"hey\",\"sentAtMs\":600,\"replyGroupId\":\"t_orphan\",\"replyDeferred\":false}' WHERE id='a_orphan';",
+        )
+        .unwrap();
+    assert!(!db.catalog().unwrap().conversations[0].has_deferred_reply);
+
+    // An old orphan buried beyond the 192-row tail must not force a full-history startup load.
+    {
+        let mut conn = db.connection.lock().unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO private_chat_messages VALUES('chat_r','a_old_orphan',1,'{\"id\":\"a_old_orphan\",\"sender\":\"ai\",\"text\":\"old\",\"sentAtMs\":10,\"replyTurnId\":\"t_old\",\"replyDeferred\":false}')",
+            [],
+        )
+        .unwrap();
+        for i in 0..192 {
+            let id = format!("pad_{i}");
+            let pos = 1000 + i as i64;
+            let payload = format!(
+                "{{\"id\":\"{id}\",\"sender\":\"ai\",\"text\":\"ok\",\"sentAtMs\":{pos},\"replyDeferred\":false}}"
+            );
+            tx.execute(
+                "INSERT INTO private_chat_messages VALUES('chat_r',?1,?2,?3)",
+                params![id, pos, payload],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    assert!(!db.catalog().unwrap().conversations[0].has_deferred_reply);
+}

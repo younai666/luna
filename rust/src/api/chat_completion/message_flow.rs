@@ -795,22 +795,64 @@ pub(crate) fn clear_turn_images(turn: &mut ChatTurnInput) {
     }
 }
 
-pub(crate) fn turn_has_content(turn: &ChatTurnInput) -> bool {
+/// Checks whether a DM turn renders any non-empty content on the wire.
+/// Unlike group chat, recalled DM user bubbles emit an empty string and must not
+/// survive as empty turns after sanitization.
+pub(crate) fn turn_has_wire_content(turn: &ChatTurnInput) -> bool {
     if !turn.content.trim().is_empty() || !turn.images.is_empty() {
         return true;
     }
     turn.bubbles.as_deref().is_some_and(|items| {
-        items.iter().any(|b| {
-            !b.text.trim().is_empty()
-                || !b.images.is_empty()
-                || b.sticker_caption.is_some()
-                || b.photo_caption.is_some()
-                || b.has_snapshot
-                || b.has_unencoded_photo
-                || b.reply_quote.is_some()
-                || b.kind == ChatBubbleKind::Recalled
+        items.iter().any(|b| match b.kind {
+            ChatBubbleKind::Recalled => {
+                turn.role == "assistant" && !b.text.trim().is_empty()
+            }
+            _ => {
+                !b.text.trim().is_empty()
+                    || !b.images.is_empty()
+                    || b.sticker_caption.is_some()
+                    || b.photo_caption.is_some()
+                    || b.has_snapshot
+                    || b.has_unencoded_photo
+                    || b.reply_quote.is_some()
+            }
         })
     })
+}
+
+/// Coalesces adjacent same-role turns produced when an intervening empty turn is
+/// dropped before wire rendering. Preserves structured bubbles and `is_current_turn`.
+pub(crate) fn coalesce_adjacent_turns(turns: Vec<ChatTurnInput>) -> Vec<ChatTurnInput> {
+    let mut merged: Vec<ChatTurnInput> = Vec::with_capacity(turns.len());
+    for mut turn in turns {
+        if let Some(prev) = merged.last_mut().filter(|p| p.role == turn.role) {
+            let prev_plain_legacy = prev.bubbles.is_none()
+                && prev.reply_quotes.is_none()
+                && prev.reply_targets.is_none()
+                && prev.message_times.is_none();
+            let curr_plain_legacy = turn.bubbles.is_none()
+                && turn.reply_quotes.is_none()
+                && turn.reply_targets.is_none()
+                && turn.message_times.is_none();
+            match (&mut prev.bubbles, &mut turn.bubbles) {
+                (Some(prev_bubbles), Some(curr_bubbles)) => {
+                    prev_bubbles.append(curr_bubbles);
+                    continue;
+                }
+                (None, None) if prev_plain_legacy && curr_plain_legacy => {
+                    if !prev.content.is_empty() && !turn.content.is_empty() {
+                        prev.content.push('\n');
+                    }
+                    prev.content.push_str(&turn.content);
+                    prev.images.append(&mut turn.images);
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        merged.push(turn);
+    }
+    merged
 }
 
 /// Extracts pure authored text across a turn without rendering decorators.

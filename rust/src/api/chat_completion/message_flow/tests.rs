@@ -482,3 +482,37 @@ fn golden_group_fallback_images_render_explicit_labels_without_touching_syntheti
         assert!(text.contains("UV9PRkY="), "{proto:?}: {text}");
     }
 }
+
+#[test]
+fn dm_wire_content_drops_recalled_user_bubbles_and_coalesces_adjacent_turns() {
+    let mut recalled_user = bubble("");
+    recalled_user.kind = ChatBubbleKind::Recalled;
+    let mut recalled_ai = bubble("撤回前的回复");
+    recalled_ai.kind = ChatBubbleKind::Recalled;
+    assert!(!turn_has_wire_content(&structured_turn(
+        "user",
+        vec![recalled_user.clone()]
+    )));
+    assert!(turn_has_wire_content(&structured_turn(
+        "assistant",
+        vec![recalled_ai]
+    )));
+
+    let mut current_bubble = bubble("补充一句");
+    current_bubble.is_current_turn = true;
+    let mut turns = vec![
+        structured_turn("user", vec![bubble("第一句")]),
+        structured_turn("assistant", vec![recalled_user]),
+        structured_turn("user", vec![current_bubble]),
+    ];
+    turns.retain(turn_has_wire_content);
+    let merged = coalesce_adjacent_turns(turns);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].role, "user");
+    let items = merged[0].bubbles.as_ref().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].text, "第一句");
+    assert!(!items[0].is_current_turn);
+    assert_eq!(items[1].text, "补充一句");
+    assert!(items[1].is_current_turn);
+}

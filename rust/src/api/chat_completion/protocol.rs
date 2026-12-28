@@ -552,7 +552,8 @@ impl ChatModel<'_> {
                     patches = prepare(&mut payload, &known)?;
                 }
                 Err(AttemptError::Final((415 | 422 | 501, _))) if stream => {
-                    // Retain the older SSE-to-JSON fallback for this request.
+                    // Cache the SSE-to-JSON fallback so subsequent requests skip the failed stream hop.
+                    capabilities::record(key, Rejection::Streaming);
                     known.push(Rejection::Streaming);
                     patches = prepare(&mut payload, &known)?;
                 }

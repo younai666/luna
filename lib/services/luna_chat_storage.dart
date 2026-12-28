@@ -93,6 +93,8 @@ class LunaChatStorage {
   static Future<PrivateChatDatabase>? _privateDatabase;
   static final _pendingCommits = Queue<PrivateChatBatchDto>();
   static Future<bool>? _writer;
+  static int _commitFailureCount = 0;
+  static DateTime? _commitBackoffUntil;
   static final _groupHistoryDecoder = utf8.decoder.fuse(json.decoder);
   static Future<void>? _mediaOperations;
   static final _groupOperations = <String, Future<void>>{};
@@ -120,6 +122,8 @@ class LunaChatStorage {
     _resolvingStorageDir = null;
     _privateDatabase = null;
     _writer = null;
+    _commitFailureCount = 0;
+    _commitBackoffUntil = null;
     _pendingCommits.clear();
     _mediaOperations = null;
     _groupOperations.clear();

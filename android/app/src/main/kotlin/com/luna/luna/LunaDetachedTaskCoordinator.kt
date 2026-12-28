@@ -22,7 +22,6 @@ import java.util.concurrent.TimeUnit
 internal object LunaDetachedTaskCoordinator {
     private const val TAG = "LunaDetachedTasks"
     private val executions = ConcurrentHashMap<String, CompletableFuture<Outcome>>()
-    private val running = ConcurrentHashMap<String, JSONObject>()
     private val suppressed = ConcurrentHashMap.newKeySet<String>()
     val submissionExecutor = Executors.newSingleThreadExecutor()
 
@@ -35,7 +34,7 @@ internal object LunaDetachedTaskCoordinator {
         for (jobId in LunaDetachedJobFiles.persistedIds(context)) {
             try {
                 when (LunaNativeBridge.getDetachedJobStatus(context, jobId)?.getString("status")) {
-                    "canceled", "failed" -> if (!executions.containsKey(jobId)) {
+                    "canceled", "failed", "completed" -> if (!executions.containsKey(jobId)) {
                         LunaDetachedJobFiles.discard(context, jobId)
                     }
                     else -> enqueueRecovery(context, jobId)
@@ -48,8 +47,13 @@ internal object LunaDetachedTaskCoordinator {
 
     fun submitDetachedJob(context: Context, jobId: String, payload: ByteArray): Map<String, Any?> {
         val registration = registerPayload(context, jobId, payload)
+        if (jobId in suppressed) {
+            LunaNativeBridge.stopDetachedJob(context, jobId, "")
+            if (!executions.containsKey(jobId)) LunaDetachedJobFiles.discard(context, jobId)
+            val canceled = LunaNativeBridge.getDetachedJobStatus(context, jobId) ?: registration
+            return jsonStatusToMap(canceled)
+        }
         if (registration.getString("status") == "running") {
-            running[jobId] = registration
             try {
                 // Wait for WorkManager's durable enqueue before acknowledging the turn.
                 enqueueRecovery(context, jobId)
@@ -110,9 +114,7 @@ internal object LunaDetachedTaskCoordinator {
     }
 
     fun getJobStatusMap(context: Context, jobId: String): Map<String, Any?>? =
-        (running[jobId] ?: LunaNativeBridge.getDetachedJobStatus(context, jobId))?.let(::jsonStatusToMap)
-
-    fun listActiveJobs(): List<Map<String, Any?>> = running.values.map(::jsonStatusToMap)
+        LunaNativeBridge.getDetachedJobStatus(context, jobId)?.let(::jsonStatusToMap)
 
     fun suppressDelivery(jobId: String) {
         suppressed.add(jobId)
@@ -121,7 +123,6 @@ internal object LunaDetachedTaskCoordinator {
     fun cancel(context: Context, jobId: String) {
         try {
             LunaNativeBridge.stopDetachedJob(context, jobId, "")
-            running.remove(jobId)
             val active = executions[jobId]
             if (active == null) {
                 LunaDetachedJobFiles.discard(context, jobId)
@@ -130,7 +131,12 @@ internal object LunaDetachedTaskCoordinator {
                 active.whenComplete { _, _ -> suppressed.remove(jobId) }
             }
         } catch (error: Exception) {
-            if (!executions.containsKey(jobId)) suppressed.remove(jobId)
+            val active = executions[jobId]
+            if (active == null) {
+                suppressed.remove(jobId)
+            } else {
+                active.whenComplete { _, _ -> suppressed.remove(jobId) }
+            }
             throw error
         }
     }
@@ -152,8 +158,8 @@ internal object LunaDetachedTaskCoordinator {
         }
 
         try {
-            registration = running[jobId] ?: LunaNativeBridge.getDetachedJobStatus(context, jobId)
-            if ((registration == null || registration?.optText("status") == "running") &&
+            registration = LunaNativeBridge.getDetachedJobStatus(context, jobId)
+            if ((registration == null || registration.optText("status") == "running") &&
                 legacyPayload != null && !LunaDetachedJobFiles.exists(context, jobId)) {
                 legacyPayload()?.let { registration = registerPayload(context, jobId, it) }
             }
@@ -166,7 +172,6 @@ internal object LunaDetachedTaskCoordinator {
             val snapshot = registration
             if (jobId in suppressed || snapshot?.optText("status") == "canceled") {
                 if (jobId in suppressed && snapshot != null) LunaNativeBridge.stopDetachedJob(context, jobId, "")
-                running.remove(jobId)
                 LunaDetachedJobFiles.discard(context, jobId)
                 finish(Outcome.FINISHED)
                 return completion
@@ -177,16 +182,20 @@ internal object LunaDetachedTaskCoordinator {
                 return completion
             }
             val priorStatus = snapshot.getString("status")
-            if (priorStatus == "failed" || (priorStatus == "completed" && !LunaDetachedJobFiles.exists(context, jobId))) {
+            if (priorStatus == "failed" || priorStatus == "completed" || priorStatus == "canceled") {
                 LunaDetachedJobFiles.discard(context, jobId)
                 finish(if (priorStatus == "failed") Outcome.FAILED else Outcome.FINISHED)
                 return completion
             }
-            running[jobId] = snapshot
+            if (jobId in suppressed) {
+                LunaNativeBridge.stopDetachedJob(context, jobId, "")
+                LunaDetachedJobFiles.discard(context, jobId)
+                finish(Outcome.FINISHED)
+                return completion
+            }
             val response = LunaNativeBridge.executeDetachedJob(context, jobId)
             when {
                 jobId in suppressed || response.optText("status") == "canceled" -> {
-                    running.remove(jobId)
                     LunaDetachedJobFiles.discard(context, jobId)
                     finish(Outcome.FINISHED)
                 }
@@ -196,7 +205,6 @@ internal object LunaDetachedTaskCoordinator {
                     finish(Outcome.FAILED)
                 }
                 else -> {
-                    running.remove(jobId)
                     if (jobId !in suppressed) emitStatus(jobId, snapshot, "completed")
                     val cardId = response.optText("card_id")
                     response.optNullableLong("next_wake_epoch_ms")?.let {
@@ -243,7 +251,6 @@ internal object LunaDetachedTaskCoordinator {
 
     private fun persistFailure(context: Context, jobId: String, snapshot: JSONObject?, error: String) {
         LunaNativeBridge.stopDetachedJob(context, jobId, error)
-        running.remove(jobId)
         LunaDetachedJobFiles.discard(context, jobId)
         if (snapshot != null && jobId !in suppressed) emitStatus(jobId, snapshot, "failed", error)
     }

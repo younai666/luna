@@ -252,23 +252,32 @@ extension _LunaBackgroundSync on LunaChatEngine {
     final activeJobs = await _fetchActiveDetachedJobs();
     final events = await LunaRustBridge.listPendingBackgroundInboxEvents();
     if (_disposed) return;
+    final clearEpochs = Map<String, int>.of(_clearEpochByCard);
+    bool clearedSinceStart(String cardId) =>
+        (_clearEpochByCard[cardId] ?? 0) != (clearEpochs[cardId] ?? 0);
     final relevantCards = {
       for (final event in events)
-        if (event.kind != 'group_proactive' && event.kind != 'short_followup')
+        if (event.kind != 'group_proactive' &&
+            event.kind != 'short_followup' &&
+            !clearedSinceStart(event.cardId))
           event.cardId,
       for (final job in activeJobs)
         if (job.isRunning) ?job.cardId,
     };
     for (final card in relevantCards) {
+      if (clearedSinceStart(card)) continue;
       if (conversationForCard(card) case final chat?) {
         await _ensureConversationHistory(chat.id);
+        if (_disposed || clearedSinceStart(card)) continue;
         // A detached job can complete long after its owner scrolled out of
         // the resident page. Do not acknowledge it as missing on that basis.
         final jobs = {
           for (final job in activeJobs)
             if (job.isRunning && job.cardId == card) ?job.replyTurnId,
         };
-        while (!_disposed && _prefixes.containsKey(chat.id)) {
+        while (!_disposed &&
+            !clearedSinceStart(card) &&
+            _prefixes.containsKey(chat.id)) {
           final rows = _messagesByConversation[chat.id]!;
           if (!events.any(
                 (e) => e.cardId == card && _missingDetachedOwner(e),
@@ -281,7 +290,9 @@ extension _LunaBackgroundSync on LunaChatEngine {
           }
           await _loadOlder(chat.id);
         }
-        if (!_disposed && _prefixes.containsKey(chat.id)) {
+        if (!_disposed &&
+            !clearedSinceStart(card) &&
+            _prefixes.containsKey(chat.id)) {
           await _resolveReplyQuotes(chat.id, {
             for (final e in events)
               if (e.cardId == card && e.kind != 'group_proactive') ...[
@@ -306,6 +317,10 @@ extension _LunaBackgroundSync on LunaChatEngine {
         (groupEvents[event.conversationId] ??= {})[event.eventId] = event;
         continue;
       }
+      if (clearedSinceStart(event.cardId)) {
+        ackIds.add(event.eventId);
+        continue;
+      }
       // The native worker replaces its sprite with an animated GIF before
       // telling Flutter the job is complete.
       final missingOwner = _missingDetachedOwner(event);
@@ -323,6 +338,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
             event.kind != 'short_followup') {
           bool current() =>
               !_disposed &&
+              !clearedSinceStart(event.cardId) &&
               !_missingDetachedOwner(event) &&
               !_mergedInboxSet.contains(event.eventId);
           voice = await LunaVoice.render(
@@ -332,6 +348,10 @@ extension _LunaBackgroundSync on LunaChatEngine {
             event.aiSegments.first,
             current: current,
           );
+          if (clearedSinceStart(event.cardId)) {
+            ackIds.add(event.eventId);
+            continue;
+          }
           if (!current()) continue;
           if (voice == null && _foreground && _openCardId == event.cardId) {
             onToast?.call('语音合成失败，已保留原文', isError: true);
@@ -395,13 +415,10 @@ extension _LunaBackgroundSync on LunaChatEngine {
   }
 
   Future<List<LunaNativeDetachedJob>> _fetchActiveDetachedJobs() async {
-    final (bridgeJobs, rustJobs) = await (
-      LunaBackgroundBridge.listActiveDetachedJobs(),
-      LunaRustBridge.listRustActiveDetachedJobs(),
-    ).wait;
-    return {
+    final rustJobs = await LunaRustBridge.listRustActiveDetachedJobs();
+    return [
       for (final r in rustJobs)
-        r.jobId: LunaNativeDetachedJob(
+        LunaNativeDetachedJob(
           jobId: r.jobId,
           status: r.status,
           kind: r.kind,
@@ -411,8 +428,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
           error: r.errorMessage,
           createdAtMs: r.createdAtMs.toInt(),
         ),
-      for (final b in bridgeJobs) b.jobId: b,
-    }.values.toList(growable: false);
+    ];
   }
 
   bool _reconcileRunningDetachedJobs(
@@ -485,7 +501,6 @@ extension _LunaBackgroundSync on LunaChatEngine {
       final messages = _messagesByConversation[conv.id];
       if (messages == null) continue;
       final deferred = LunaChatStorage.deferredReplyMessages(messages);
-      if (deferred.isEmpty) continue;
       final session = _replySession(
         conv.characterCardIdOr(LunaRustBridge.defaultCharacterCardId),
       );
@@ -495,11 +510,19 @@ extension _LunaBackgroundSync on LunaChatEngine {
         ...session.queue.map((turn) => turn.id),
         ...session.inboxQueue.map((turn) => turn.id),
       };
-      final recovered = deferred
-          .map((m) => m.replyTurnId!)
-          .toSet()
-          .difference(queued);
-      if (recovered.isEmpty) continue;
+      final deferredTurns = deferred.map((m) => m.replyTurnId!).toSet();
+      final recovered = deferredTurns.difference(queued);
+      final orphanAiTurns = {
+        for (final m in messages)
+          if (!m.isUser &&
+              !m.replyDeferred &&
+              m.replyTurnId != null &&
+              !deferredTurns.contains(m.replyTurnId) &&
+              !queued.contains(m.replyTurnId))
+            m.replyTurnId!,
+      };
+      if (recovered.isEmpty && orphanAiTurns.isEmpty) continue;
+      final affectedOrphans = <String>{...orphanAiTurns};
       _stageChatMessages(conv.id, [
         for (final m in messages)
           if (m.replyDeferred && m.deliveryTiming == null)
@@ -516,6 +539,14 @@ extension _LunaBackgroundSync on LunaChatEngine {
               replyState: LunaReplyState.pending,
               replyTurnId: m.replyGroupId,
             )
+          else if (affectedOrphans.contains(m.replyTurnId) ||
+              (m.isUser &&
+                  m.replyState == LunaReplyState.failed &&
+                  affectedOrphans.contains(m.replyGroupId)))
+            m.copyWith(
+              completeReply: true,
+              replyGroupId: m.replyTurnId ?? m.replyGroupId,
+            )
           else
             m,
       ]);
@@ -530,7 +561,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
           )..stagedFromInbox = true,
         );
       }
-      _drainReplyQueue(session);
+      if (recovered.isNotEmpty) _drainReplyQueue(session);
     }
     if (_pendingHistoryEdits.isNotEmpty) unawaited(_persistChatChanges());
   }
@@ -621,8 +652,36 @@ extension _LunaBackgroundSync on LunaChatEngine {
     if (localTurn?.stagedFromInbox == true) return false;
     if (current.any((m) => !m.isUser && m.replyGroupId == groupId)) {
       // A restarted engine may already own this event's deferred bubbles.
-      for (final staged in [?session.activeInbox, ...session.inboxQueue]) {
-        if (staged.id == groupId) staged.inboxEventId = event.eventId;
+      final queued = [?session.active, ?session.activeInbox, ...session.queue, ...session.inboxQueue];
+      var foundQueued = false;
+      for (final staged in queued) {
+        if (staged.id == groupId) {
+          staged.inboxEventId = event.eventId;
+          foundQueued = true;
+        }
+      }
+      final hasDeferred = current.any(
+        (m) => m.replyTurnId == groupId && m.replyDeferred,
+      );
+      if (!foundQueued && !hasDeferred) {
+        var healed = false;
+        for (var i = 0; i < current.length; i++) {
+          final m = current[i];
+          if (m.replyTurnId == groupId ||
+              (m.isUser &&
+                  m.replyState == LunaReplyState.failed &&
+                  m.replyGroupId == groupId)) {
+            current[i] = m.copyWith(
+              completeReply: true,
+              replyGroupId: groupId,
+            );
+            healed = true;
+          }
+        }
+        if (healed) {
+          _stageChatMessages(convId, current);
+          return true;
+        }
       }
       return false;
     }
@@ -665,17 +724,23 @@ extension _LunaBackgroundSync on LunaChatEngine {
     }
 
     if (!event.ok) {
+      var changed = false;
       if (owner >= 0) {
         for (final (i, message) in current.indexed) {
           if (message.isUser &&
-              (i == owner || message.replyTurnId == groupId)) {
+              (i == owner ||
+                  message.replyTurnId == groupId ||
+                  (message.replyState != null &&
+                      message.replyGroupId == groupId))) {
             current[i] = message.markReplyFailed();
+            changed = true;
           }
         }
-        _stageChatMessages(convId, current);
+        if (changed) _stageChatMessages(convId, current);
       }
       if (localTurn != null) {
         localTurn.stagedFromInbox = true;
+        localTurn.failureDetail = event.errorMessage;
         localTurn.detachedErrorEvent = event.kind == 'detached_image'
             ? LunaEvent.imageFailed
             : LunaDiagnostics.chatFailureFor(0, event.errorMessage);
@@ -683,7 +748,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
       } else if (event.kind == 'detached_image') {
         LunaDiagnostics.record(LunaEvent.imageFailed);
       }
-      return owner >= 0;
+      return changed;
     }
 
     final LunaPickedPhoto? photo = switch (event.generatedImagePath) {
@@ -828,7 +893,18 @@ extension _LunaBackgroundSync on LunaChatEngine {
       );
     }
     if (owner >= 0) {
-      current[owner] = current[owner].copyWith(replyTurnId: groupId);
+      for (final (i, message) in current.indexed) {
+        if (message.isUser &&
+            (i == owner ||
+                message.replyTurnId == groupId ||
+                (message.replyState != null &&
+                    message.replyGroupId == groupId))) {
+          current[i] = message.copyWith(
+            replyTurnId: groupId,
+            replyState: LunaReplyState.pending,
+          );
+        }
+      }
       current.insertAll(owner + 1, bubbles);
     } else {
       current.addAll(bubbles);
