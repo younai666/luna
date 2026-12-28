@@ -299,7 +299,92 @@ where
     let mut awaiting_weather_after_text_recall = false;
     let mut round = 0;
 
-    while round <= MAX_TOOL_ROUNDS {
+    enum PlannedCall {
+        Immediate(String),
+        Web {
+            target: SearchTarget,
+            register_refs: bool,
+            is_trends: bool,
+            is_read: bool,
+        },
+        Memory(MemorySearch),
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plan_single_tool(
+        call: &protocol::NativeToolCall,
+        tool_set: protocol::ToolSet,
+        has_local_search: bool,
+        memory_used: usize,
+        memory_taint: &search_grounding::MemoryTaintContext,
+        discovered_refs: &DiscoveredRefs,
+        authorize_web_tool: &mut impl FnMut(&serde_json::Value, &search_grounding::MemoryTaintContext) -> ToolDecision,
+        authorize_url_tool: &impl Fn(&serde_json::Value, &DiscoveredRefs) -> ToolDecision,
+        authorize_trends_tool: &impl Fn(&serde_json::Value) -> ToolDecision,
+    ) -> PlannedCall {
+        if !call.arguments.is_object() {
+            return PlannedCall::Immediate(
+                "工具参数不是合法的 JSON 对象，请检查引号与括号后重试。".to_owned(),
+            );
+        }
+        match call.name.as_str() {
+            "web_search" => match authorize_web_tool(&call.arguments, memory_taint) {
+                ToolDecision::Run(target) => PlannedCall::Web {
+                    target,
+                    register_refs: true,
+                    is_trends: false,
+                    is_read: false,
+                },
+                ToolDecision::Blocked(reason) => {
+                    PlannedCall::Immediate(format!("搜索未执行：{reason}"))
+                }
+            },
+            "web_trends" => match authorize_trends_tool(&call.arguments) {
+                ToolDecision::Run(target) => PlannedCall::Web {
+                    target,
+                    register_refs: true,
+                    is_trends: true,
+                    is_read: false,
+                },
+                ToolDecision::Blocked(reason) => {
+                    PlannedCall::Immediate(format!("热榜未执行：{reason}"))
+                }
+            },
+            "read_url" => match authorize_url_tool(&call.arguments, discovered_refs) {
+                ToolDecision::Run(target) => PlannedCall::Web {
+                    target,
+                    register_refs: false,
+                    is_trends: false,
+                    is_read: true,
+                },
+                ToolDecision::Blocked(reason) => {
+                    PlannedCall::Immediate(format!("网页读取未执行：{reason}"))
+                }
+            },
+            "memory_search" => {
+                if !tool_set.allows_memory() {
+                    PlannedCall::Immediate("当前会话不支持检索私聊本地记忆。".to_owned())
+                } else if memory_used >= MAX_MEMORY_CALLS {
+                    PlannedCall::Immediate(
+                        "本轮已查过本地记忆，请直接按已有原话接话或坦承一时想不起来。".to_owned(),
+                    )
+                } else if has_local_search {
+                    match parse_memory_search_tool_args(&call.arguments) {
+                        Some(query) => PlannedCall::Memory(query),
+                        None => PlannedCall::Immediate(
+                            "检索参数无效，请提供关键词、YYYY-MM-DD 日期、mode 或 around_ref。"
+                                .to_owned(),
+                        ),
+                    }
+                } else {
+                    PlannedCall::Immediate("本地记忆检索当前不可用。".to_owned())
+                }
+            }
+            _ => PlannedCall::Immediate("不支持该工具，请直接用自然语言回应用户。".to_owned()),
+        }
+    }
+
+    loop {
         let budget_exhausted =
             round > 0 && loop_started.elapsed() >= TOOL_WALL_CLOCK_BUDGET;
         let (active_tools, tool_choice) = if text_tool_recovered
@@ -362,95 +447,75 @@ where
             let mut memory_results = Vec::new();
             let mut ran_web_search = false;
             for call in recovered_calls.into_iter().take(MAX_TOOL_CALLS_PER_ROUND) {
-                if !call.arguments.is_object() {
-                    let msg = "工具参数不是合法的 JSON 对象，请检查引号与括号后重试。".to_owned();
-                    if call.name == "memory_search" {
-                        memory_results.push(msg);
-                    } else {
-                        web_results.push(msg);
+                let is_memory = call.name == "memory_search";
+                let planned = plan_single_tool(
+                    &call,
+                    tool_set,
+                    local_search.is_some(),
+                    memory_search_calls,
+                    &memory_taint,
+                    &discovered_refs,
+                    &mut authorize_web_tool,
+                    &authorize_url_tool,
+                    &authorize_trends_tool,
+                );
+                match planned {
+                    PlannedCall::Immediate(msg) => {
+                        if is_memory {
+                            memory_results.push(msg);
+                        } else if matches!(
+                            call.name.as_str(),
+                            "web_search" | "web_trends" | "read_url"
+                        ) {
+                            web_results.push(msg);
+                        }
                     }
-                    continue;
-                }
-                match call.name.as_str() {
-                    "web_search" => match authorize_web_tool(&call.arguments, &memory_taint) {
-                        ToolDecision::Run(target) => {
+                    PlannedCall::Web {
+                        target,
+                        is_trends,
+                        is_read,
+                        ..
+                    } => {
+                        if !is_trends && !is_read {
                             ran_web_search = true;
-                            let hits = search(target.clone()).await;
-                            let content = if hits.is_empty() {
-                                "未检索到可靠公开结果。请直接用自己的话自然说明未能核实，不要编造事实或来源。".to_owned()
-                            } else {
-                                used_web_search = true;
-                                let query = match &target {
-                                    SearchTarget::Query(q) => Some(q),
-                                    _ => None,
-                                };
-                                format_silent_search_context(target.label(), query, &hits)
-                            };
-                            web_results.push(content);
                         }
-                        ToolDecision::Blocked(reason) => {
-                            web_results.push(format!("搜索未执行：{reason}"));
-                        }
-                    },
-                    "web_trends" => match authorize_trends_tool(&call.arguments) {
-                        ToolDecision::Run(target) => {
-                            let hits = search(target.clone()).await;
-                            let content = if hits.is_empty() {
+                        let hits = search(target.clone()).await;
+                        let content = if hits.is_empty() {
+                            if is_trends {
                                 "未能获取当前热榜，请直接说明暂未拉取到最新榜单，不要编造。".to_owned()
-                            } else {
-                                used_web_search = true;
-                                format_silent_search_context(target.label(), None, &hits)
-                            };
-                            web_results.push(content);
-                        }
-                        ToolDecision::Blocked(reason) => {
-                            web_results.push(format!("热榜未执行：{reason}"));
-                        }
-                    },
-                    "read_url" => match authorize_url_tool(&call.arguments, &discovered_refs) {
-                        ToolDecision::Run(target) => {
-                            let hits = search(target.clone()).await;
-                            let content = if hits.is_empty() {
+                            } else if is_read {
                                 "未能读取该网页的有效正文摘录，请直接说明无法读取，不要猜测网页内容。".to_owned()
                             } else {
-                                used_web_search = true;
-                                format_silent_search_context(target.label(), None, &hits)
-                            };
-                            web_results.push(content);
-                        }
-                        ToolDecision::Blocked(reason) => {
-                            web_results.push(format!("网页读取未执行：{reason}"));
-                        }
-                    },
-                    "memory_search" => {
-                        let content = if !tool_set.allows_memory() {
-                            "当前会话不支持检索私聊本地记忆。".to_owned()
-                        } else if memory_search_calls >= MAX_MEMORY_CALLS {
-                            "本轮已查过本地记忆，请直接按已有原话接话或坦承一时想不起来。".to_owned()
-                        } else if let Some(ref run_local) = local_search {
-                            memory_search_calls += 1;
-                            memory_taint.tainted = true;
-                            match parse_memory_search_tool_args(&call.arguments) {
-                                Some(query) => match run_local(query).await {
-                                    Some(lines) if !lines.is_empty() => {
-                                        memory_taint.memory_lines.extend(lines.iter().cloned());
-                                        serde_json::json!({
-                                            "matched_lines": lines,
-                                            "guidance": "按能对上的原话自然接话，不复述标签或坐标。"
-                                        })
-                                        .to_string()
-                                    }
-                                    Some(_) => "本地记忆中未找到对应原话，请坦承一时想不起来，不要编造。".to_owned(),
-                                    None => "本地记忆暂时读取失败，请坦承一时想不起来，不要编造。".to_owned(),
-                                },
-                                None => "检索参数无效，请提供关键词、YYYY-MM-DD 日期、mode 或 around_ref。".to_owned(),
+                                "未检索到可靠公开结果。请直接用自己的话自然说明未能核实，不要编造事实或来源。".to_owned()
                             }
                         } else {
-                            "本地记忆检索当前不可用。".to_owned()
+                            used_web_search = true;
+                            let query = match &target {
+                                SearchTarget::Query(q) => Some(q),
+                                _ => None,
+                            };
+                            format_silent_search_context(target.label(), query, &hits)
+                        };
+                        web_results.push(content);
+                    }
+                    PlannedCall::Memory(query) => {
+                        memory_search_calls += 1;
+                        memory_taint.tainted = true;
+                        let run_local = local_search.as_ref().expect("checked local_search");
+                        let content = match run_local(query).await {
+                            Some(lines) if !lines.is_empty() => {
+                                memory_taint.memory_lines.extend(lines.iter().cloned());
+                                serde_json::json!({
+                                    "matched_lines": lines,
+                                    "guidance": "按能对上的原话自然接话，不复述标签或坐标。"
+                                })
+                                .to_string()
+                            }
+                            Some(_) => "本地记忆中未找到对应原话，请坦承一时想不起来，不要编造。".to_owned(),
+                            None => "本地记忆暂时读取失败，请坦承一时想不起来，不要编造。".to_owned(),
                         };
                         memory_results.push(content);
                     }
-                    _ => {}
                 }
             }
             if !web_results.is_empty() {
@@ -492,11 +557,6 @@ where
                 .raw_assistant_turn
                 .unwrap_or_else(|| serde_json::json!({"role":"assistant","content":turn.text}));
             // Phase 1: authorize up to MAX_TOOL_CALLS_PER_ROUND calls synchronously against prior-round taint & refs.
-            enum PlannedCall {
-                Immediate(String),
-                Web { target: SearchTarget, register_refs: bool, is_trends: bool, is_read: bool },
-                Memory(MemorySearch),
-            }
             let mut planned: Vec<(protocol::NativeToolCall, PlannedCall)> = Vec::new();
             let mut round_mem_reserved = 0usize;
             for (idx, call) in turn.tool_calls.into_iter().enumerate() {
@@ -504,67 +564,22 @@ where
                     PlannedCall::Immediate(format!(
                         "单轮工具调用已达上限（{MAX_TOOL_CALLS_PER_ROUND}次），本条未执行。"
                     ))
-                } else if !call.arguments.is_object() {
-                    PlannedCall::Immediate(
-                        "工具参数不是合法的 JSON 对象，请检查引号与括号后重试。".to_owned(),
-                    )
                 } else {
-                    match call.name.as_str() {
-                        "web_search" => match authorize_web_tool(&call.arguments, &memory_taint) {
-                            ToolDecision::Run(target) => PlannedCall::Web {
-                                target,
-                                register_refs: true,
-                                is_trends: false,
-                                is_read: false,
-                            },
-                            ToolDecision::Blocked(reason) => {
-                                PlannedCall::Immediate(format!("搜索未执行：{reason}"))
-                            }
-                        },
-                        "web_trends" => match authorize_trends_tool(&call.arguments) {
-                            ToolDecision::Run(target) => PlannedCall::Web {
-                                target,
-                                register_refs: true,
-                                is_trends: true,
-                                is_read: false,
-                            },
-                            ToolDecision::Blocked(reason) => {
-                                PlannedCall::Immediate(format!("热榜未执行：{reason}"))
-                            }
-                        },
-                        "read_url" => match authorize_url_tool(&call.arguments, &discovered_refs) {
-                            ToolDecision::Run(target) => PlannedCall::Web {
-                                target,
-                                register_refs: false,
-                                is_trends: false,
-                                is_read: true,
-                            },
-                            ToolDecision::Blocked(reason) => {
-                                PlannedCall::Immediate(format!("网页读取未执行：{reason}"))
-                            }
-                        },
-                        "memory_search" => {
-                            if !tool_set.allows_memory() {
-                                PlannedCall::Immediate("当前会话不支持检索私聊本地记忆。".to_owned())
-                            } else if memory_search_calls + round_mem_reserved >= MAX_MEMORY_CALLS {
-                                PlannedCall::Immediate("本轮已查过本地记忆，请直接按已有原话接话或坦承一时想不起来。".to_owned())
-                            } else if local_search.is_some() {
-                                match parse_memory_search_tool_args(&call.arguments) {
-                                    Some(query) => {
-                                        round_mem_reserved += 1;
-                                        PlannedCall::Memory(query)
-                                    }
-                                    None => PlannedCall::Immediate(
-                                        "检索参数无效，请提供关键词、YYYY-MM-DD 日期、mode 或 around_ref。"
-                                            .to_owned(),
-                                    ),
-                                }
-                            } else {
-                                PlannedCall::Immediate("本地记忆检索当前不可用。".to_owned())
-                            }
-                        }
-                        _ => PlannedCall::Immediate("不支持该工具，请直接用自然语言回应用户。".to_owned()),
+                    let plan = plan_single_tool(
+                        &call,
+                        tool_set,
+                        local_search.is_some(),
+                        memory_search_calls + round_mem_reserved,
+                        &memory_taint,
+                        &discovered_refs,
+                        &mut authorize_web_tool,
+                        &authorize_url_tool,
+                        &authorize_trends_tool,
+                    );
+                    if matches!(plan, PlannedCall::Memory(_)) {
+                        round_mem_reserved += 1;
                     }
+                    plan
                 };
                 planned.push((call, action));
             }
@@ -861,13 +876,6 @@ where
         }
         return (Ok((status, turn.text, usage)), used_web_search);
     }
-
-    // Unreachable while the final round enforces ToolChoice::None and skips tool execution;
-    // retained as an exhaustive fallback if MAX_TOOL_ROUNDS changes.
-    (
-        Err((0, "工具调用轮次超出上限".into())),
-        used_web_search,
-    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

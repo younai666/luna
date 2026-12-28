@@ -11,7 +11,9 @@ use serde_json::Value;
 use super::calendar::day;
 use super::continuity::current_state;
 use super::input::{meta, prompt_text, safe_field};
-use super::recall::{group_citation, group_excerpt, source_citation, visible_note_fast, PUBLIC_DM_FACT};
+use super::recall::{
+    group_citation, group_excerpt, source_citation, visible_note_fast, PUBLIC_DM_LIVE_EVIDENCE,
+};
 use super::store::{DbResult, Memory, Store, ROW_FIELDS};
 use super::terms::{raw_query_expression, terms, Keywords};
 use super::ForgetTarget;
@@ -721,12 +723,13 @@ impl MemorySearch {
         let expression = keywords.expression();
         let mut output = Vec::new();
 
-        // Only group_lore belonging to this group
+        // Only group_lore belonging to this group (scan deeper when filtering by keywords so older lore isn't starved).
+        let lore_limit: i64 = if self.words.is_empty() { 24 } else { 256 };
         let mut lore = tx.prepare_cached(
             "SELECT lore_id, content FROM group_lore
-             WHERE group_id=?1 ORDER BY updated_at_ms DESC LIMIT 24",
+             WHERE group_id=?1 ORDER BY updated_at_ms DESC LIMIT ?2",
         )?;
-        for row in lore.query_map([group_id], |r| {
+        for row in lore.query_map(params![group_id, lore_limit], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })? {
             let (lore_id, content) = row?;
@@ -754,24 +757,28 @@ impl MemorySearch {
             .optional()?
             .unwrap_or(i64::MAX);
         if cutoff < i64::MAX && output.len() < MAX_NOTES {
-            let group_scope = format!("group:{group_id}");
             let cur = if super::pipeline::can_use_materialized_current(tx, card, before)? {
                 "m.is_current=1".to_owned()
             } else {
                 current_state(":before")
             };
+            let shared_limit: i64 = if self.words.is_empty() { 12 } else { 128 };
             let mut shared = tx.prepare_cached(&format!(
-                "SELECT m.note_id, m.group_summary FROM memories m
-                 WHERE m.card_id=:card AND m.retired=0 AND m.archived=0 AND m.is_private=0
+                "SELECT m.note_id, m.group_summary FROM note_sharing p
+                 JOIN memories m ON m.card_id=p.card_id AND m.note_id=p.note_id
+                 WHERE p.card_id=:card AND p.group_id=:group_id
+                 AND m.retired=0 AND m.archived=0 AND m.is_private=0
                  AND (m.expires_on IS NULL OR m.expires_on>=:today)
+                 AND (:from IS NULL OR m.evidence_on BETWEEN :from AND :until OR m.event_on BETWEEN :from AND :until)
                  AND m.source_at_ms>:cutoff AND m.source_at_ms<:before
-                 AND (m.source_scope<>'dm' OR {cur}) AND {PUBLIC_DM_FACT}
-                 ORDER BY m.source_at_ms DESC LIMIT 12"
+                 AND {cur} AND {PUBLIC_DM_LIVE_EVIDENCE}
+                 ORDER BY m.source_at_ms DESC LIMIT :limit"
             ))?;
             for row in shared.query_map(
                 named_params! {
-                    ":card": card, ":group_scope": group_scope, ":today": today,
-                    ":cutoff": cutoff, ":before": before,
+                    ":card": card, ":group_id": group_id, ":today": today,
+                    ":from": self.from, ":until": self.until,
+                    ":cutoff": cutoff, ":before": before, ":limit": shared_limit,
                 },
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )? {

@@ -78,26 +78,69 @@ pub(in crate::memory) fn search_moments(
     {
         return Ok(Vec::new());
     }
-    let mut stmt = db.prepare_cached(
-        "SELECT m.id, m.body, m.author=?1, m.created_ms FROM moments m
-         WHERE m.created_ms>?2 AND m.created_ms<?3 AND m.body<>''
-           AND (m.author=?1 OR (m.author='' AND EXISTS(
-               SELECT 1 FROM moment_comments c
-               WHERE c.post=m.id AND c.author=?1 AND c.created_ms<?3
-           )))
-           AND m.author NOT IN (SELECT card_id FROM muted_authors)
-         ORDER BY m.created_ms DESC, m.id DESC LIMIT 64",
-    )?;
-    let mut hits = Vec::new();
-    for row in stmt.query_map(params![card, cutoff, before_ms], |r| {
+    let min_ms = from
+        .and_then(crate::memory::calendar::day)
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .map(|dt| dt.and_utc().timestamp_millis())
+        .map(|ms| ms.max(cutoff.saturating_add(1)))
+        .unwrap_or_else(|| cutoff.saturating_add(1));
+    let max_ms = until
+        .and_then(crate::memory::calendar::day)
+        .and_then(|d| d.succ_opt())
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .map(|dt| dt.and_utc().timestamp_millis().min(before_ms))
+        .unwrap_or(before_ms);
+    if min_ms >= max_ms {
+        return Ok(Vec::new());
+    }
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, String, bool, i64)> {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, String>(1)?,
             r.get::<_, bool>(2)?,
             r.get::<_, i64>(3)?,
         ))
-    })? {
-        let (id, body, own, created_ms) = row?;
+    };
+    let rows: Vec<(i64, String, bool, i64)> = match author_only_user {
+        Some(true) => db
+            .prepare_cached(
+                "SELECT m.id, m.body, 0, m.created_ms FROM moments m
+                 WHERE m.created_ms>=?2 AND m.created_ms<?3 AND m.body<>''
+                   AND m.author='' AND EXISTS(
+                       SELECT 1 FROM moment_comments c
+                       WHERE c.post=m.id AND c.author=?1 AND c.created_ms<?4
+                   )
+                   AND m.author NOT IN (SELECT card_id FROM muted_authors)
+                 ORDER BY m.created_ms DESC, m.id DESC LIMIT 64",
+            )?
+            .query_map(params![card, min_ms, max_ms, before_ms], map_row)?
+            .collect::<Result<_, _>>()?,
+        Some(false) => db
+            .prepare_cached(
+                "SELECT m.id, m.body, 1, m.created_ms FROM moments m
+                 WHERE m.created_ms>=?2 AND m.created_ms<?3 AND m.body<>''
+                   AND m.author=?1
+                   AND m.author NOT IN (SELECT card_id FROM muted_authors)
+                 ORDER BY m.created_ms DESC, m.id DESC LIMIT 64",
+            )?
+            .query_map(params![card, min_ms, max_ms], map_row)?
+            .collect::<Result<_, _>>()?,
+        None => db
+            .prepare_cached(
+                "SELECT m.id, m.body, m.author=?1, m.created_ms FROM moments m
+                 WHERE m.created_ms>=?2 AND m.created_ms<?3 AND m.body<>''
+                   AND (m.author=?1 OR (m.author='' AND EXISTS(
+                       SELECT 1 FROM moment_comments c
+                       WHERE c.post=m.id AND c.author=?1 AND c.created_ms<?4
+                   )))
+                   AND m.author NOT IN (SELECT card_id FROM muted_authors)
+                 ORDER BY m.created_ms DESC, m.id DESC LIMIT 64",
+            )?
+            .query_map(params![card, min_ms, max_ms, before_ms], map_row)?
+            .collect::<Result<_, _>>()?,
+    };
+    let mut hits = Vec::new();
+    for (id, body, own, created_ms) in rows {
         if let Some(only_user) = author_only_user {
             if only_user == own {
                 continue;

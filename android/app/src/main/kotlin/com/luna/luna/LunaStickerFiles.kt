@@ -187,17 +187,21 @@ internal class LunaStickerFiles(private val context: Context, private val maxByt
                 decoder.setTargetSize((width * scale).roundToInt().coerceAtLeast(1), (height * scale).roundToInt().coerceAtLeast(1))
             }
         } else {
+            val orientation = LunaImageExif.readOrientation(file)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.path, bounds)
-            width = bounds.outWidth
-            height = bounds.outHeight
+            val swap = LunaImageExif.swapsAxes(orientation)
+            width = if (swap) bounds.outHeight else bounds.outWidth
+            height = if (swap) bounds.outWidth else bounds.outHeight
             if (width <= 0 || height <= 0 || (animated && maxOf(width, height) > 4096)) {
                 throw IOException("Unsupported sticker image dimensions.")
             }
             val options = BitmapFactory.Options().apply {
                 inSampleSize = Integer.highestOneBit((maxOf(width, height) / edge).coerceAtLeast(1))
             }
-            BitmapFactory.decodeFile(file.path, options) ?: throw IOException("Unable to decode sticker.")
+            val raw = BitmapFactory.decodeFile(file.path, options)
+                ?: throw IOException("Unable to decode sticker.")
+            LunaImageExif.applyOrientation(raw, orientation)
         }
         try {
             FileOutputStream(target).use { output ->

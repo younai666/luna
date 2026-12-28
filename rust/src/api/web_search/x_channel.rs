@@ -306,6 +306,15 @@ fn parse_nitter_date(raw: &str) -> Option<String> {
         .or_else(|| parsers::display_date(raw))
 }
 
+pub(super) fn is_nitter_bot_gate(html: &str) -> bool {
+    let lower = html.to_ascii_lowercase();
+    lower.contains("just a moment")
+        || lower.contains("anubis")
+        || lower.contains("/.gandalf/")
+        || lower.contains("gandalf - you shall not pass")
+        || lower.contains("you seem like a bot")
+}
+
 pub(super) async fn search_nitter_pool(
     query: &SearchQuery,
     limit: usize,
@@ -320,7 +329,7 @@ pub(super) async fn search_nitter_pool(
         let url = format!("https://{host}/search?f=tweets&q={encoded}");
         jobs.spawn(async move {
             let html = fetch_nitter_text(&url, wave_deadline).await?;
-            if html.contains("Just a moment") || html.contains("anubis") {
+            if is_nitter_bot_gate(&html) {
                 return Err(FailureKind::HardWall);
             }
             Ok(parse_nitter_search_html(&html, limit))
@@ -328,16 +337,21 @@ pub(super) async fn search_nitter_pool(
     }
     let mut combined = Vec::new();
     let mut any_ok = false;
+    let mut any_hard_wall = false;
     while let Ok(Some(res)) = tokio::time::timeout_at(wave_deadline.into(), jobs.join_next()).await
     {
-        if let Ok(Ok(hits)) = res {
-            any_ok = true;
-            if !hits.is_empty() {
-                combined.extend(hits);
-                if combined.len() >= limit {
-                    break;
+        match res {
+            Ok(Ok(hits)) => {
+                any_ok = true;
+                if !hits.is_empty() {
+                    combined.extend(hits);
+                    if combined.len() >= limit {
+                        break;
+                    }
                 }
             }
+            Ok(Err(FailureKind::HardWall)) => any_hard_wall = true,
+            _ => {}
         }
     }
     if !combined.is_empty() {
@@ -345,6 +359,8 @@ pub(super) async fn search_nitter_pool(
         Ok(combined)
     } else if any_ok {
         Ok(Vec::new())
+    } else if any_hard_wall {
+        Err(FailureKind::HardWall)
     } else {
         Err(FailureKind::SoftError)
     }
@@ -795,5 +811,15 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].url, "https://x.com/rustlang/status/1985660000000000000");
         assert!(hits[0].snippet.contains("Rust 1.99 released!"));
+    }
+
+    #[test]
+    fn detects_nitter_bot_gates() {
+        assert!(is_nitter_bot_gate("<title>Gandalf - You shall not pass!</title>"));
+        assert!(is_nitter_bot_gate(r#"<link href="/.gandalf/static/gandalf.css" />"#));
+        assert!(is_nitter_bot_gate("You seem like a bot - goodbye."));
+        assert!(is_nitter_bot_gate("<title>Just a moment...</title>"));
+        assert!(is_nitter_bot_gate("<script src='/anubis.js'></script>"));
+        assert!(!is_nitter_bot_gate("<div class=\"timeline-item\">hello</div>"));
     }
 }

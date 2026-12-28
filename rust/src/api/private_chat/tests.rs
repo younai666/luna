@@ -574,3 +574,35 @@ fn catalog_flags_orphan_delivered_ai_reply_turn_id_and_recent_completed_turns_fi
     }
     assert!(!db.catalog().unwrap().conversations[0].has_deferred_reply);
 }
+
+#[test]
+fn shared_read_pool_reuses_connections_across_internal_readers() {
+    let files = Fixture::new();
+    let db = open_private_chat_database(files.0.to_string_lossy().into_owned()).unwrap();
+    db.connection
+        .lock()
+        .unwrap()
+        .execute_batch(
+            r#"
+        INSERT INTO private_chat_conversations VALUES('chat_p','role_p','池测试',0,0,0,0);
+        INSERT INTO private_chat_messages VALUES
+          ('chat_p','u1',10,'{"id":"u1","sender":"user","text":"hello","replyToMessageId":"m0","sentAtMs":100,"replyDeferred":false}');
+    "#,
+        )
+        .unwrap();
+    assert_eq!(db.readers.lock().unwrap().len(), 1);
+    let targets = observer_reply_targets(&files.0, "chat_p", &["u1"]).unwrap();
+    assert_eq!(targets.get("u1").map(String::as_str), Some("m0"));
+    assert_eq!(db.readers.lock().unwrap().len(), 1);
+
+    let (_, turns) = recent_completed_turns(&files.0, "role_p", 0, &HashSet::new(), 8)
+        .unwrap()
+        .expect("db exists");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(db.readers.lock().unwrap().len(), 1);
+
+    drop(db);
+    // Re-removing the database file succeeds on Windows once PrivateChatDatabase drops its shared pool.
+    let db_path = files.0.join("luna_core").join("private_chat.sqlite3");
+    assert!(fs::remove_file(&db_path).is_ok());
+}

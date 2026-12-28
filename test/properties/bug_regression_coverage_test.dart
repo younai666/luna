@@ -83,6 +83,10 @@ void main() {
       await tester.pumpAndSettle();
 
       final momentsFinder = find.byType(MomentsScreen, skipOffstage: false);
+      expect(momentsFinder, findsNothing);
+      expect(api.reads, 0);
+      await tester.tap(find.byKey(LunaHomePage.tabMomentsKey));
+      await tester.pumpAndSettle();
       final initialState = tester.state(momentsFinder);
       final keys = <Key>[
         LunaHomePage.tabLunaKey,

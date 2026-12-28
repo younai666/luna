@@ -465,3 +465,89 @@ async fn deep_night_goes_quiet_and_bad_json_or_timeout_falls_back() {
     assert_eq!(fallback, timed_out);
     assert!((2..=4).contains(&fallback.speakers.len()));
 }
+
+#[tokio::test]
+async fn multi_brief_waves_keep_first_before_later_and_isolate_offline_floors() {
+    let members = members();
+    // 1. Busy/offline earlier speaker's 27s floor must NOT leak into subsequent online speakers.
+    let mut all_msg = message("all-floor", None, "我", "大家报个名看看今晚去哪吃！");
+    all_msg.is_mention_all = true;
+    let plan = select(
+        "floor-isolation",
+        &all_msg,
+        None,
+        &members,
+        810,
+        3,
+        |i| CharacterCondition {
+            availability: if i == 4 {
+                Availability::Busy
+            } else {
+                Availability::Available
+            },
+            ..CharacterCondition::default()
+        },
+        |_| true,
+    )
+    .schedule(director::DEADLINE, async |_, _| None)
+    .await;
+    let mut saw_later = false;
+    for sp in &plan.speakers {
+        if sp.wave == GroupReplyWave::Later {
+            saw_later = true;
+        } else {
+            assert!(
+                !saw_later,
+                "First-wave speaker {} appeared after Later wave: {:?}",
+                sp.card_id, plan.speakers
+            );
+        }
+    }
+    let online_later: Vec<_> = plan
+        .speakers
+        .iter()
+        .filter(|s| s.wave == GroupReplyWave::Later && s.card_id != "card_4")
+        .collect();
+    for sp in online_later {
+        assert!(
+            sp.not_before_ms < all_msg.sent_at_ms + 27_000,
+            "busy speaker 27s floor leaked into online speaker {}: {:?}",
+            sp.card_id,
+            plan.speakers
+        );
+    }
+
+    // 2. Topic::Named with 5 required pings + hot turn keeps First wave strictly before Later wave.
+    let mut named = message("named-5", None, "我", "@成员0 @成员1 @成员2 @成员3 @成员4 快来帮我看下！");
+    named.mentioned_card_ids = vec![
+        "card_0".into(),
+        "card_1".into(),
+        "card_2".into(),
+        "card_3".into(),
+        "card_4".into(),
+    ];
+    let named_plan = select(
+        "named-order",
+        &named,
+        None,
+        &members,
+        810,
+        2,
+        |_| CharacterCondition::default(),
+        |_| true,
+    )
+    .schedule(director::DEADLINE, async |_, _| None)
+    .await;
+    let mut saw_later_named = false;
+    for sp in &named_plan.speakers {
+        if sp.wave == GroupReplyWave::Later {
+            saw_later_named = true;
+        } else {
+            assert!(
+                !saw_later_named,
+                "Topic::Named First-wave speaker {} appeared after Later wave",
+                sp.card_id
+            );
+        }
+    }
+}

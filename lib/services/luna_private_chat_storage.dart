@@ -63,6 +63,8 @@ abstract final class LunaPrivateChatStorage {
   }
 
   static const pageSize = 192;
+  static const _maxFeedPages = 8;
+  static const _maxFailedGroupSteps = 32;
 
   static Future<LunaHistoryPage> loadPage(
     String id, {
@@ -73,10 +75,11 @@ abstract final class LunaPrivateChatStorage {
   }) async {
     final db = await _database;
     // A long call can fill a whole page with hidden speech. Keep older
-    // bubbles reachable even when the initial viewport cannot scroll.
+    // bubbles reachable while bounding per-load paging to avoid startup stalls.
     var cursor = _int64(previous?.before);
     final pages = <List<LunaChatMessage>>[];
     var bubbles = 0;
+    var feedPages = 0;
     do {
       final page = await db.page(
         conversationId: id,
@@ -86,19 +89,22 @@ abstract final class LunaPrivateChatStorage {
       cursor = page.nextBefore;
       final chunk = page.messages.map(_decodeMessage).toList();
       pages.add(chunk);
+      feedPages++;
       if (!forFeed) break;
       bubbles += chunk
           .where((m) => !m.isCallTranscript && !m.replyDeferred)
           .length;
-    } while (cursor != null && bubbles < 24);
+    } while (cursor != null && bubbles < 24 && feedPages < _maxFeedPages);
     final rows = pages.length == 1
         ? pages.single
         : [for (final page in pages.reversed) ...page];
-    // A retry must own the entire failed send, even at a page boundary.
+    // A retry must own the entire failed send, even at a page boundary,
+    // with a hard step cap against pathological history corruption.
     final group = rows.firstOrNull?.failedReplyGroupId;
     if (group != null) {
       final rest = <LunaChatMessage>[];
-      while (cursor != null) {
+      var steps = 0;
+      while (cursor != null && steps < _maxFailedGroupSteps) {
         final prior = await db.page(
           conversationId: id,
           before: cursor,
@@ -109,6 +115,7 @@ abstract final class LunaPrivateChatStorage {
         if (message.failedReplyGroupId != group) break;
         rest.add(message);
         cursor = prior.nextBefore;
+        steps++;
       }
       rows.insertAll(0, rest.reversed);
     }

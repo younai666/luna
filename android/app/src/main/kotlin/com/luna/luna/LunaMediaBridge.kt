@@ -685,7 +685,8 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         val longest = maxOf(options.outWidth, options.outHeight)
         options.inJustDecodeBounds = false
         options.inSampleSize = if (longest <= 4096) 1 else 2 * Integer.highestOneBit((longest - 1) / 4096)
-        val bitmap = requireNotNull(BitmapFactory.decodeFile(file.absolutePath, options))
+        val decoded = requireNotNull(BitmapFactory.decodeFile(file.absolutePath, options))
+        val bitmap = LunaImageExif.applyOrientation(decoded, LunaImageExif.readOrientation(file))
         try {
             val output = ByteArrayOutputStream()
             if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) throw IOException()
@@ -992,7 +993,11 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
     private fun encodePhotoForVision(rawPath: String, destination: File?, compactJpeg: Boolean): Map<String, Any> {
         val file = resolveVisionPhoto(rawPath)
         val bounds = visionPhotoBounds(file)
-        val longEdge = maxOf(bounds.outWidth, bounds.outHeight)
+        val orientation = LunaImageExif.readOrientation(file)
+        val swap = LunaImageExif.swapsAxes(orientation)
+        val uprightW = if (swap) bounds.outHeight else bounds.outWidth
+        val uprightH = if (swap) bounds.outWidth else bounds.outHeight
+        val longEdge = maxOf(uprightW, uprightH)
         val detectedMime = bounds.outMimeType?.lowercase(Locale.ROOT)
         val passthroughMime = when (detectedMime) {
             "image/png", "image/jpeg", "image/webp", "image/gif" -> detectedMime
@@ -1001,7 +1006,9 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         }
         // Preserve crisp lossless pixels for moderately sized PNG/JPEG/WEBP/GIF
         // (e.g. screenshots with small text), otherwise resize + JPEG-compress.
+        // Skip raw passthrough when EXIF requests rotation so VLMs see upright pixels.
         if (!compactJpeg && passthroughMime != null &&
+            !LunaImageExif.needsTransform(orientation) &&
             file.length() <= VISION_RAW_PASSTHROUGH_BYTES &&
             longEdge <= VISION_MAX_LONG_EDGE_PX
         ) {
@@ -1010,8 +1017,9 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
             }
         }
 
-        val decoded = BitmapFactory.decodeFile(file.absolutePath, visionDecodeOptions(longEdge))
+        val rawDecoded = BitmapFactory.decodeFile(file.absolutePath, visionDecodeOptions(longEdge))
             ?: throw IllegalStateException("Failed to decode image.")
+        val decoded = LunaImageExif.applyOrientation(rawDecoded, orientation)
         if (compactJpeg) return encodeVisionJpeg(decoded, destination, compact = true)
         val encoded = encodeVisionJpeg(decoded, destination).toMutableMap()
         // Screenshots may be sliced. Leave animated and other formats on the
@@ -1019,8 +1027,8 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         if (longEdge > VISION_MAX_LONG_EDGE_PX &&
             (detectedMime == "image/png" || detectedMime == "image/jpeg" || detectedMime == "image/jpg")
         ) {
-            encoded["sliceWidth"] = bounds.outWidth
-            encoded["sliceHeight"] = bounds.outHeight
+            encoded["sliceWidth"] = uprightW
+            encoded["sliceHeight"] = uprightH
         }
         return encoded
     }
@@ -1031,22 +1039,30 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
     ): List<Map<String, Any>> {
         if (count !in 2..VISION_MAX_SLICES) return emptyList()
         val file = resolveVisionPhoto(rawPath)
+        val orientation = LunaImageExif.readOrientation(file)
+        val swap = LunaImageExif.swapsAxes(orientation)
         val decoder = BitmapRegionDecoder.newInstance(file.absolutePath, false)
         try {
-            val vertical = decoder.height >= decoder.width
-            val longEdge = maxOf(decoder.width, decoder.height)
-            val shortEdge = minOf(decoder.width, decoder.height)
+            val rawW = decoder.width
+            val rawH = decoder.height
+            val uprightW = if (swap) rawH else rawW
+            val uprightH = if (swap) rawW else rawH
+            val vertical = uprightH >= uprightW
+            val longEdge = maxOf(uprightW, uprightH)
+            val shortEdge = minOf(uprightW, uprightH)
             val overlap = VISION_SLICE_OVERLAP_PX / 2
             return List(count) { index ->
                 val start = (longEdge.toLong() * index / count).toInt() -
                     if (index == 0) 0 else overlap
                 val end = (longEdge.toLong() * (index + 1) / count).toInt() +
                     if (index == count - 1) 0 else overlap
-                val region = if (vertical) Rect(0, start, shortEdge, end)
+                val uprightRegion = if (vertical) Rect(0, start, shortEdge, end)
                     else Rect(start, 0, end, shortEdge)
-                val decoded = decoder.decodeRegion(
-                    region, visionDecodeOptions(maxOf(region.width(), region.height()))
+                val rawRegion = LunaImageExif.toRawRegion(uprightRegion, rawW, rawH, orientation)
+                val rawSlice = decoder.decodeRegion(
+                    rawRegion, visionDecodeOptions(maxOf(rawRegion.width(), rawRegion.height()))
                 ) ?: throw IllegalStateException("Failed to decode photo slice.")
+                val decoded = LunaImageExif.applyOrientation(rawSlice, orientation)
                 encodeVisionJpeg(decoded, destination)
             }
         } finally {

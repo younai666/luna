@@ -450,7 +450,6 @@ pub fn load_group_memory(group_id: String) -> Result<GroupMemoryVaultDto, String
                 })?;
                 rows.collect::<Result<Vec<_>, _>>()?
             };
-            let group_scope = format!("group:{group_id}");
             let before = now_ms().saturating_add(1);
             let today = crate::memory::calendar::utc_day(now_ms())
                 .unwrap_or_else(|| "9999-12-31".into());
@@ -488,13 +487,11 @@ pub fn load_group_memory(group_id: String) -> Result<GroupMemoryVaultDto, String
                                          WHERE f.conversation_id=e.conversation_id AND f.message_id=e.message_id)
                            )
                        )
-                       AND 'group:'||p.group_id=:group_scope
                      ORDER BY m.evidence_on DESC, m.updated_at_ms DESC",
                 )?;
                 let rows = stmt.query_map(
                     named_params! {
                         ":group_id": &group_id,
-                        ":group_scope": &group_scope,
                         ":before": before,
                         ":today": &today,
                     },

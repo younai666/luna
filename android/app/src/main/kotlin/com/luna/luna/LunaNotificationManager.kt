@@ -540,7 +540,8 @@ internal object LunaNotificationManager {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
+            val rawDecoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
+            val decoded = LunaImageExif.applyOrientation(rawDecoded, LunaImageExif.readOrientation(file))
             val circular = try {
                 toCircularBitmap(decoded, AVATAR_SIZE_PX)
             } finally {

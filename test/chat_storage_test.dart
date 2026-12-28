@@ -225,4 +225,127 @@ void main() {
       expect(restored.reactionEmoji, '🥰');
     },
   );
+
+  test(
+    'deferred startup recovery stays bounded to the tail page and caps backward scans',
+    () async {
+      final db = privateChatFixture(storage.path);
+      final oldMessages = List<LunaChatMessage>.generate(
+        500,
+        (i) => LunaChatMessage(
+          id: 'm_$i',
+          sender: i.isEven ? LunaMessageSender.user : LunaMessageSender.ai,
+          text: '历史消息 $i',
+          sentAtMs: 1000 + i * 100,
+        ),
+      );
+      oldMessages.add(
+        const LunaChatMessage(
+          id: 'ai_orphan',
+          sender: LunaMessageSender.ai,
+          text: '尾窗孤儿回复',
+          sentAtMs: 999999,
+          replyTurnId: 'turn_orphan',
+          replyDeferred: false,
+        ),
+      );
+      final snapshot = LunaChatHistorySnapshot(
+        conversations: const [
+          LunaConversationSummary(
+            id: 'chat_big',
+            title: '大历史',
+            characterCardId: 'luna_default',
+          ),
+        ],
+        messagesByConversation: {'chat_big': oldMessages},
+        activeConversationId: 'chat_big',
+        conversationSeq: 1,
+        messageSeq: 501,
+      );
+      expect(await seedPrivateHistory(snapshot), isTrue);
+      db.pageReads.clear();
+
+      final chat = LunaChatEngine();
+      addTearDown(chat.dispose);
+      await chat.waitForHistoryReady();
+
+      // Startup recovery must read only a single 192-row tail page (not full history).
+      expect(db.pageReads.length, 1);
+      final loaded = chat.visibleMessagesForCard('luna_default');
+      expect(loaded.length, LunaPrivateChatStorage.pageSize);
+      expect(loaded.last.id, 'ai_orphan');
+      expect(loaded.last.replyTurnId, isNull);
+    },
+  );
+
+  test(
+    'loadPage caps extreme call-transcript runs and batches failed reply groups',
+    () async {
+      final db = privateChatFixture(storage.path);
+      // 2000 call-transcript rows with no regular bubbles would otherwise loop 11+ pages.
+      final transcriptRun = List<LunaChatMessage>.generate(
+        2000,
+        (i) => LunaChatMessage(
+          id: 'call_u_$i',
+          sender: LunaMessageSender.user,
+          text: '通话语音 $i',
+          callId: 'call_1',
+          sentAtMs: 1000 + i,
+        ),
+      );
+      expect(
+        await seedPrivateHistory(
+          LunaChatHistorySnapshot(
+            conversations: const [
+              LunaConversationSummary(id: 'chat_call', title: '长通话'),
+            ],
+            messagesByConversation: {'chat_call': transcriptRun},
+            activeConversationId: 'chat_call',
+            conversationSeq: 1,
+            messageSeq: 2000,
+          ),
+        ),
+        isTrue,
+      );
+      db.pageReads.clear();
+      final feedPage = await LunaPrivateChatStorage.loadPage(
+        'chat_call',
+        forFeed: true,
+      );
+      expect(db.pageReads.length, 8);
+      expect(feedPage.prefix, isNotNull);
+
+      // Extreme failed send run across page boundary is hard-capped at 32 backward steps.
+      final failedSplit = List<LunaChatMessage>.generate(
+        250,
+        (i) => LunaChatMessage(
+          id: 'f_$i',
+          sender: LunaMessageSender.user,
+          text: '失败消息 $i',
+          sentAtMs: 1000 + i,
+          replyGroupId: i >= 10 && i < 65 ? 'grp_split' : null,
+          replyState: i >= 10 && i < 65 ? LunaReplyState.failed : null,
+        ),
+      );
+      expect(
+        await seedPrivateHistory(
+          LunaChatHistorySnapshot(
+            conversations: const [
+              LunaConversationSummary(id: 'chat_fail', title: '合发失败'),
+            ],
+            messagesByConversation: {'chat_fail': failedSplit},
+            activeConversationId: 'chat_fail',
+            conversationSeq: 1,
+            messageSeq: 250,
+          ),
+        ),
+        isTrue,
+      );
+      db.pageReads.clear();
+      final failPage = await LunaPrivateChatStorage.loadPage('chat_fail');
+      // 1 tail page (192 rows) + capped 32 steps = 33 total reads (not 49).
+      expect(db.pageReads.length, 33);
+      expect(failPage.messages.length, 192 + 32);
+    },
+  );
 }

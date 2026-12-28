@@ -189,7 +189,7 @@ void main() {
     expect(find.text('分享第一条动态'), findsOneWidget);
   });
 
-  testWidgets('Moments retains its timeline throughout tab transitions', (
+  testWidgets('Moments lazy-mounts on first visit and retains its timeline throughout tab transitions', (
     tester,
   ) async {
     final api = _MomentsApi();
@@ -197,9 +197,19 @@ void main() {
     await tester.pumpWidget(_wrap(const LunaHomePage()));
     await tester.pumpAndSettle();
     final feed = find.byType(MomentsScreen, skipOffstage: false);
+    // Cold start does not mount Moments or query SQLite before tab 2 is visited.
+    expect(feed, findsNothing);
+    expect(api.requests, isEmpty);
+
+    await tester.tap(find.byKey(LunaHomePage.tabMomentsKey));
+    await tester.pump();
+    expect(find.text('分享第一条动态'), findsNothing);
+    await tester.pumpAndSettle();
     final state = tester.state(feed);
+    expect(find.text('动态8'), findsOneWidget);
+    expect(find.text('小满'), findsNWidgets(2));
+
     for (final key in [
-      LunaHomePage.tabMomentsKey,
       LunaHomePage.tabLunaKey,
       LunaHomePage.tabMomentsKey,
       LunaHomePage.tabMeKey,

@@ -743,8 +743,7 @@ impl<'a> Preselection<'a> {
                         if let Some(index) = late {
                             add(&mut choices, index, true);
                         }
-                    }
-                    if topic == Topic::Daily
+                    } else if topic == Topic::Daily
                         && online_addressed.is_empty()
                         && !restrained
                         && choices.len() == 2
@@ -782,6 +781,29 @@ impl<'a> Preselection<'a> {
             choices.push(choice);
             index
         });
+        // Stable-partition First-wave speakers before Later-wave speakers so
+        // Topic::Named addressed/image leads never land after late brief speakers,
+        // while keeping `late_lurker` last within the Later wave.
+        let is_later_choice = |choice: &Choice| -> bool {
+            let candidate = &self.candidates[choice.index];
+            late_lurker == Some(choice.index)
+                || choice.brief
+                    && (topic == Topic::Everyone
+                        || (topic == Topic::Named && candidate.required)
+                        || (topic == Topic::Hot && late == Some(choice.index)))
+        };
+        let mut first_choices = Vec::with_capacity(choices.len());
+        let mut later_choices = Vec::new();
+        for choice in choices {
+            if is_later_choice(&choice) {
+                later_choices.push(choice);
+            } else {
+                first_choices.push(choice);
+            }
+        }
+        first_choices.extend(later_choices);
+        let choices = first_choices;
+
         let mut reactions = Vec::new();
         if !(closing && (self.night || !choices.is_empty())) {
             let limit = if closing { 1 } else { 4 };
@@ -805,17 +827,16 @@ impl<'a> Preselection<'a> {
         let mut speakers: Vec<GroupSpeakerPlanDto> = Vec::new();
         let mut hops = 0;
         let mut angles = HashSet::new();
-        let mut delay: i64 = 0;
+        // Track online wave stagger separately from per-speaker offline/busy floors so
+        // one busy speaker's 27s floor never leaks into a subsequent online speaker.
+        let mut first_delay: i64 = 0;
+        let mut later_delay: i64 = 0;
         let separate_leads = topic == Topic::Everyone || visual(self.context.user)
             || topic == Topic::Hot && choices.iter().filter(|choice| !choice.brief).count() >= 3;
         for (i, choice) in choices.iter().enumerate() {
             let candidate = &self.candidates[choice.index];
             let peer_exchange = (self.hot || topic == Topic::Hot) && !candidate.required;
-            let late = late_lurker == Some(choice.index)
-                || choice.brief
-                    && (topic == Topic::Everyone
-                        || (topic == Topic::Named && candidate.required && i >= 4)
-                        || (topic == Topic::Hot && late == Some(choice.index)));
+            let is_late = is_later_choice(choice);
             let planned = visible.and_then(|proposal| {
                 proposal.speakers.iter().find(|item| item.index() == Some(choice.index))
             });
@@ -827,7 +848,7 @@ impl<'a> Preselection<'a> {
             if after.is_none()
                 && i > 0
                 && (!separate_leads || i >= 2)
-                && !late
+                && !is_late
                 && (choice.brief || peer_exchange)
             {
                 after = Some(choices[i - 1].index);
@@ -840,25 +861,33 @@ impl<'a> Preselection<'a> {
                     hops += 1;
                     self.candidates[index].member.card_id.clone()
                 });
-            if i > 0 {
-                let base = if dependency.is_some() { 750 } else if choice.brief { 1_650 } else { 1_150 };
-                delay += base + (hash((self.draw, i)) % 650) as i64;
-            }
-            delay += match candidate.condition.energy {
+            let energy_delay = match candidate.condition.energy {
                 Energy::Low => 650,
                 Energy::Normal => 200,
                 Energy::High => 0,
             };
-            if late {
-                delay = delay.max(12_000);
-            }
+            let stagger = if i > 0 {
+                let base = if dependency.is_some() { 750 } else if choice.brief { 1_650 } else { 1_150 };
+                base + (hash((self.draw, i)) % 650) as i64
+            } else {
+                0
+            };
+            let base_delay = if is_late {
+                later_delay = later_delay.max(first_delay) + stagger + energy_delay;
+                later_delay = later_delay.max(12_000);
+                later_delay
+            } else {
+                first_delay += stagger + energy_delay;
+                first_delay
+            };
+            let mut speaker_delay = base_delay;
             if !candidate.online() {
-                let wait = match (late, candidate.awake || candidate.required) {
+                let wait = match (is_late, candidate.awake || candidate.required) {
                     (true, _) => 27_000,
                     (false, true) => 7_000,
                     (false, false) => 12_000,
                 };
-                delay = delay.max(wait);
+                speaker_delay = speaker_delay.max(wait);
             }
             let default_intent = if candidate.required {
                 "点名或引用指向你，回答这句。"
@@ -882,12 +911,12 @@ impl<'a> Preselection<'a> {
             speakers.push(GroupSpeakerPlanDto {
                 card_id: candidate.member.card_id.clone(),
                 after_card_id: dependency,
-                wave: if late {
+                wave: if is_late {
                     GroupReplyWave::Later
                 } else {
                     GroupReplyWave::First
                 },
-                not_before_ms: self.context.now + delay,
+                not_before_ms: self.context.now + speaker_delay,
                 brief: choice.brief,
                 intent: intent.into(),
             });

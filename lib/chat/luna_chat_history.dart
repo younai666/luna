@@ -49,16 +49,13 @@ extension _LunaChatHistory on LunaChatEngine {
     return _loadingHistories.putIfAbsent(id, () async {
       try {
         final draft = _composerDrafts[LunaComposerDrafts.chatScope(id)];
-        final LunaHistoryPage page = recoverDeferred
-            ? (
-                messages: await LunaPrivateChatStorage.loadMessages(id),
-                prefix: null,
-              )
-            : await LunaPrivateChatStorage.loadPage(
-                id,
-                forFeed: true,
-                draftQuote: draft?.quoteId,
-              );
+        // Catalog orphan/deferred detection is scoped to the newest 192-row tail,
+        // so startup recovery only needs a bounded tail page while preserving prefix.
+        final LunaHistoryPage page = await LunaPrivateChatStorage.loadPage(
+          id,
+          forFeed: !recoverDeferred,
+          draftQuote: draft?.quoteId,
+        );
         if (!_disposed && _conversation(id) != null) {
           if (page.prefix case final prefix?) _prefixes[id] = prefix;
           _messagesByConversation[id] = page.messages;

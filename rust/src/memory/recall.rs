@@ -27,7 +27,7 @@ const GAP: TimeDelta = TimeDelta::hours(3);
 
 mod group;
 mod social;
-pub(super) use group::{group_excerpt, PUBLIC_DM_FACT};
+pub(super) use group::{group_excerpt, PUBLIC_DM_LIVE_EVIDENCE};
 pub(super) use social::search_moments;
 use group::recent_group_updates;
 pub(crate) use group::{group_dialogue_context, GroupDialogueContext};

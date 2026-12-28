@@ -710,18 +710,26 @@ impl StickerVisionProvider {
     }
 
     pub(crate) async fn label(&self, png_base64: String) -> Result<Option<crate::stickers::Labels>, (u16, String)> {
+        let prompt = "按要求为这张表情包打标。".to_owned();
+        let image = ChatImageInput {
+            mime_type: "image/png".into(),
+            base64_data: png_base64,
+            file_path: None,
+            is_sticker: Some(true),
+            source_message_id: None,
+        };
         let frame = ChatTurnInput {
             role: "user".into(),
-            content: "按要求为这张表情包打标。".into(),
-            images: vec![ChatImageInput {
-                mime_type: "image/png".into(), base64_data: png_base64, file_path: None,
-                is_sticker: Some(true),
-                source_message_id: None,
-            }],
+            content: prompt.clone(),
+            images: vec![image.clone()],
             reply_quotes: None,
             reply_targets: None,
             message_times: None,
-            bubbles: None,
+            bubbles: Some(vec![ChatBubbleInput {
+                text: prompt,
+                images: vec![image],
+                ..Default::default()
+            }]),
         };
         let chat = self.chat();
         if !chat.accepts_vision() { return Ok(None); }
@@ -738,20 +746,26 @@ impl StickerVisionProvider {
     }
 
     pub(crate) async fn describe_photo(&self, mime_type: &str, base64_data: &str) -> Result<Option<String>, (u16, String)> {
+        let prompt = "用一句话概括这张图片的主要可见内容。".to_owned();
+        let image = ChatImageInput {
+            mime_type: mime_type.into(),
+            base64_data: base64_data.into(),
+            file_path: None,
+            is_sticker: None,
+            source_message_id: None,
+        };
         let frame = ChatTurnInput {
             role: "user".into(),
-            content: "用一句话概括这张图片的主要可见内容。".into(),
-            images: vec![ChatImageInput {
-                mime_type: mime_type.into(),
-                base64_data: base64_data.into(),
-                file_path: None,
-                is_sticker: None,
-                source_message_id: None,
-            }],
+            content: prompt.clone(),
+            images: vec![image.clone()],
             reply_quotes: None,
             reply_targets: None,
             message_times: None,
-            bubbles: None,
+            bubbles: Some(vec![ChatBubbleInput {
+                text: prompt,
+                images: vec![image],
+                ..Default::default()
+            }]),
         };
         let chat = self.chat();
         if !chat.accepts_vision() {

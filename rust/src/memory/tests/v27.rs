@@ -651,3 +651,96 @@ fn concurrent_first_open_with_short_deadline_upgrades_v26_without_busy_or_interr
         })
         .unwrap();
 }
+
+#[test]
+fn sql_filter_pushdown_finds_older_moments_and_group_lore_past_limit() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    // Day 1 (2026-01-05 UTC): 1767571200000 ms; Day 2 (2026-03-01 UTC): 1772323200000 ms
+    let old_ms: i64 = 1_767_571_200_000;
+    let newer_base: i64 = 1_772_323_200_000;
+    store
+        .write_with(|tx| {
+            tx.execute(
+                "INSERT INTO role_memory(card_id,cleared_at_ms,deleted) VALUES(?1,0,0)",
+                [CARD],
+            )?;
+            // Insert one older user-authored Moment commented on by the role.
+            tx.execute(
+                "INSERT INTO moments(id,author,body,created_ms) VALUES(1,'','我在冬夜里煮了热红酒',?1)",
+                [old_ms],
+            )?;
+            tx.execute(
+                "INSERT INTO moment_comments(post,author,body,created_ms) VALUES(1,?1,'真香',?2)",
+                params![CARD, old_ms + 1000],
+            )?;
+            // Insert 70 newer role-authored Moments that would crowd out LIMIT 64 without SQL pushdown.
+            for i in 2..=72_i64 {
+                tx.execute(
+                    "INSERT INTO moments(id,author,body,created_ms) VALUES(?1,?2,'今天天气普通',?3)",
+                    params![i, CARD, newer_base + i * 1000],
+                )?;
+            }
+            // Insert group + 30 newer non-matching group_lore + 1 older matching group_lore.
+            tx.execute(
+                "INSERT INTO chat_groups(group_id,name,created_at_ms,updated_at_ms) VALUES('g_push','推动群',1,1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO chat_group_members(group_id,card_id,nickname,role_summary,joined_at_ms) VALUES('g_push',?1,'月','角色',1)",
+                [CARD],
+            )?;
+            tx.execute(
+                "INSERT INTO group_lore(group_id,lore_id,content,updated_at_ms) VALUES('g_push','lore_old','群里约定年底去北海道看雪',1000)",
+                [],
+            )?;
+            for i in 1..=30_i64 {
+                tx.execute(
+                    "INSERT INTO group_lore(group_id,lore_id,content,updated_at_ms) VALUES('g_push',?1,'日常水群记录',?2)",
+                    params![format!("lore_new_{i}"), 2000 + i * 100],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    // 1. Filtering Moments by speaker=user finds the older post past 70 newer role posts.
+    let user_hits = store
+        .read_with(|c| {
+            MemorySearch::from_tool_args(&json!({"keyword": "热红酒", "speaker": "user"}))
+                .unwrap()
+                .lookup(c, CARD, "2026-04-01", newer_base + 1_000_000)
+        })
+        .unwrap();
+    assert!(
+        user_hits.iter().any(|l| l.contains("热红酒")),
+        "expected older user moment past 70 newer card moments: {user_hits:?}"
+    );
+
+    // 2. Filtering Moments by date window [2026-01-01, 2026-01-10] finds the older post past 70 newer posts.
+    let date_hits = store
+        .read_with(|c| {
+            MemorySearch::from_tool_args(&json!({"from_date": "2026-01-01", "to_date": "2026-01-10"}))
+                .unwrap()
+                .lookup(c, CARD, "2026-04-01", newer_base + 1_000_000)
+        })
+        .unwrap();
+    assert!(
+        date_hits.iter().any(|l| l.contains("热红酒")),
+        "expected date-filtered moment past 70 newer moments: {date_hits:?}"
+    );
+
+    // 3. Keyword group_lore lookup finds older matching lore past 30 newer non-matching entries.
+    let lore_hits = store
+        .read_with(|c| {
+            MemorySearch::from_tool_args(&json!({"keyword": "北海道"}))
+                .unwrap()
+                .for_group("g_push".to_owned())
+                .lookup(c, CARD, "2026-04-01", newer_base + 1_000_000)
+        })
+        .unwrap();
+    assert!(
+        lore_hits.iter().any(|l| l.contains("北海道")),
+        "expected older matching group_lore past 30 newer entries: {lore_hits:?}"
+    );
+}

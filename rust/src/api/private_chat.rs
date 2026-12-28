@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use flutter_rust_bridge::frb;
@@ -191,19 +191,28 @@ pub struct PrivateChatBatchDto {
 pub struct PrivateChatDatabase {
     path: PathBuf,
     connection: Mutex<Connection>,
-    readers: Mutex<Vec<Connection>>,
+    readers: Arc<Mutex<Vec<Connection>>>,
 }
 
 #[cfg_attr(frb_expand, frb(ignore))]
 mod pool {
     use super::*;
 
-    pub(super) struct ReadLease<'a> {
-        connection: Option<Connection>,
-        readers: &'a Mutex<Vec<Connection>>,
+    impl Drop for PrivateChatDatabase {
+        fn drop(&mut self) {
+            evict_if_same(&self.readers);
+        }
     }
 
-    impl Deref for ReadLease<'_> {
+    static SHARED_POOL: LazyLock<Mutex<Option<(PathBuf, Arc<Mutex<Vec<Connection>>>)>>> =
+        LazyLock::new(|| Mutex::new(None));
+
+    pub(super) struct ReadLease {
+        connection: Option<Connection>,
+        readers: Option<Arc<Mutex<Vec<Connection>>>>,
+    }
+
+    impl Deref for ReadLease {
         type Target = Connection;
 
         fn deref(&self) -> &Connection {
@@ -211,20 +220,26 @@ mod pool {
         }
     }
 
-    impl DerefMut for ReadLease<'_> {
+    impl DerefMut for ReadLease {
         fn deref_mut(&mut self) -> &mut Connection {
             self.connection.as_mut().expect("leased private chat reader")
         }
     }
 
-    impl Drop for ReadLease<'_> {
+    impl Drop for ReadLease {
         fn drop(&mut self) {
             let connection = self.connection.take().expect("leased private chat reader");
-            let mut pool = self.readers.lock().expect("private chat reader pool");
-            if connection.is_autocommit() && pool.len() < 4 {
-                pool.push(connection);
+            if let Some(readers) = self.readers.take() {
+                let mut pool = readers.lock().unwrap_or_else(|e| e.into_inner());
+                if connection.is_autocommit() && pool.len() < 4 {
+                    pool.push(connection);
+                }
             }
         }
+    }
+
+    fn normalize_path(path: &Path) -> PathBuf {
+        fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
     }
 
     pub(super) fn configure_read_pragmas(db: &Connection) -> DbResult<()> {
@@ -246,16 +261,78 @@ mod pool {
         Ok(connection)
     }
 
+    pub(super) fn register_shared(path: &Path, initial: Connection) -> Arc<Mutex<Vec<Connection>>> {
+        let key = normalize_path(path);
+        let mut slot = SHARED_POOL.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((existing_path, existing_pool)) = slot.as_ref() {
+            if *existing_path == key {
+                let mut idle = existing_pool.lock().unwrap_or_else(|e| e.into_inner());
+                if idle.len() < 4 {
+                    idle.push(initial);
+                }
+                return Arc::clone(existing_pool);
+            }
+        }
+        let pool = Arc::new(Mutex::new(vec![initial]));
+        *slot = Some((key, Arc::clone(&pool)));
+        pool
+    }
+
+    pub(super) fn evict_if_same(pool: &Arc<Mutex<Vec<Connection>>>) {
+        let mut slot = SHARED_POOL.lock().unwrap_or_else(|e| e.into_inner());
+        if slot
+            .as_ref()
+            .is_some_and(|(_, current)| Arc::ptr_eq(current, pool))
+        {
+            *slot = None;
+        }
+    }
+
+    pub(super) fn lease_for_path(path: &Path) -> DbResult<ReadLease> {
+        let key = normalize_path(path);
+        let readers = {
+            let mut slot = SHARED_POOL.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((existing_path, existing_pool)) = slot.as_ref() {
+                if *existing_path == key {
+                    Some(Arc::clone(existing_pool))
+                } else if cfg!(not(test)) {
+                    let pool = Arc::new(Mutex::new(Vec::new()));
+                    *slot = Some((key, Arc::clone(&pool)));
+                    Some(pool)
+                } else {
+                    None
+                }
+            } else if cfg!(not(test)) {
+                let pool = Arc::new(Mutex::new(Vec::new()));
+                *slot = Some((key, Arc::clone(&pool)));
+                Some(pool)
+            } else {
+                None
+            }
+        };
+        let idle = readers
+            .as_ref()
+            .and_then(|pool| pool.lock().unwrap_or_else(|e| e.into_inner()).pop());
+        let connection = match idle {
+            Some(connection) => connection,
+            None => open_reader(path)?,
+        };
+        Ok(ReadLease {
+            connection: Some(connection),
+            readers,
+        })
+    }
+
     impl PrivateChatDatabase {
-        pub(super) fn lease_reader(&self) -> DbResult<ReadLease<'_>> {
-            let idle = self.readers.lock().expect("private chat reader pool").pop();
+        pub(super) fn lease_reader(&self) -> DbResult<ReadLease> {
+            let idle = self.readers.lock().unwrap_or_else(|e| e.into_inner()).pop();
             let connection = match idle {
                 Some(connection) => connection,
                 None => open_reader(&self.path)?,
             };
             Ok(ReadLease {
                 connection: Some(connection),
-                readers: &self.readers,
+                readers: Some(Arc::clone(&self.readers)),
             })
         }
     }
@@ -275,11 +352,7 @@ pub(crate) fn observer_reply_targets(
     if ids.is_empty() || !path.try_exists()? {
         return Ok(BTreeMap::new());
     }
-    let db = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    pool::configure_read_pragmas(&db)?;
+    let db = pool::lease_for_path(&path)?;
     let mut query = db.prepare_cached(
         "SELECT m.id,json_extract(m.payload,'$.replyToMessageId')
          FROM json_each(?2) ids JOIN private_chat_messages m
@@ -307,11 +380,7 @@ pub(crate) fn recent_completed_turns(
     if !path.try_exists()? {
         return Ok(None);
     }
-    let db = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    pool::configure_read_pragmas(&db)?;
+    let db = pool::lease_for_path(&path)?;
     let conv_id: Option<String> = db
         .prepare_cached(
             "SELECT id FROM private_chat_conversations
@@ -377,10 +446,11 @@ impl PrivateChatDatabase {
         )?;
         legacy::initialize(&mut db, root)?;
         let reader = pool::open_reader(&path)?;
+        let readers = pool::register_shared(&path, reader);
         Ok(Self {
             path,
             connection: Mutex::new(db),
-            readers: Mutex::new(vec![reader]),
+            readers,
         })
     }
 

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/widgets/luna_chat_feed.dart';
 
 void main() {
@@ -226,6 +227,38 @@ void main() {
     expect(during, greaterThan(40));
     await tester.pumpAndSettle();
     expect(tester.getSize(row).height, lessThan(before));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('recalled pure photo shrinks from media bounds instead of empty text', (
+    tester,
+  ) async {
+    final draft = LunaChatMessage(
+      id: 'photo_draft',
+      text: '',
+      sender: LunaMessageSender.ai,
+      photos: const [LunaPickedPhoto(path: '/tmp/nonexistent-recall-photo.jpg', name: 'p.jpg')],
+      sentAtMs: 1000,
+    );
+    final recalled = LunaChatMessage(
+      id: 'photo_draft',
+      text: '',
+      sender: LunaMessageSender.ai,
+      sentAtMs: 1000,
+      recall: (text: '', atMs: 2000),
+    );
+    final row = find.byKey(const ValueKey<String>('photo_draft'));
+    await _showFeed(tester, [draft], pendingRecall: draft.id);
+    await tester.pump();
+    final before = tester.getSize(row).height;
+    expect(before, greaterThan(100));
+    await _showFeed(tester, [recalled]);
+    await tester.pump(const Duration(milliseconds: 60));
+    final during = tester.getSize(row).height;
+    expect(during.isFinite && during > 40, isTrue);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(row).height, lessThan(before));
+    expect(find.byKey(LunaChatFeed.recalledBubbleKey('photo_draft')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

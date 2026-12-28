@@ -68,7 +68,8 @@ class _LunaHomePageState extends State<LunaHomePage>
   List<String> _modelListenableCardIds = const [];
   Listenable _modelListenable = Listenable.merge(const []);
   late final Widget _chatListTab;
-  late final Widget _momentsTab;
+  Widget? _momentsTab;
+  bool _momentsVisited = false;
   bool _settingsVisited = false;
   bool _apiBannerDismissed = false;
   final ValueNotifier<int> _apiBannerRevision = ValueNotifier<int>(0);
@@ -178,7 +179,6 @@ class _LunaHomePageState extends State<LunaHomePage>
         ),
       ),
     );
-    _momentsTab = MomentsScreen(profileReady: _profileReady);
     LunaBackgroundBridge.ensureHandlerRegistered();
     LunaBackgroundBridge.onNotificationDeepLink = _handleNotificationDeepLink;
     LunaBackgroundBridge.onGroupNotificationDeepLink = _consumeGroupDeepLink;
@@ -390,6 +390,7 @@ class _LunaHomePageState extends State<LunaHomePage>
     final bool disable = MediaQuery.disableAnimationsOf(context);
     setState(() {
       _selectedTab = nextIndex;
+      if (nextIndex == 1) _momentsVisited = true;
       if (nextIndex == 2) _settingsVisited = true;
     });
     if (nextIndex == 2) {
@@ -583,7 +584,9 @@ class _LunaHomePageState extends State<LunaHomePage>
 
         final List<Widget> tabPages = <Widget>[
           _chatListTab,
-          _momentsTab,
+          _momentsVisited
+              ? (_momentsTab ??= MomentsScreen(profileReady: _profileReady))
+              : const SizedBox.shrink(),
           _settingsVisited
               ? const SettingsScreen(embeddedInTab: true)
               : const SizedBox.shrink(),
