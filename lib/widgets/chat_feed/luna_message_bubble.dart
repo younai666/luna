@@ -63,8 +63,10 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
   ({
     String text,
     BorderRadius radius,
+    double width,
     double height,
     bool user,
+    bool isMedia,
     int emojiCount,
   })?
   _outgoingRecall;
@@ -77,11 +79,16 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     if (widget.groupMotion != Duration.zero &&
         previousBox is RenderBox &&
         previousBox.hasSize) {
+      final isMedia =
+          oldWidget.message.text.isEmpty &&
+          (oldWidget.message.hasPhotos || oldWidget.message.hasSticker);
       _outgoingRecall = (
         text: oldWidget.message.text,
         user: oldWidget.message.isUser,
+        isMedia: isMedia,
         emojiCount: oldWidget.emojiCount,
         radius: oldWidget.borderRadius,
+        width: previousBox.size.width,
         height: previousBox.size.height,
       );
       _recallMotion ??=
@@ -222,7 +229,17 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     }
     final oldBubble = ExcludeSemantics(
       child: IgnorePointer(
-        child: outgoing.emojiCount > 0
+        child: outgoing.isMedia
+            ? Container(
+                width: outgoing.width,
+                height: outgoing.height,
+                decoration: BoxDecoration(
+                  color: bubbleColor,
+                  border: border,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              )
+            : outgoing.emojiCount > 0
             ? _emojiFrame(
                 maxWidth,
                 Text(outgoing.text, style: _emojiStyle(outgoing.emojiCount)),

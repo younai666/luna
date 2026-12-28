@@ -9,6 +9,8 @@
 
 mod local;
 mod stage;
+#[cfg(test)]
+pub(super) use local::has_consolidation_notes;
 
 use std::collections::HashSet;
 

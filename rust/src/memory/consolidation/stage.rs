@@ -524,10 +524,11 @@ impl Store {
             }
 
             // 1. Apply merges.
+            let edited = load_edited_ids(tx, &plan.card)?;
             let mut merged_count = 0u32;
             for merge in &proposal.merges {
                 for drop_id in &merge.drop_ids {
-                    if merge_notes_tx(tx, &plan.card, &merge.keep_id, drop_id, &plan.today, at)? {
+                    if merge_notes_tx(tx, &plan.card, &merge.keep_id, drop_id, &plan.today, at, &edited)? {
                         merged_count += 1;
                     }
                 }
@@ -536,7 +537,6 @@ impl Store {
             // 2. Apply supersessions (ordinary -> retire + update; protected -> review).
             let mut superseded_count = 0u32;
             let mut review_count = 0u32;
-            let edited = load_edited_ids(tx, &plan.card)?;
             for s in &proposal.supersessions {
                 let old_row: Option<(bool, u8)> = tx
                     .query_row(

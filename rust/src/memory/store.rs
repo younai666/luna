@@ -247,8 +247,9 @@ fn limit(conn: &Connection, deadline: Option<Instant>) -> DbResult<()> {
 fn ensure_optional_indexes(conn: &Connection) -> DbResult<()> {
     // Optional read-acceleration indexes only: memory schema user_version stays v27.
     conn.execute_batch(
-        "CREATE INDEX IF NOT EXISTS chat_messages_recalled
-            ON chat_messages(conversation_id) WHERE recalled=1;
+        "DROP INDEX IF EXISTS chat_messages_recalled;
+         CREATE INDEX IF NOT EXISTS dream_topic_sources_by_source
+            ON dream_topic_sources(card_id,source_type,source_id);
          CREATE INDEX IF NOT EXISTS memories_topic_current
             ON memories(card_id,topic,subject,source_at_ms DESC,row_id DESC,kind,note_id)
             WHERE retired=0 AND archived=0 AND source_scope='dm';
@@ -290,8 +291,7 @@ pub(super) fn changed(conn: &Connection, card: &str, at: i64) -> DbResult<()> {
 /// Recomputes materialized `memories.is_current` for a single role using the
 /// exact same supersession contract as `continuity::current_state`.
 pub(super) fn recompute_card_is_current(conn: &Connection, card: &str) -> DbResult<()> {
-    conn.execute(
-        "UPDATE memories SET is_current = CASE
+    const EXPR: &str = "CASE
             WHEN retired<>0 OR archived<>0 THEN 0
             WHEN source_scope<>'dm' THEN 1
             WHEN (kind<>2 AND event_on IS NULL AND expires_on IS NULL AND NOT EXISTS (
@@ -305,8 +305,9 @@ pub(super) fn recompute_card_is_current(conn: &Connection, card: &str) -> DbResu
                 AND ((n.kind=memories.kind AND (memories.kind=2 OR v.phase IN ('open','closed','boundary','bond')))
                      OR (memories.kind=1 AND v.phase='boundary'))) THEN 1
             ELSE 0
-         END
-         WHERE card_id=?1",
+         END";
+    conn.execute(
+        &format!("UPDATE memories SET is_current = ({EXPR}) WHERE card_id=?1 AND is_current IS NOT ({EXPR})"),
         [card],
     )?;
     Ok(())
@@ -338,5 +339,69 @@ impl Activity {
         state.apply(Event::Decay {
             active_days: last.saturating_sub(first) as u32,
         })
+    }
+}
+
+#[cfg(test)]
+mod audit_index_tests {
+    use super::*;
+
+    #[test]
+    fn optional_indexes_drop_duplicate_add_reverse_index_and_guard_is_current_updates() {
+        let dir = std::env::temp_dir().join(format!(
+            "luna_store_audit_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::at(&dir).unwrap();
+        store
+            .write_with(|tx| {
+                let version: i64 =
+                    tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+                assert_eq!(version, 27);
+                let has_recalled_dup: i64 = tx.query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type='index' AND name='chat_messages_recalled'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                let has_reverse: i64 = tx.query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type='index' AND name='dream_topic_sources_by_source'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(has_recalled_dup, 0);
+                assert_eq!(has_reverse, 1);
+
+                tx.execute(
+                    "INSERT INTO role_memory(card_id,migrated,deleted,revoice_pending)
+                     VALUES('c1',1,0,0)",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
+                     importance,pinned,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,pending)
+                     VALUES('c1','n1',0,1,'manual:meta','','[[MEM]]','[[mem]]','',1,0,1,1,1,'2026-12-01','2026-12-01',0)",
+                    [],
+                )?;
+                assert!(!super::super::consolidation::has_consolidation_notes(tx, "c1", "2026-12-27")?);
+                tx.execute(
+                    "UPDATE memories SET content='喜欢冬天喝热拿铁', normalized='喜欢冬天喝热拿铁' WHERE card_id='c1' AND note_id='n1'",
+                    [],
+                )?;
+                assert!(super::super::consolidation::has_consolidation_notes(tx, "c1", "2026-12-27")?);
+
+                recompute_card_is_current(tx, "c1")?;
+                let first_changes = tx.changes();
+                recompute_card_is_current(tx, "c1")?;
+                assert_eq!(first_changes, 0);
+                assert_eq!(tx.changes(), 0);
+                Ok(())
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

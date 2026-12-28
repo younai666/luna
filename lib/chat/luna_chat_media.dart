@@ -1,7 +1,7 @@
 part of '../luna_chat_engine.dart';
 
 extension _LunaChatMedia on LunaChatEngine {
-  Future<LunaPickedPhoto?> _prepareReplyImage({
+  Future<({LunaPickedPhoto? photo, LunaEvent? failure})> _prepareReplyImage({
     required _LunaReplyTurn turn,
     required ImageGenDirectiveDto directive,
     required String cardId,
@@ -49,34 +49,34 @@ extension _LunaChatMedia on LunaChatEngine {
       }
     }
 
-    if (!_isCurrentReply(turn)) return null;
+    if (!_isCurrentReply(turn)) return (photo: null, failure: null);
     final result = await LunaRustBridge.generateImage(
       cardId: cardId,
       prompt: directive.prompt,
       isGif: directive.isGif,
       referenceImage: referenceImage,
     );
-    if (!_isCurrentReply(turn)) return null;
+    if (!_isCurrentReply(turn)) return (photo: null, failure: null);
     if (result == null || !result.ok) {
-      throw const _LunaReplyFailure(LunaEvent.imageFailed);
+      return (photo: null, failure: LunaEvent.imageFailed);
     }
     final savedPhoto = await LunaPhotoPicker.saveGeneratedMedia(
       base64Data: result.base64Data,
       mimeType: result.mimeType,
       isSpriteSheetForGif: result.isSpriteSheetForGif,
     );
-    if (!_isCurrentReply(turn)) return null;
+    if (!_isCurrentReply(turn)) return (photo: null, failure: null);
     if (savedPhoto == null) {
-      throw const _LunaReplyFailure(LunaEvent.mediaSaveFailed);
+      return (photo: null, failure: LunaEvent.mediaSaveFailed);
     }
     try {
       final photos = await LunaChatStorage.persistConversationPhotos(
         conversationId: conversationId,
         photos: [savedPhoto],
       );
-      return photos.single;
+      return (photo: photos.single, failure: null);
     } on FileSystemException {
-      throw const _LunaReplyFailure(LunaEvent.mediaSaveFailed);
+      return (photo: null, failure: LunaEvent.mediaSaveFailed);
     }
   }
 

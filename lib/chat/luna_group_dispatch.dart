@@ -312,6 +312,7 @@ class _LunaGroupDispatch {
           start(ready);
         }
       }
+      if (running.isEmpty) break;
       final speaker = await Future.any(running.values);
       running.remove(speaker);
       if (following == speaker) following = null;
@@ -569,8 +570,6 @@ class _LunaGroupDispatch {
     final typing = _typingFor(turn, card);
     final groupId = turn.groupId;
     try {
-      final photos = await _encodePhotos(turn);
-      if (!current(turn)) return;
       final prepared = await _request(
         turn,
         (request) => LunaGroupBridge.prepareFollowupReply(
@@ -587,6 +586,10 @@ class _LunaGroupDispatch {
         await _deliver(turn, followupTurnId, card, prepared.nextMessageIndex);
         return;
       }
+      final photos = prepared.image == null
+          ? const <ChatImageInput>[]
+          : await _encodePhotos(turn);
+      if (!current(turn)) return;
       await _deliverPrepared(
         turn,
         turnId: followupTurnId,
@@ -657,9 +660,15 @@ class _LunaGroupDispatch {
     for (final (i, planned) in timings.indexed) {
       final index = startIndex + i;
       final row = messages[index];
+      final image = prepared.image;
+      final isImageBubble = image != null && image.messageIndex == index;
       // Let synthesis overlap the normal reading delay. An interrupted turn
       // never writes a file unless the message itself is being committed.
-      final voice = index == 0 && prepared.voiceRequested == true
+      final voice =
+          index == 0 &&
+              prepared.voiceRequested == true &&
+              row.content.isNotEmpty &&
+              !isImageBubble
           ? LunaVoice.synthesize(card, row.content)
           : null;
       final gap = _landingGapMs(
@@ -672,8 +681,7 @@ class _LunaGroupDispatch {
           ? planned
           : _shiftTiming(planned, imageDelay);
       final deliverAt = timing.deliverAtMs.toInt();
-      final image = prepared.image;
-      if (image != null && image.messageIndex == index) {
+      if (isImageBubble) {
         typing.stop();
         final photo = await _generateImage(turn, row, card, image, photos);
         if (!current(turn)) return;

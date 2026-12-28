@@ -79,11 +79,8 @@ pub(super) fn extract_text_tool_calls(raw: &str) -> Vec<protocol::NativeToolCall
                     .or_else(|| value.get("parameters"))
                     .or_else(|| value["function"].get("arguments"));
                 let arguments = match raw_args {
-                    Some(serde_json::Value::String(s)) => {
-                        serde_json::from_str(s).unwrap_or_else(|_| serde_json::json!({}))
-                    }
-                    Some(serde_json::Value::Object(map)) => serde_json::Value::Object(map.clone()),
-                    _ => serde_json::json!({}),
+                    Some(value) => protocol::parse_tool_arguments(value),
+                    None => serde_json::json!({}),
                 };
                 let index = calls.len() + 1;
                 calls.push(protocol::NativeToolCall {
@@ -365,6 +362,15 @@ where
             let mut memory_results = Vec::new();
             let mut ran_web_search = false;
             for call in recovered_calls.into_iter().take(MAX_TOOL_CALLS_PER_ROUND) {
+                if !call.arguments.is_object() {
+                    let msg = "工具参数不是合法的 JSON 对象，请检查引号与括号后重试。".to_owned();
+                    if call.name == "memory_search" {
+                        memory_results.push(msg);
+                    } else {
+                        web_results.push(msg);
+                    }
+                    continue;
+                }
                 match call.name.as_str() {
                     "web_search" => match authorize_web_tool(&call.arguments, &memory_taint) {
                         ToolDecision::Run(target) => {
@@ -498,6 +504,10 @@ where
                     PlannedCall::Immediate(format!(
                         "单轮工具调用已达上限（{MAX_TOOL_CALLS_PER_ROUND}次），本条未执行。"
                     ))
+                } else if !call.arguments.is_object() {
+                    PlannedCall::Immediate(
+                        "工具参数不是合法的 JSON 对象，请检查引号与括号后重试。".to_owned(),
+                    )
                 } else {
                     match call.name.as_str() {
                         "web_search" => match authorize_web_tool(&call.arguments, &memory_taint) {

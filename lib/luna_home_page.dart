@@ -65,6 +65,8 @@ class _LunaHomePageState extends State<LunaHomePage>
   late final LunaGroupChats _groups;
   late final List<AnimationController> _tabOpacities;
   late final Listenable _chatListListenable;
+  List<String> _modelListenableCardIds = const [];
+  Listenable _modelListenable = Listenable.merge(const []);
   late final Widget _chatListTab;
   late final Widget _momentsTab;
   bool _settingsVisited = false;
@@ -79,6 +81,24 @@ class _LunaHomePageState extends State<LunaHomePage>
   late final Future<void> _profileReady;
 
   bool get _android => !kIsWeb && Platform.isAndroid;
+
+  Listenable _textModelListenableFor(List<CharacterCardDto> cards) {
+    if (cards.length == _modelListenableCardIds.length) {
+      var same = true;
+      for (var i = 0; i < cards.length; i++) {
+        if (cards[i].id != _modelListenableCardIds[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return _modelListenable;
+    }
+    _modelListenableCardIds = [for (final card in cards) card.id];
+    _modelListenable = Listenable.merge([
+      for (final card in cards) LunaRustBridge.textModelFor(card.id),
+    ]);
+    return _modelListenable;
+  }
 
   @override
   void initState() {
@@ -103,10 +123,7 @@ class _LunaHomePageState extends State<LunaHomePage>
       builder: (context, _) => ValueListenableBuilder<PersonaLibraryDto>(
         valueListenable: LunaRustBridge.personaLibrary,
         builder: (context, library, _) => ListenableBuilder(
-          listenable: Listenable.merge([
-            for (final card in library.cards)
-              LunaRustBridge.textModelFor(card.id),
-          ]),
+          listenable: _textModelListenableFor(library.cards),
           builder: (context, _) {
             final bool needsApiSetup =
                 !_apiBannerDismissed &&

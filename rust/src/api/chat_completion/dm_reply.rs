@@ -618,6 +618,7 @@ pub(crate) async fn complete_chat_internal(
                     });
                 }
             }
+            let had_sticker_directive = parsed.sticker_keyword.is_some();
             let sticker = if let (Some(conversation), Some(query)) = (
                 conversation_id.filter(|_| !sticker_menu.labels.is_empty()), parsed.take_sticker_query(),
             ) {
@@ -694,6 +695,17 @@ pub(crate) async fn complete_chat_internal(
                 )
             });
 
+            if had_sticker_directive
+                && sticker.is_none()
+                && reply_text.is_empty()
+                && image_gen_request.is_none()
+                && reaction_emoji.is_none()
+            {
+                let mut reply =
+                    err_reply(status_code, latency_ms, "模型返回内容为空", model, effort);
+                reply.memory_unavailable = memory_unavailable;
+                return reply;
+            }
             let silent_completion =
                 reaction_emoji.is_none() && reply_text.is_empty()
                 && image_gen_request.is_none() && sticker.is_none();

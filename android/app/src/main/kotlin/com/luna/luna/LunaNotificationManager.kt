@@ -196,9 +196,25 @@ internal object LunaNotificationManager {
         response: JSONObject
     ): CompletableFuture<Unit> {
         val delivered = CompletableFuture<Unit>()
+        if (!hasNotificationPermission(context) ||
+            (LunaForegroundState.isAppInForeground && LunaForegroundState.activeGroupId == groupId)
+        ) {
+            delivered.complete(Unit)
+            return delivered
+        }
+        val sender = try {
+            buildRolePerson(
+                response.getString("sender_card_id"),
+                response.optText("sender_name", "群友"),
+                response.optText("sender_avatar_path"),
+            )
+        } catch (error: Exception) {
+            delivered.completeExceptionally(error)
+            return delivered
+        }
         deliveryHandler.post {
             try {
-                postGroupMessage(context, groupId, response)
+                postGroupMessage(context, groupId, response, sender)
                 delivered.complete(Unit)
             } catch (error: SecurityException) {
                 // POST_NOTIFICATIONS can be revoked between check and post.
@@ -210,7 +226,12 @@ internal object LunaNotificationManager {
         return delivered
     }
 
-    private fun postGroupMessage(context: Context, groupId: String, response: JSONObject) {
+    private fun postGroupMessage(
+        context: Context,
+        groupId: String,
+        response: JSONObject,
+        sender: Person
+    ) {
         if (!hasNotificationPermission(context) ||
             (LunaForegroundState.isAppInForeground && LunaForegroundState.activeGroupId == groupId)
         ) return
@@ -230,10 +251,6 @@ internal object LunaNotificationManager {
         }.orEmpty()
         if (history.any { it.extras.getString(EXTRA_MESSAGE_ID) == messageId }) return
 
-        val sender = buildRolePerson(
-            response.getString("sender_card_id"), response.optText("sender_name", "群友"),
-            response.optText("sender_avatar_path"),
-        )
         val user = Person.Builder()
             .setKey("luna_user")
             .setName(response.optText("effective_user_name", "我"))
@@ -342,6 +359,7 @@ internal object LunaNotificationManager {
         }
         if (bubbles.isEmpty()) return CompletableFuture.completedFuture(Unit)
         val eventId = response.getString("event_id")
+        val role = buildRolePerson(cardId, displayName, avatarPath)
         val completed = CompletableFuture<Unit>()
         deliveryHandler.post {
             val existing = activeDeliveries[eventId]
@@ -353,7 +371,6 @@ internal object LunaNotificationManager {
                 return@post
             }
             activeDeliveries[eventId] = completed
-            val role = buildRolePerson(cardId, displayName, avatarPath)
             var alerted = false
             fun next(index: Int) {
                 val bubble = bubbles.getOrNull(index)
@@ -410,7 +427,6 @@ internal object LunaNotificationManager {
             .setName("我")
             .setKey("luna_user")
             .build()
-        val rolePerson = buildRolePerson(cardId, safeName, avatarPath)
         val style = NotificationCompat.MessagingStyle(userPerson)
             .setConversationTitle(safeName)
             .setGroupConversation(false)

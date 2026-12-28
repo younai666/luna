@@ -325,6 +325,11 @@ pub(crate) fn recent_completed_turns(
     if limit == 0 {
         return Ok(Some((Some(conv_id), Vec::new())));
     }
+    let hidden_in_conv: HashSet<&str> = hidden_ids
+        .iter()
+        .filter(|(c, _)| c == &conv_id)
+        .map(|(_, id)| id.as_str())
+        .collect();
     let mut stmt = db.prepare_cached(
         "SELECT payload FROM private_chat_messages
          WHERE conversation_id = ?1 AND deferred = 0 ORDER BY position DESC",
@@ -338,9 +343,7 @@ pub(crate) fn recent_completed_turns(
             || message.recall.is_some()
             || message.reply_state == Some(PrivateChatReplyState::Failed)
             || message.is_system_event == Some(true)
-            || hidden_ids
-                .iter()
-                .any(|(c, id)| c == &conv_id && id == &message.id)
+            || hidden_in_conv.contains(message.id.as_str())
             || (cleared_at_ms > 0
                 && message.sent_at_ms.is_some_and(|ms| ms <= cleared_at_ms))
         {

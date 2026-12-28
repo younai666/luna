@@ -2440,6 +2440,72 @@ void main() {
     await readDurableDrafts(tester);
   });
 
+  testWidgets(
+    'foreground image failure preserves text and reaction and overlaps reading wait',
+    (tester) async {
+      final cardId = LunaRustBridge.defaultCharacterCardId;
+      final config = LunaRustBridge.imageModelFor(cardId);
+      final original = config.value;
+      config.value = const ImageProviderConfigDto(
+        protocol: ImageApiProtocol.openAiImages,
+        baseUrl: 'http://127.0.0.1:8888/v1',
+        primaryModel: 'fixture',
+        models: [],
+        quality: ImageQuality.auto,
+        hasApiKey: false,
+        apiKeyPreview: '',
+        inheritsTextApiKey: false,
+      );
+      addTearDown(() => config.value = original);
+      final image = _ImageFixture();
+      addTearDown(LunaRustBridge.useMockMemoryApi(image));
+      final fixture = _ChatFixture();
+      await _mount(tester, fixture, cardId: cardId);
+      await _send(tester, '讲一段稍微长一点的话并且顺便画一张你想象里的傍晚晚霞吧');
+      fixture.calls.single.result.complete(
+        _reply(
+          ['图没出来也没关系'],
+          reactionEmoji: '🌙',
+          imageGenRequest: const ImageGenDirectiveDto(
+            prompt: 'fixture failed image',
+            isGif: false,
+            useImg2Img: false,
+          ),
+        ),
+      );
+      // Image generation must start immediately instead of waiting for readyToTypeMs.
+      await tester.pump();
+      expect(image.requestedCardId, cardId);
+
+      image.result.complete(
+        const GeneratedImageResultDto(
+          ok: false,
+          statusCode: 500,
+          latencyMs: 20,
+          mimeType: 'image/png',
+          base64Data: '',
+          isSpriteSheetForGif: false,
+          errorMessage: 'upstream error',
+          usedModel: 'fixture',
+        ),
+      );
+      for (var i = 0; i < 40; i++) {
+        await tester.pump(const Duration(milliseconds: 500));
+        if (_feedMessages(tester).any((m) => !m.isUser && m.text == '图没出来也没关系')) {
+          break;
+        }
+      }
+      expect(find.text('图片生成失败，请稍后重试'), findsOneWidget);
+      expect(_retry('msg_1'), findsNothing);
+      final msgs = _feedMessages(tester);
+      expect(msgs.any((m) => !m.isUser && m.text == '图没出来也没关系'), isTrue);
+      expect(msgs.firstWhere((m) => m.isUser).reactionEmoji, '🌙');
+      await _flush(tester);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await readDurableDrafts(tester);
+    },
+  );
+
   testWidgets('an unread chat slides to the first unpinned slot', (
     tester,
   ) async {

@@ -339,19 +339,27 @@ pub(crate) fn resolve_provider_socket(netloc: &str) -> io::Result<Vec<SocketAddr
 /// split-horizon LAN and VPN answers. Keep backup resolution for public names.
 pub(crate) struct ConfiguredEndpointDns;
 
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum DnsMode {
+    ConfiguredEndpoint,
+    PublicAllowFakeIp,
+    PublicStrict,
+}
+
 #[derive(Default)]
 #[flutter_rust_bridge::frb(ignore)]
-struct DnsCache(std::collections::HashMap<(String, bool), (std::time::Instant, Vec<SocketAddr>)>);
+struct DnsCache(std::collections::HashMap<(String, bool, DnsMode), (std::time::Instant, Vec<SocketAddr>)>);
 
 const DNS_CACHE_TTL: Duration = Duration::from_secs(45);
 const DNS_CACHE_MAX_ENTRIES: usize = 32;
 
-fn dns_cache_get(host: &str, vpn_active: bool) -> Option<Vec<SocketAddr>> {
-    static CACHE: std::sync::LazyLock<std::sync::Mutex<DnsCache>> =
-        std::sync::LazyLock::new(Default::default);
+static DNS_CACHE: std::sync::LazyLock<std::sync::Mutex<DnsCache>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn dns_cache_get(host: &str, vpn_active: bool, mode: DnsMode) -> Option<Vec<SocketAddr>> {
     let now = std::time::Instant::now();
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let key = (host.to_owned(), vpn_active);
+    let mut cache = DNS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (host.to_owned(), vpn_active, mode);
     if let Some((expires_at, addrs)) = cache.0.get(&key) {
         if *expires_at > now {
             return Some(addrs.clone());
@@ -361,14 +369,13 @@ fn dns_cache_get(host: &str, vpn_active: bool) -> Option<Vec<SocketAddr>> {
     None
 }
 
-fn dns_cache_put(host: String, vpn_active: bool, addrs: &[SocketAddr]) {
-    if addrs.is_empty() || (!vpn_active && addrs.iter().all(|addr| is_proxy_fake_ip(addr.ip()))) {
+fn dns_cache_put(host: String, vpn_active: bool, mode: DnsMode, addrs: &[SocketAddr]) {
+    let allow_fake_ip = vpn_active && mode != DnsMode::PublicStrict;
+    if addrs.is_empty() || (!allow_fake_ip && addrs.iter().all(|addr| is_proxy_fake_ip(addr.ip()))) {
         return;
     }
-    static CACHE: std::sync::LazyLock<std::sync::Mutex<DnsCache>> =
-        std::sync::LazyLock::new(Default::default);
     let now = std::time::Instant::now();
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = DNS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if cache.0.len() >= DNS_CACHE_MAX_ENTRIES {
         cache.0.retain(|_, (expires_at, _)| *expires_at > now);
         if cache.0.len() >= DNS_CACHE_MAX_ENTRIES {
@@ -382,7 +389,7 @@ fn dns_cache_put(host: String, vpn_active: bool, addrs: &[SocketAddr]) {
             }
         }
     }
-    cache.0.insert((host, vpn_active), (now + DNS_CACHE_TTL, addrs.to_vec()));
+    cache.0.insert((host, vpn_active, mode), (now + DNS_CACHE_TTL, addrs.to_vec()));
 }
 
 impl reqwest::dns::Resolve for ConfiguredEndpointDns {
@@ -390,7 +397,7 @@ impl reqwest::dns::Resolve for ConfiguredEndpointDns {
         Box::pin(async move {
             let host = name.as_str().to_owned();
             let vpn_active = vpn_handles_fake_ip();
-            if let Some(cached) = dns_cache_get(&host, vpn_active) {
+            if let Some(cached) = dns_cache_get(&host, vpn_active, DnsMode::ConfiguredEndpoint) {
                 return Ok(Box::new(cached.into_iter()) as reqwest::dns::Addrs);
             }
             let addrs = tokio::task::spawn_blocking(move || {
@@ -408,7 +415,7 @@ impl reqwest::dns::Resolve for ConfiguredEndpointDns {
                 if resolved.is_empty() {
                     Err(ProviderDnsError::Unresolved)
                 } else {
-                    dns_cache_put(host, vpn_active, &resolved);
+                    dns_cache_put(host, vpn_active, DnsMode::ConfiguredEndpoint, &resolved);
                     Ok(resolved)
                 }
             }).await??;
@@ -435,7 +442,22 @@ impl reqwest::dns::Resolve for PublicWebDns {
 
 fn resolve_http_host(name: reqwest::dns::Name, allow_vpn_fake_ip: bool) -> reqwest::dns::Resolving {
     Box::pin(async move {
-        let addrs = tokio::task::spawn_blocking(move || resolve_host(name.as_str(), 0, allow_vpn_fake_ip)).await??;
+        let host = name.as_str().to_owned();
+        let vpn_active = vpn_handles_fake_ip();
+        let mode = if allow_vpn_fake_ip {
+            DnsMode::PublicAllowFakeIp
+        } else {
+            DnsMode::PublicStrict
+        };
+        if let Some(cached) = dns_cache_get(&host, vpn_active, mode) {
+            return Ok(Box::new(cached.into_iter()) as reqwest::dns::Addrs);
+        }
+        let addrs = tokio::task::spawn_blocking(move || {
+            let resolved = resolve_host(&host, 0, allow_vpn_fake_ip)?;
+            dns_cache_put(host, vpn_active, mode, &resolved);
+            Ok::<_, ProviderDnsError>(resolved)
+        })
+        .await??;
         Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
     })
 }
@@ -623,5 +645,37 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(dns_error_message(&error), expected);
+    }
+
+    #[test]
+    fn dns_cache_isolates_modes_and_fake_ip_rules() {
+        let host = "cache-isolation.example.invalid";
+        let public: SocketAddr = "93.184.216.34:0".parse().unwrap();
+        let lan: SocketAddr = "192.168.1.5:0".parse().unwrap();
+        let fake: SocketAddr = "198.18.0.10:0".parse().unwrap();
+
+        dns_cache_put(host.to_owned(), true, DnsMode::ConfiguredEndpoint, &[lan]);
+        assert_eq!(
+            dns_cache_get(host, true, DnsMode::ConfiguredEndpoint),
+            Some(vec![lan])
+        );
+        assert_eq!(dns_cache_get(host, true, DnsMode::PublicAllowFakeIp), None);
+        assert_eq!(dns_cache_get(host, true, DnsMode::PublicStrict), None);
+
+        dns_cache_put(host.to_owned(), true, DnsMode::PublicAllowFakeIp, &[fake]);
+        assert_eq!(
+            dns_cache_get(host, true, DnsMode::PublicAllowFakeIp),
+            Some(vec![fake])
+        );
+        assert_eq!(dns_cache_get(host, true, DnsMode::PublicStrict), None);
+
+        dns_cache_put(host.to_owned(), true, DnsMode::PublicStrict, &[fake]);
+        assert_eq!(dns_cache_get(host, true, DnsMode::PublicStrict), None);
+
+        dns_cache_put(host.to_owned(), true, DnsMode::PublicStrict, &[public]);
+        assert_eq!(
+            dns_cache_get(host, true, DnsMode::PublicStrict),
+            Some(vec![public])
+        );
     }
 }

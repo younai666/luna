@@ -196,6 +196,7 @@ class _AiInlineSelectableTextState extends State<_AiInlineSelectableText> {
         .offset
         .clamp(0, widget.text.length);
 
+    final text = widget.text;
     int nextStart = _start;
     int nextEnd = _end;
     if (isStart) {
@@ -205,7 +206,7 @@ class _AiInlineSelectableTextState extends State<_AiInlineSelectableText> {
         nextStart = nextEnd;
         nextEnd = offset;
       } else {
-        nextStart = math.max(0, nextEnd - 1);
+        nextStart = _stepBack(text, nextEnd);
       }
     } else {
       if (offset > nextStart) {
@@ -214,17 +215,19 @@ class _AiInlineSelectableTextState extends State<_AiInlineSelectableText> {
         nextEnd = nextStart;
         nextStart = offset;
       } else {
-        nextEnd = math.min(widget.text.length, nextStart + 1);
+        nextEnd = _stepForward(text, nextStart);
       }
     }
 
     if (nextStart == nextEnd) {
-      if (nextEnd < widget.text.length) {
-        nextEnd = nextStart + 1;
+      if (nextEnd < text.length) {
+        nextEnd = _stepForward(text, nextStart);
       } else if (nextStart > 0) {
-        nextStart = nextEnd - 1;
+        nextStart = _stepBack(text, nextEnd);
       }
     }
+    nextStart = _snapBoundary(text, nextStart, forward: false);
+    nextEnd = _snapBoundary(text, nextEnd, forward: true);
 
     if (nextStart != _start || nextEnd != _end) {
       _start = nextStart;
@@ -232,6 +235,42 @@ class _AiInlineSelectableTextState extends State<_AiInlineSelectableText> {
       HapticFeedback.selectionClick();
       _recomputeSelectionGeometry();
     }
+  }
+
+  static bool _isHighSurrogate(int unit) => unit >= 0xD800 && unit <= 0xDBFF;
+  static bool _isLowSurrogate(int unit) => unit >= 0xDC00 && unit <= 0xDFFF;
+
+  static int _snapBoundary(String text, int offset, {required bool forward}) {
+    final clamped = offset.clamp(0, text.length);
+    if (clamped > 0 &&
+        clamped < text.length &&
+        _isHighSurrogate(text.codeUnitAt(clamped - 1)) &&
+        _isLowSurrogate(text.codeUnitAt(clamped))) {
+      return forward ? clamped + 1 : clamped - 1;
+    }
+    return clamped;
+  }
+
+  static int _stepBack(String text, int offset) {
+    final pos = offset.clamp(0, text.length);
+    if (pos == 0) return 0;
+    if (pos >= 2 &&
+        _isLowSurrogate(text.codeUnitAt(pos - 1)) &&
+        _isHighSurrogate(text.codeUnitAt(pos - 2))) {
+      return pos - 2;
+    }
+    return pos - 1;
+  }
+
+  static int _stepForward(String text, int offset) {
+    final pos = offset.clamp(0, text.length);
+    if (pos >= text.length) return text.length;
+    if (pos + 1 < text.length &&
+        _isHighSurrogate(text.codeUnitAt(pos)) &&
+        _isLowSurrogate(text.codeUnitAt(pos + 1))) {
+      return pos + 2;
+    }
+    return pos + 1;
   }
 
   void _selectAll() {
@@ -255,8 +294,10 @@ class _AiInlineSelectableTextState extends State<_AiInlineSelectableText> {
 
   Future<void> _copySelected() async {
     final String raw = widget.text;
-    final String picked = (raw.isNotEmpty && _start < _end)
-        ? raw.substring(_start.clamp(0, raw.length), _end.clamp(0, raw.length))
+    final int safeStart = _snapBoundary(raw, _start, forward: false);
+    final int safeEnd = _snapBoundary(raw, _end, forward: true);
+    final String picked = (raw.isNotEmpty && safeStart < safeEnd)
+        ? raw.substring(safeStart, safeEnd)
         : raw;
     await Clipboard.setData(ClipboardData(text: picked));
     HapticFeedback.lightImpact();

@@ -141,6 +141,93 @@ void main() {
     expect(scrollable.position.pixels, closeTo(280, 0.1));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('zero-size stickers render with finite dimensions', (
+    tester,
+  ) async {
+    const zeroSticker = LunaStickerAttachment(
+      filePath: '/tmp/nonexistent-zero-sticker.png',
+      thumbPath: '/tmp/nonexistent-zero-sticker.png',
+      mimeType: 'image/png',
+      isAnimated: false,
+      width: 0,
+      height: 0,
+    );
+    const halfZero = LunaStickerAttachment(
+      filePath: '/tmp/nonexistent-half-zero-sticker.png',
+      thumbPath: '/tmp/nonexistent-half-zero-sticker.png',
+      mimeType: 'image/png',
+      isAnimated: false,
+      width: 0,
+      height: 80,
+    );
+    final first = LunaChatMessage(
+      id: 'stk0',
+      text: '',
+      sender: LunaMessageSender.ai,
+      sticker: zeroSticker,
+      sentAtMs: 1000,
+    );
+    final second = LunaChatMessage(
+      id: 'stk1',
+      text: '',
+      sender: LunaMessageSender.ai,
+      sticker: halfZero,
+      sentAtMs: 2000,
+    );
+    await _showFeed(tester, [first, second]);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final firstSize = tester.getSize(
+      find.byKey(const ValueKey<String>('stk0')),
+    );
+    final secondSize = tester.getSize(
+      find.byKey(const ValueKey<String>('stk1')),
+    );
+    expect(firstSize.width.isFinite && firstSize.height.isFinite, isTrue);
+    expect(secondSize.width.isFinite && secondSize.height.isFinite, isTrue);
+    expect(firstSize.height, greaterThan(40));
+    expect(secondSize.height, greaterThan(40));
+  });
+
+  testWidgets('recalled sticker shrinks from media bounds instead of empty text', (
+    tester,
+  ) async {
+    const sticker = LunaStickerAttachment(
+      filePath: '/tmp/nonexistent-recall-sticker.png',
+      thumbPath: '/tmp/nonexistent-recall-sticker.png',
+      mimeType: 'image/png',
+      isAnimated: false,
+      width: 120,
+      height: 120,
+    );
+    final draft = LunaChatMessage(
+      id: 'media_draft',
+      text: '',
+      sender: LunaMessageSender.ai,
+      sticker: sticker,
+      sentAtMs: 1000,
+    );
+    final recalled = LunaChatMessage(
+      id: 'media_draft',
+      text: '',
+      sender: LunaMessageSender.ai,
+      sentAtMs: 1000,
+      recall: (text: '', atMs: 2000),
+    );
+    final row = find.byKey(const ValueKey<String>('media_draft'));
+    await _showFeed(tester, [draft], pendingRecall: draft.id);
+    await tester.pump();
+    final before = tester.getSize(row).height;
+    expect(before, greaterThan(100));
+    await _showFeed(tester, [recalled]);
+    await tester.pump(const Duration(milliseconds: 60));
+    final during = tester.getSize(row).height;
+    expect(during, greaterThan(40));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(row).height, lessThan(before));
+    expect(tester.takeException(), isNull);
+  });
 }
 
 LunaChatMessage _ai(String id, String text, int sentAtMs) => LunaChatMessage(
