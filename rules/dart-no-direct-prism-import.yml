@@ -8,4 +8,5 @@ ignores:
   - lib/theme/luna_prism.dart
   - lib/src/rust/**
 rule:
-  regex: "^import\\s+['\"]package:prism_ui/"
+  kind: import_or_export
+  regex: "package:prism_ui/"

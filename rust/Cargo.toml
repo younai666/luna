@@ -1,7 +1,8 @@
 [package]
 name = "rust_lib_luna"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
+resolver = "3"
 
 [lib]
 crate-type = ["cdylib"]
@@ -9,7 +10,7 @@ crate-type = ["cdylib"]
 [dependencies]
 base64 = "0.22"
 chrono = { version = "0.4.42", default-features = false, features = ["std"] }
-flutter_rust_bridge = "=2.13.0"
+flutter_rust_bridge = { version = "=2.13.0", default-features = false, features = ["anyhow", "dart-opaque", "portable-atomic", "rust-async", "thread-pool"] }
 hanconv = { version = "0.6", default-features = false }
 png = "0.18"
 reqwest = { version = "0.12", default-features = false, features = ["deflate", "gzip", "json", "rustls-tls-webpki-roots", "system-proxy"] }
@@ -49,3 +50,11 @@ strip = "symbols"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"

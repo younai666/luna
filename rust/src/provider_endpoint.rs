@@ -18,7 +18,7 @@ static ANDROID_VPN_ACTIVE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(target_os = "android")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_luna_luna_ProviderVpnObserver_setVpnActive(
     _env: *mut std::ffi::c_void,
     _receiver: *mut std::ffi::c_void,

@@ -1074,14 +1074,19 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
 
     // 6. Test fake JNINativeInterface vtable marshalling directly!
     unsafe {
-        static mut MOCK_BUF: Vec<u8> = Vec::new();
+        std::thread_local! {
+            static MOCK_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
         unsafe extern "system" fn mock_len(_env: JniEnv, arr: JbyteArray) -> i32 {
-            let slice = &*(arr as *const Vec<u8>);
+            let slice = unsafe { &*(arr as *const Vec<u8>) };
             slice.len() as i32
         }
         unsafe extern "system" fn mock_new(_env: JniEnv, len: i32) -> JbyteArray {
-            MOCK_BUF = vec![0u8; len as usize];
-            &raw mut MOCK_BUF as JbyteArray
+            MOCK_BUF.with(|buf| {
+                let mut guard = buf.borrow_mut();
+                *guard = vec![0u8; len as usize];
+                (&mut *guard as *mut Vec<u8>).cast::<std::ffi::c_void>()
+            })
         }
         unsafe extern "system" fn mock_get(
             _env: JniEnv,
@@ -1090,12 +1095,14 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
             len: i32,
             out: *mut i8,
         ) {
-            let slice = &*(arr as *const Vec<u8>);
-            std::ptr::copy_nonoverlapping(
-                slice[start as usize..].as_ptr(),
-                out.cast::<u8>(),
-                len as usize,
-            );
+            unsafe {
+                let slice = &*(arr as *const Vec<u8>);
+                std::ptr::copy_nonoverlapping(
+                    slice[start as usize..].as_ptr(),
+                    out.cast::<u8>(),
+                    len as usize,
+                );
+            }
         }
         unsafe extern "system" fn mock_set(
             _env: JniEnv,
@@ -1104,12 +1111,14 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
             len: i32,
             src: *const i8,
         ) {
-            let slice = &mut *(arr as *mut Vec<u8>);
-            std::ptr::copy_nonoverlapping(
-                src.cast::<u8>(),
-                slice[start as usize..].as_mut_ptr(),
-                len as usize,
-            );
+            unsafe {
+                let slice = &mut *(arr as *mut Vec<u8>);
+                std::ptr::copy_nonoverlapping(
+                    src.cast::<u8>(),
+                    slice[start as usize..].as_mut_ptr(),
+                    len as usize,
+                );
+            }
         }
         let mut vtable = [std::ptr::null::<std::ffi::c_void>(); 220];
         vtable[171] = mock_len as *const std::ffi::c_void;
