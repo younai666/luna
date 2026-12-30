@@ -3,6 +3,7 @@ name = "rust_lib_luna"
 version = "0.1.0"
 edition = "2024"
 resolver = "3"
+publish = false
 
 [lib]
 crate-type = ["cdylib"]
