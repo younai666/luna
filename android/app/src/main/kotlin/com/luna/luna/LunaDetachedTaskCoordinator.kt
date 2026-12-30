@@ -55,7 +55,6 @@ internal object LunaDetachedTaskCoordinator {
         }
         if (registration.getString("status") == "running") {
             try {
-                // Wait for WorkManager's durable enqueue before acknowledging the turn.
                 enqueueRecovery(context, jobId)
             } catch (error: Exception) {
                 persistFailure(context, jobId, registration, error.message ?: "Could not enqueue recovery.")
@@ -106,8 +105,6 @@ internal object LunaDetachedTaskCoordinator {
             status.put("ready_to_type_ms", prepared.opt("ready_to_type_ms"))
             return status
         } catch (error: Exception) {
-            // Invalid payloads cannot be replayed. Retain an existing duplicate's
-            // payload if it is already owned by an executing service or worker.
             if (!executions.containsKey(jobId)) LunaDetachedJobFiles.discard(context, jobId)
             throw error
         }

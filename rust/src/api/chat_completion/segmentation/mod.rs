@@ -1,4 +1,3 @@
-//! Model-authored boundaries, optional refinements, and final delivery coordinates.
 mod layout;
 mod llm;
 use super::{ai_reply_quote, RecallDirectiveDto, ReplySegmentQuoteDto, ReplyTargets};
@@ -19,7 +18,6 @@ pub(super) struct RecallBoundary {
 }
 
 impl ReplyBody {
-    /// The legacy transcript retains the original punctuation and authored line breaks.
     pub(super) fn transcript(self, after_image: Self) -> String {
         match (self.text.is_empty(), after_image.text.is_empty()) {
             (_, true) => self.text,
@@ -28,7 +26,6 @@ impl ReplyBody {
         }
     }
 
-    /// Replace the final authored draft before segmentation. Anchors into that draft expire.
     pub(super) fn replace_draft(&mut self, correction: Self) -> Option<RecallBoundary> {
         let end = self.text.rfind('\n');
         let draft = self.text.split_off(end.map_or(0, |i| i + 1));
@@ -62,7 +59,6 @@ impl ReplyBody {
 struct Segment {
     text: String,
     quote_slot: Option<usize>,
-    // Display this transient draft immediately before the segment.
     recall_draft: Option<String>,
 }
 
@@ -106,7 +102,6 @@ fn authored(text: &str, base: usize, quotes: &[(usize, usize)]) -> Vec<Segment> 
                 last.text.push_str(line);
                 continue;
             }
-        // Directive parsing anchors the start of the authored line, before its indentation.
         let at = base + text[..span.start].rfind('\n').map_or(0, |i| i + 1);
         let quote_slot = if punctuation {
             None
@@ -274,7 +269,6 @@ impl ReplyPlan {
     }
 }
 
-/// Offline proactive messages use the same local stages without a formatting request.
 pub(crate) fn local_bubbles(text: &str) -> Vec<String> {
     let plan = ReplyPlan::new(
         ReplyBody {

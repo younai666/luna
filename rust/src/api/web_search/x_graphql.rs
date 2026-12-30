@@ -1,6 +1,3 @@
-//! Guest GraphQL channel for login-free X (Twitter) posts, threads, and X Articles (`muse-tan`):
-//! - TweetResultByRestId, TweetDetail, ArticleByTweetId `content_state` reconstruction
-//! - Guest token rotation and `routeChunkHrefs` `queryId` refresh
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -15,7 +12,6 @@ use super::transport::{
 use super::x_channel::{valid_ascii_id, XReadMode};
 use super::{decode_xml_entities, FailureKind, WebSearchHit};
 
-// Public X Web app Bearer (documented public constant, not a user credential).
 const PUBLIC_WEB_BEARER: &str = "Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
 
 const RID_RELAY_FLAGS: &[&str] = &[
@@ -643,7 +639,6 @@ pub(super) async fn read_guest_graphql(
         chain.sort_by_key(|tw| (tw.id.len(), tw.id.clone()));
     }
 
-    // Complete X Article body via ArticleByTweetId when present.
     for tw in chain.iter_mut().take(2) {
         if !tw.is_article || Instant::now() >= deadline {
             continue;

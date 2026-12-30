@@ -108,7 +108,6 @@ abstract final class _LunaProfileBridge {
     return null;
   }
 
-  /// Creates or updates a structured Operit-inspired roleplay character card.
   static Future<PersonaLibraryDto> saveCharacterCardEntry(
     CharacterCardDto card, {
     bool setActive = true,
@@ -125,7 +124,6 @@ abstract final class _LunaProfileBridge {
       await LunaRustBridge._refreshActiveMemory();
       return lib;
     }
-    // Headless test fallback
     final PersonaLibraryDto prev = personaLibrary.value;
     final String id = card.id.trim().isEmpty
         ? 'card_${prev.cards.length + 1}'
@@ -184,7 +182,6 @@ abstract final class _LunaProfileBridge {
     personaLibrary.value = await importCharacterCards(cards: cards);
   });
 
-  /// Switches active roleplay character card.
   static Future<PersonaLibraryDto> selectCharacterCard(String cardId) =>
       _writeRole(() async {
         await LunaRustBridge.ensureInitialized();
@@ -207,7 +204,6 @@ abstract final class _LunaProfileBridge {
         return _publishFallbackPersona(nextLib);
       });
 
-  /// Deletes a non-default character card.
   static Future<PersonaLibraryDto> deleteCharacterCardEntry(String cardId) =>
       _writeRole(() async {
         await LunaRustBridge.ensureInitialized();
@@ -220,7 +216,6 @@ abstract final class _LunaProfileBridge {
           try {
             return await deleteCharacterCard(cardId: cardId);
           } finally {
-            // The card and model state are committed before SQLite cleanup.
             final library = loadPersonaLibrary();
             final nextBgs = _roleBackgroundMap(loadRoleChatBackgrounds());
             roleChatBackgrounds.value = nextBgs;
@@ -392,7 +387,6 @@ abstract final class _LunaProfileBridge {
     return nextLib;
   }
 
-  /// Persists global appearance configuration atomically in Rust and updates UI live.
   static Future<void> _appearanceWrites = Future<void>.value();
   static int _appearanceRevision = 0;
 

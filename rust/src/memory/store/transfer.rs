@@ -14,7 +14,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 fn unique(db: &Connection, card: &str, notes: Vec<Note>) -> DbResult<MemoryPreview> {
-    // Punctuation can be meaningful (e.g. 1.5 vs 15). Only skip exact matches.
     let mut seen: HashSet<Rc<str>> = HashSet::new();
     let mut topics: HashMap<String, Rc<str>> = HashMap::new();
     let mut query = db.prepare_cached(
@@ -53,7 +52,6 @@ fn unique(db: &Connection, card: &str, notes: Vec<Note>) -> DbResult<MemoryPrevi
     Ok(preview)
 }
 
-// A later edit, pin, archive or new chat evidence makes the note independent.
 const UNCHANGED: &str = "m.retired=0 AND m.updated_at_ms=i.imported AND NOT EXISTS(SELECT 1 FROM memory_evidence e WHERE e.card_id=m.card_id AND e.note_id=m.note_id)";
 impl Store {
     pub(crate) fn preview_notes(&self, card: &str, notes: Vec<Note>) -> DbResult<MemoryPreview> {
@@ -70,7 +68,6 @@ impl Store {
         valid_day(today)?;
         self.ensure_role(card)?;
         self.write(None, |tx| {
-            // Recheck duplicates under the writer lock; the preview is not a snapshot.
 
             let notes = unique(tx, card, entries)?.entries;
             if notes.is_empty() {
@@ -90,7 +87,6 @@ impl Store {
             for n in &notes {
                 let key = format!("import:{}", id()?);
                 let date = n.date.as_deref().unwrap_or("");
-                // Unknown chronology sorts before live evidence, never as a new event.
                 let source = day(date)
                     .filter(|_| date < today)
                     .map_or(0, crate::chat_time::date_to_utc_millis);

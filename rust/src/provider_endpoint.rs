@@ -70,8 +70,6 @@ fn allowed_ip(ip: IpAddr) -> Option<bool> {
         IpAddr::V4(ip) if is_public_v4(ip) => Some(false),
         IpAddr::V6(ip) if ip.is_loopback() => Some(true),
         IpAddr::V6(ip) => {
-            // Exclude local/link-local/multicast, IPv4 tunnels, documentation
-            // and special non-public prefixes. IPv4-mapped addresses obey IPv4 rules.
             if let Some(mapped) = ip.to_ipv4_mapped() {
                 return allowed_ip(mapped.into());
             }
@@ -92,7 +90,6 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         && !(a == 100 && (64..=127).contains(&b))
         && !(a == 192 && b == 0 && c == 0)
         && !(a == 198 && (b == 18 || b == 19))
-        // Azure's platform virtual address is reachable only from its own VMs.
         && ip != Ipv4Addr::new(168, 63, 129, 16)
 }
 
@@ -158,13 +155,11 @@ fn checked_addresses(
 
 fn is_proxy_fake_ip(ip: IpAddr) -> bool {
     match ip {
-        // Common Fake-IP pools use the IPv4 benchmarking range.
         IpAddr::V4(ip) => matches!(ip.octets(), [198, 18 | 19, ..]),
         IpAddr::V6(ip) => {
             if let Some(mapped) = ip.to_ipv4_mapped() {
                 return is_proxy_fake_ip(mapped.into());
             }
-            // Mihomo's example pool and the sing-box example pool.
             matches!(ip.segments(), [0xfdfe, 0xdcba, 0x9876, 0, ..])
                 || matches!(ip.segments(), [0xfc00, 0..=0x3fff, ..])
         }
@@ -185,8 +180,6 @@ fn select_addresses(
             allowed_ip(ip) == Some(false) || is_proxy_fake_ip(ip)
         })
     {
-        // A VPN owns these synthetic addresses and uses them to route by hostname.
-        // The HTTP client still verifies TLS for the original hostname.
         return Ok(system_addrs);
     }
     let failure = if system_addrs.is_empty() {
@@ -227,7 +220,6 @@ struct DnsAnswer {
 fn https_dns_lookup(host: &str, port: u16) -> Vec<SocketAddr> {
     static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
     let Some(client) = CLIENT.get_or_init(|| {
-        // Bootstrap without system DNS. TLS still verifies cloudflare-dns.com.
         reqwest::Client::builder()
             .no_proxy()
             .resolve_to_addrs(
@@ -325,8 +317,6 @@ fn resolve_host(host: &str, port: u16, allow_vpn_fake_ip: bool) -> Result<Vec<So
     Ok(vec![SocketAddr::new(ip, port)])
 }
 
-/// Resolve at the actual connect boundary so rebinding or mixed answers cannot
-/// bypass URL validation. Only an active Android VPN can use its Fake-IP answers.
 #[cfg(test)]
 pub(crate) fn resolve_provider_socket(netloc: &str) -> io::Result<Vec<SocketAddr>> {
     let (host, port) = netloc
@@ -336,8 +326,6 @@ pub(crate) fn resolve_provider_socket(netloc: &str) -> io::Result<Vec<SocketAddr
     resolve_host(host, port, true).map_err(Into::into)
 }
 
-/// Model endpoints are chosen by the device owner. Honor system DNS, including
-/// split-horizon LAN and VPN answers. Keep backup resolution for public names.
 pub(crate) struct ConfiguredEndpointDns;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]

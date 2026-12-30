@@ -128,7 +128,6 @@ class _PendingReviewSheetState extends State<_PendingReviewSheet> {
         setState(() => _detail = detail);
       }
     } catch (_) {
-      // Fall back to entry.previousContent when detail lookup fails.
     } finally {
       if (mounted) setState(() => _loadingDetail = false);
     }

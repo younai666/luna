@@ -158,7 +158,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                         call.argument<String>("scope") == "ai",
                     )
                     if (call.method == "importStickers") {
-                        // ACTION_OPEN_DOCUMENT grants access only to selected URIs.
                         beginMedia(
                             MediaRequest(Acquisition.STICKERS, result, options),
                             requirePermission = false,
@@ -398,7 +397,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                 File(activity.cacheDir, CAMERA_DIR).listFiles()?.forEach { file ->
                     if (file.lastModified() < cutoff) file.delete()
                 }
-                // A recreated Activity may still have a writer for either directory.
                 synchronized(backgroundLock) {
                     File(activity.filesDir, BACKGROUNDS_DIR).listFiles()?.forEach { file ->
                         if (file.extension == "tmp" && "_bg_" in file.name && file.isFile) {
@@ -409,7 +407,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                 pruneVault()
             }
         } catch (_: Exception) {
-            // Best-effort silent maintenance.
         }
     }
 
@@ -897,7 +894,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         val uniqueName = "${System.currentTimeMillis()}_${fileSequence.incrementAndGet()}_${safeStem}.$ext"
         val outFile = File(dir, uniqueName)
 
-        // Defense-in-depth against path traversal.
         val canonicalDir = dir.canonicalPath
         val canonicalOut = outFile.canonicalPath
         if (!canonicalOut.startsWith("$canonicalDir${File.separator}")) {
@@ -926,7 +922,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                 throw IllegalStateException("Selected image is empty.")
             }
 
-            // Validate image headers without allocating bitmap pixel memory.
             val bounds = BitmapFactory.Options().apply {
                 inJustDecodeBounds = true
             }
@@ -1017,9 +1012,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
             "image/jpg" -> "image/jpeg"
             else -> null
         }
-        // Preserve crisp lossless pixels for moderately sized PNG/JPEG/WEBP/GIF
-        // (e.g. screenshots with small text), otherwise resize + JPEG-compress.
-        // Skip raw passthrough when EXIF requests rotation so VLMs see upright pixels.
         if (!compactJpeg && passthroughMime != null &&
             !LunaImageExif.needsTransform(orientation) &&
             file.length() <= VISION_RAW_PASSTHROUGH_BYTES &&
@@ -1035,8 +1027,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         val decoded = LunaImageExif.applyOrientation(rawDecoded, orientation)
         if (compactJpeg) return encodeVisionJpeg(decoded, destination, compact = true)
         val encoded = encodeVisionJpeg(decoded, destination).toMutableMap()
-        // Screenshots may be sliced. Leave animated and other formats on the
-        // existing whole-image path.
         if (longEdge > VISION_MAX_LONG_EDGE_PX &&
             (detectedMime == "image/png" || detectedMime == "image/jpeg" || detectedMime == "image/jpg")
         ) {
@@ -1046,7 +1036,7 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         return encoded
     }
 
-    @Suppress("DEPRECATION") // The two-argument region decoder supports Android API 24–30.
+    @Suppress("DEPRECATION")
     private fun encodePhotoSlicesForVision(
         rawPath: String, count: Int, destination: File?
     ): List<Map<String, Any>> {
@@ -1106,7 +1096,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                 scaled = decoded.scale(targetW, targetH)
             }
             return writeVisionPhoto("image/jpeg", destination) { output ->
-                // Qwen realtime accepts JPEG only, at most 256 KiB after base64.
                 if (compact) {
                     val frame = ByteArrayOutputStream()
                     for (quality in intArrayOf(80, 60, 40, 25)) {
@@ -1312,7 +1301,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
             }
         }
 
-        // Sort newest-first; keep keepFile (if any) and prune oldest files past count or byte caps.
         activeFiles.sortByDescending { it.lastModified() }
         var keptCount = 0
         var keptBytes = 0L

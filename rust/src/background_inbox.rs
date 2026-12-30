@@ -507,8 +507,6 @@ impl InboxPayload {
         if bubbles.is_empty() {
             return Ok(());
         }
-        // Headless turns for the same role share a flight lock. Give each turn
-        // the same order in SQLite, the feed and the notification card.
         let previous_end: Option<i64> = store
             .read_with(|conn| {
                 conn.query_row(
@@ -553,7 +551,6 @@ impl InboxPayload {
             next += u32::from(kept);
         }
 
-        // Quotes index text segments only. Delivery timing also includes the media or recalled draft.
         let had_segment_quotes = !self.segment_quotes.is_empty();
         self.segment_quotes.retain_mut(|quote| {
             let Some(index) = quote.segment_index else {
@@ -826,9 +823,6 @@ pub(crate) struct PendingInboxTurn {
     pub reply_turn_id: Option<String>,
 }
 
-/// Returns un-acknowledged background turns (`(is_user, text, sent_at_ms)`) for `card_id`
-/// in chronological order so headless quick-replies and proactive ticks stay coherent
-/// even before Flutter merges `background_inbox`.
 pub(crate) fn pending_turns_for_card(
     store: &Store,
     card_id: &str,
@@ -860,7 +854,6 @@ pub(crate) fn pending_turns_with_ids_for_card(
                 let (json,cutoff) = row?;
                 let mut p: InboxPayload = serde_json::from_str(&json)?;
                 p.clean_assistant_text();
-                // Foreground followup drafts may still be interrupted before delivery.
                 if p.kind == "short_followup" || cutoff != 0 && p.user_sent_at_ms.is_some_and(|at| at <= cutoff) { continue; }
                 let turn_id = p.reply_turn_id.clone().or_else(|| Some(p.event_id.clone()));
                 if let Some(utext) = p.user_text.as_ref().filter(|t| !t.trim().is_empty()) {

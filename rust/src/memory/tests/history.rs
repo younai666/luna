@@ -152,7 +152,6 @@ fn editing_shared_evidence_keeps_subject_and_source_and_explicit_deletion_hides_
             Ok(())
         })
         .unwrap();
-    // An explicit memory may have been created before its source was indexed.
     store
         .write_with(|tx| {
             tx.execute("UPDATE memories SET origin=2", [])?;

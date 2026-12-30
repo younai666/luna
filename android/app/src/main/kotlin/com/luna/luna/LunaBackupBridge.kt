@@ -8,7 +8,6 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
-// Install before content providers, background jobs or Flutter can open SQLite.
 class LunaApplication : Application() {
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
@@ -57,7 +56,6 @@ internal class LunaBackupBridge(private val activity: Activity, private val task
                     if (!ready.isDirectory || pending.exists() || !ready.renameTo(pending)) {
                         result.error("restore", "无法准备恢复", null)
                     } else {
-                        // User has explicitly confirmed replacement and app exit.
                         activity.finishAndRemoveTask()
                         android.os.Process.killProcess(android.os.Process.myPid())
                     }

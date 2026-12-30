@@ -469,7 +469,6 @@ async fn deep_night_goes_quiet_and_bad_json_or_timeout_falls_back() {
 #[tokio::test]
 async fn multi_brief_waves_keep_first_before_later_and_isolate_offline_floors() {
     let members = members();
-    // 1. Busy/offline earlier speaker's 27s floor must NOT leak into subsequent online speakers.
     let mut all_msg = message("all-floor", None, "我", "大家报个名看看今晚去哪吃！");
     all_msg.is_mention_all = true;
     let plan = select(
@@ -517,7 +516,6 @@ async fn multi_brief_waves_keep_first_before_later_and_isolate_offline_floors() 
         );
     }
 
-    // 2. Topic::Named with 5 required pings + hot turn keeps First wave strictly before Later wave.
     let mut named = message("named-5", None, "我", "@成员0 @成员1 @成员2 @成员3 @成员4 快来帮我看下！");
     named.mentioned_card_ids = vec![
         "card_0".into(),

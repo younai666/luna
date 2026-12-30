@@ -40,7 +40,6 @@ fn enqueue(job: Job) {
         tokio::spawn(run(receiver));
         sender
     });
-    // Optional work. Keep the queue bounded even during large import bursts.
     let _ = sender.try_send(job);
 }
 
@@ -163,7 +162,6 @@ async fn run(mut receiver: mpsc::Receiver<Job>) {
         };
         match job {
             Some(Job::ScanLibrary) => {
-                // SQLite (including its busy wait) never runs on the chat runtime's workers.
                 if let Ok(Ok(items)) = tokio::task::spawn_blocking(pending_library).await {
                     library = VecDeque::from(items);
                 }
@@ -532,8 +530,6 @@ fn save_steal(
         }
         Ok(!added.added_ids.is_empty())
     });
-    // Native gallery import can win the same hash or fill the final slot while
-    // the file is copied. Only the winning row keeps its own original and frame.
     if !matches!(saved, Ok(true)) {
         let _ = std::fs::remove_file(candidate.file_path);
         let _ = std::fs::remove_file(candidate.thumb_path);

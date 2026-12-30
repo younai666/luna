@@ -379,7 +379,6 @@ fn web_fallback_discovers_release_when_api_is_rate_limited() {
     assert_eq!(found.size, 11_275_197);
     assert_eq!(found.digest, HELLO_SHA256);
 
-    // Already up-to-date device should see Ok(None) even when API is still cooling down.
     let up_to_date = check_with_fallback(
         http,
         &api_url,

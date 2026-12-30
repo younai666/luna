@@ -176,8 +176,6 @@ fn group_projection_tracks_the_current_slot_not_a_stale_private_snapshot() {
             let original = read_live(db, &card.id)?.unwrap();
             let (live, awake) = group_presence(db, &card, day + hour, 0, false)?;
             assert!(!awake && !live.location.contains("私密"));
-            // Sunday: the owl sleeps until 11:30; the private 01:00
-            // snapshot does not keep the group asleep past that boundary.
             assert!(!group_presence(db, &card, day + 11 * hour, 0, false)?.1);
             let (later, awake) = group_presence(db, &card, day + 11 * hour + hour / 2, 0, false)?;
             assert!(awake && !later.activity.contains("熟睡"));
@@ -186,8 +184,6 @@ fn group_projection_tracks_the_current_slot_not_a_stale_private_snapshot() {
         })
         .unwrap();
 
-    // A late private conversation without a state directive creates a
-    // static plan. Recovery and the card's 03:00–10:30 sleep must agree.
     let day = day + 24 * hour;
     apply_reactive_replan(&store, &card, day + hour, 0, None, PlanSource::ChatMutation, None).unwrap();
     store
@@ -875,7 +871,6 @@ async fn unavailable_member_finalizes_only_the_failed_slot() {
     let group = "group_test";
     append(&store, group, input("ask", "还在吗")).unwrap();
     let plan = slots(&store, "ask", &["card_0", "card_1"]);
-    // The plan may outlive a role's existence or provider configuration.
     store
         .write_with(|db| storage::remove_card_memberships(db, "card_0"))
         .unwrap();
@@ -1054,9 +1049,7 @@ async fn graceful_single_bubble_drain_commits_one_imminent_bubble_after_interjec
             message("imm_1", Some(card), "晚晚", "下一句不该发"),
         ])),
     );
-    // No caller holds an Activity across separate bridge calls.
     drop(state);
-    // User interjects mid-wave, which moves Ready slots into `draining`.
     append(&store, group, input("interject", "等一下先看我")).unwrap();
 
     let non_graceful = deliver(

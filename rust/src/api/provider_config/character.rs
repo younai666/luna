@@ -109,7 +109,6 @@ pub(super) fn new_card_id() -> Result<String, String> {
 
 pub(super) fn new_card_models(state: &PersistedState) -> CardModels {
     let mut template = state.models_for(None).unwrap_or(&state.default_models).clone();
-    // Freeze the legacy vault selection as part of the new card's template.
     if template.text_key_slot.is_none() {
         let pool = lock_unpoisoned(key_pool(false));
         template.text_key_slot = Some(pool.legacy_slot.clone().unwrap_or_default());
@@ -278,7 +277,6 @@ pub(crate) fn strip_thinking_blocks(raw: &str) -> String {
                     let resume = start_idx + close_rel + close_tag.len();
                     rest = &rest[resume..];
                 } else {
-                    // Preserve trailing prose if an opening tag was unclosed (e.g. examples/debug).
                     out.push_str(&rest[start_idx..start_idx + open_tag.len()]);
                     rest = &rest[start_idx + open_tag.len()..];
                 }
@@ -676,7 +674,6 @@ async fn write_character_draft(
         ),
     };
     crate::request_tasks::run(request_id, async move {
-        // If creating a new unsaved card, fall back to active/default card's model config.
         let effective_card = card_id
             .as_deref()
             .map(str::trim)

@@ -21,11 +21,11 @@ pub(super) const STATE_FILE_NAME: &str = "luna_state_v1.json";
 
 pub(super) const CONFIG_SUBDIR: &str = "luna_config";
 
-const DEFAULT_CONTEXT_LENGTH: u32 = 131_072; // 128K
+const DEFAULT_CONTEXT_LENGTH: u32 = 131_072;
 
 pub(super) const MIN_CONTEXT_LENGTH: u32 = 4_096;
 
-pub(super) const MAX_CONTEXT_LENGTH: u32 = 4_194_304; // 4M
+pub(super) const MAX_CONTEXT_LENGTH: u32 = 4_194_304;
 
 fn default_context_length() -> u32 {
     DEFAULT_CONTEXT_LENGTH
@@ -104,7 +104,6 @@ pub(super) struct CardModels {
     pub(super) reasoning_effort: ReasoningEffort,
     #[serde(default)]
     pub(super) image_provider: PersistedImageProvider,
-    // Missing fields read the legacy vault selection. An empty binding is explicit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) text_key_slot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,7 +132,6 @@ pub(super) struct PersistedState {
     pub(super) active_character_id: String,
     #[serde(default)]
     pub(super) character_cards: Vec<CharacterCardDto>,
-    // Round-trip retired settings, including any user-authored prompt, for older versions.
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub(super) immersive_by_card: serde_json::Value,
     #[serde(default)]
@@ -212,8 +210,6 @@ impl PersistedState {
 #[flutter_rust_bridge::frb(ignore)]
 impl Default for PersistedState {
     fn default() -> Self {
-        // Only seed a fresh install. Existing cards, legacy migrations and new
-        // user-authored roles must not inherit Luna's biography.
         let default_card = CharacterCardDto {
             character_setting: "你是 Luna，喜欢夜晚散步、录下街角的声音，正在慢慢拼一张自己的声音地图。留意小细节，偶尔会一本正经地开个冷玩笑，也有自己的偏好和小固执——比如不太爱吃过甜的东西，雨天反而愿意多待在窗边。".into(),
             relationship_baseline: "刚认识，熟了才会自然接彼此的梗；对方聊心事时先听着，不急着替对方拿主意。".into(),
@@ -271,7 +267,6 @@ pub(crate) fn ensure_headless_storage(data_dir: &str) -> Result<(), String> {
     initialize_storage(data_dir, || ())
 }
 
-// Read the foreground config under the same writer lock as the state reload.
 fn initialize_storage<T>(data_dir: &str, on_ready: impl FnOnce() -> T) -> Result<T, String> {
     let trimmed = data_dir.trim();
     if trimmed.is_empty() {

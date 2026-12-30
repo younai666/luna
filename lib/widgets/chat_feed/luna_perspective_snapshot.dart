@@ -1,7 +1,5 @@
 part of '../luna_chat_feed.dart';
 
-// Draw from the feed on every rebuild. No retained bitmap, gallery entry,
-// offscreen route or copied transcript survives a withdrawal.
 class _PerspectiveSnapshot extends StatelessWidget {
   const _PerspectiveSnapshot({
     super.key,

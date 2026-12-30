@@ -1,6 +1,5 @@
 part of '../customize_screen.dart';
 
-/// Per-character text model configuration.
 class TextModelConfigScreen extends StatefulWidget {
   const TextModelConfigScreen({super.key, this.cardId, this.fromChat = false});
 
@@ -649,7 +648,6 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
 
         const LunaGlassCardDivider(indent: 50.0),
 
-        // 上下文阈值 (auto-tracks 80% of 上下文长度; editable)
         Padding(
           padding: const EdgeInsets.fromLTRB(18.0, 13.0, 18.0, 13.0),
           child: Flex(
@@ -843,7 +841,6 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
               ),
               const SizedBox(height: 14),
 
-              // Card 1: API 协议 / API 地址
               LunaSurface(
                 borderRadius: prism.AppCorner.xl,
                 rimIntensity: 0.62,
@@ -852,7 +849,6 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    // 1) API 协议
                     Padding(
                       padding: const EdgeInsets.fromLTRB(
                         18.0,
@@ -904,7 +900,6 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
 
                     const LunaGlassCardDivider(indent: 50.0),
 
-                    // 2) API 地址
                     Padding(
                       padding: const EdgeInsets.fromLTRB(
                         18.0,

@@ -1,6 +1,3 @@
-// Opt-in offline Dart pipeline micro-benchmark (zero network, zero paid calls).
-// Run manually:
-//   flutter test --no-pub tool/benchmark_pipeline_test.dart --reporter expanded
 
 import 'dart:convert';
 import 'dart:io';

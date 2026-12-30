@@ -532,7 +532,6 @@ fn w1_strips_described_media_placeholders_respecting_code_and_inline_bare_words(
     );
     let cleaned = assistant_display_text(raw);
     assert!(!cleaned.contains("远超六十四字节"));
-    // Mid-sentence bracketed media labels are preserved as normal prose under Decision #8.
     assert!(cleaned.contains("看这句 [照片：猫猫打盹] 结尾"));
     assert!(!cleaned.contains("原地转圈"));
     assert!(cleaned.contains("这个 [图片] 对话里的词要留着"));
@@ -575,7 +574,6 @@ fn schedule_echoes_are_removed_from_delivery_and_history_without_touching_prose_
     assert!(parsed.remember.is_empty());
     assert_eq!(sanitize_assistant_history_content(&raw), clean);
     assert_eq!(sanitize_assistant_history_content(clean), clean);
-    // Under Decision #8, mid-sentence bracketed status labels stay intact in prose.
     assert_eq!(sanitize_assistant_history_content("你来了【睡觉中】，进来吧（离线）。"), "你来了【睡觉中】，进来吧（离线）。");
 }
 

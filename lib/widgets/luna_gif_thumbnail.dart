@@ -1,8 +1,6 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-/// Resizes the indexed frame rectangles and leaves each palette, loop setting,
-/// and frame delay intact. Flutter's animated codec otherwise uses native pixels.
 Uint8List resizeGifForCover(Uint8List bytes, int width, int height) {
   if (!needsGifResize(bytes, width, height)) return bytes;
 
@@ -69,8 +67,6 @@ Uint8List resizeGifForCover(Uint8List bytes, int width, int height) {
           sourceHeight,
         );
         if (right <= x || bottom <= y) {
-          // This patch covers zero sampled pixels. A transparent no-op frame
-          // preserves its delay and position in the animation.
           final delay = control != null && control.length == 8
               ? Uint8List.sublistView(control, 4, 6)
               : Uint8List(2);
@@ -222,7 +218,6 @@ Uint8List _sample(
     var cursor = code == next ? previous : code;
     final length =
         (cursor < clear ? 1 : lengths[cursor]) + (code == next ? 1 : 0);
-    // Skip dictionary phrases that contain no thumbnail samples.
     if (sampleRow < sourceRows.length && samplePosition() < seen + length) {
       var used = 0;
       if (code == next) stack[used++] = first;
@@ -242,7 +237,6 @@ Uint8List _sample(
         }
       }
     }
-    // The dictionary retains the leading pixel even when its phrase wasn't sampled.
     first = cursor < clear ? cursor : firstColors[cursor];
     if (previous >= 0 && next < 4096) {
       prefixes[next] = previous;

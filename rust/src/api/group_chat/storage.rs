@@ -73,8 +73,6 @@ pub(super) fn social_context(
     let relations: Vec<_> = relations.query_map(params![group, card], |row| {
         Ok(MemberImpression { member: row.get(0)?, impression: row.get(1)? })
     })?.collect::<Result<_, _>>()?;
-    // A directed impression and a past exchange are different evidence. Read
-    // the latter from live rows so recalls and clears also remove the example.
     let mut earlier_exchanges = Vec::new();
     if !relations.is_empty() {
         let mut history = db.prepare_cached(
@@ -266,8 +264,6 @@ pub(super) fn remove_card_memberships(db: &Connection, card: &str) -> DbResult<(
 
 fn insert_member(db: &Connection, group: &str, member: GroupMemberInput, now: i64) -> DbResult<String> {
     let card_id = member.card_id.trim();
-    // Check cards while holding the SQLite writer lock. Card deletion cleans
-    // memberships in the same writer queue after updating the card library.
     let card = all_character_cards_snapshot()
         .into_iter()
         .find(|card| card.id == card_id)
@@ -1131,7 +1127,6 @@ pub(super) fn sticker_context(
         }
         ids.push(id);
     }
-    // A three-slot duel can repeat the latest image after two deliveries.
     if allow_repeat && used == 2 {
         ids.retain(|id| Some(id) != last_in_turn.as_ref());
     }

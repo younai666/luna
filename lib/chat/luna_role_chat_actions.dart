@@ -1,4 +1,3 @@
-/// Chat maintenance callbacks registered by the active engine.
 class LunaRoleChatActions {
   LunaRoleChatActions._();
 

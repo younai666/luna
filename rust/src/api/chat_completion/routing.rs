@@ -50,8 +50,6 @@ fn put_text_weather_action(fields: &mut turn_context::ContextFields, may_lookup:
     put_turn_field(fields, "search_action", action.into());
 }
 
-/// Recovers tool calls emitted as literal `<tool_call>{...}</tool_call>` text
-/// by relays or models that drop structured `tool_calls` payloads.
 pub(super) fn extract_text_tool_calls(raw: &str) -> Vec<protocol::NativeToolCall> {
     let mut calls = Vec::new();
     let mut rest = raw;
@@ -96,10 +94,6 @@ pub(super) fn extract_text_tool_calls(raw: &str) -> Vec<protocol::NativeToolCall
     calls
 }
 
-/// Detects high-confidence "I cannot browse the internet / knowledge cutoff"
-/// denials that indicate an upstream relay silently stripped the `tools` field
-/// while returning HTTP 200. Excludes privacy refusals so blocked PII queries
-/// never trigger a fallback retry.
 pub(super) fn looks_like_silent_tool_drop(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() || trimmed.chars().count() > 360 {
@@ -392,8 +386,6 @@ where
         } else if round < MAX_TOOL_ROUNDS && !budget_exhausted {
             (tool_set, protocol::ToolChoice::Auto)
         } else if !exchanges.is_empty() {
-            // Preserve the tool schema for prior tool_use/tool_calls history & prefix cache,
-            // while disallowing any further tool calls on the final synthesis turn.
             (tool_set, protocol::ToolChoice::None)
         } else {
             (protocol::ToolSet::None, protocol::ToolChoice::Auto)
@@ -403,10 +395,6 @@ where
             return (Err(reply.unwrap_err()), used_web_search || prefetched.is_some_and(PreflightOutcome::reported));
         };
 
-        // Recover literal `<tool_call>{...}</tool_call>` blocks emitted in text by
-        // relays that fail to parse structured tool_calls. Never fabricate fake
-        // ToolExchanges (which trigger HTTP 400 across OpenAI/Anthropic/Gemini);
-        // instead aggregate results into Depth-0 turn fields and finish without tools.
         let mut recovered_calls = if !turn.has_tool_calls()
             && round < MAX_TOOL_ROUNDS
             && !budget_exhausted
@@ -554,7 +542,6 @@ where
             let assistant_turn = turn
                 .raw_assistant_turn
                 .unwrap_or_else(|| serde_json::json!({"role":"assistant","content":turn.text}));
-            // Phase 1: authorize up to MAX_TOOL_CALLS_PER_ROUND calls synchronously against prior-round taint & refs.
             let mut planned: Vec<(protocol::NativeToolCall, PlannedCall)> = Vec::new();
             let mut round_mem_reserved = 0usize;
             for (idx, call) in turn.tool_calls.into_iter().enumerate() {
@@ -583,7 +570,6 @@ where
             }
             memory_search_calls += round_mem_reserved;
 
-            // Phase 2: execute up to MAX_TOOL_CALLS_PER_ROUND approved tool calls concurrently while preserving exact slot order.
             enum SlotOutput {
                 Immediate(String),
                 Web(Vec<WebSearchHit>),
@@ -642,7 +628,6 @@ where
             let final_round = round + 1 == MAX_TOOL_ROUNDS
                 || loop_started.elapsed() >= TOOL_WALL_CLOCK_BUDGET;
 
-            // Phase 3: merge results strictly in original call_id order and update taint / refs.
             let mut results = Vec::with_capacity(metas.len());
             for (i, (call, (register_refs, is_trends, is_read))) in metas.into_iter().enumerate() {
                 let out = outputs.next().flatten();
@@ -730,8 +715,6 @@ where
             continue;
         }
 
-        // Fallback compatibility path for models/relays that downgrade off native
-        // tools and emit legacy `[[MEM_SEARCH:...]]` or `[[WEB_SEARCH:...]]` tags.
         if exchanges.is_empty() && !text_tool_recovered && (round == 0 || silent_drop_retried) {
             let mut parsed = parse_model_reply(&turn.text);
             let stripped_lookup =
@@ -784,8 +767,6 @@ where
                     });
                 return (final_reply, used_web_search || prefetched.is_some_and(PreflightOutcome::reported));
             }
-            // Unlike the legacy strict zero-text gate, honor a well-formed
-            // `[[WEB_SEARCH:...]]` fallback even if the model added brief filler text.
             let lower = turn.text.to_ascii_lowercase();
             let wants_text_web = parsed.web_search_query.is_some()
                 || (!parsed.has_delivery() && (lower.contains("web_") || lower.contains("web search")));
@@ -829,9 +810,6 @@ where
                         }
                     }
                 }
-            // If an upstream relay silently ignored `tools` (HTTP 200 with no
-            // tool_calls) and the model explicitly says it cannot browse/search,
-            // retry once with Depth-0 text-directive fallback instructions.
             if !silent_drop_retried
                 && round == 0
                 && tool_set != protocol::ToolSet::None
@@ -841,7 +819,6 @@ where
                     let mut retry_fields = active_fields.unwrap_or_default();
                     put_turn_field(&mut retry_fields, "tool_fallback", hint.into());
                     active_fields = Some(retry_fields);
-                    // A weather retry without tool support can still need both tool steps.
                     round += usize::from(!weather_from_memory);
                     continue;
                 }

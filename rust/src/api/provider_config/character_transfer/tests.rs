@@ -139,7 +139,6 @@ fn external_v2_and_v3_png_and_json_map_role_macros_and_text() {
             .unwrap();
     assert_eq!(plain.card.description, "夜雨 喜欢雨声。");
 
-    // Native V3 PNG and JSON round-trip preserves relationship_baseline, opening_statement, and mes_example.
     let v3_doc = serde_json::json!({
         "spec": "chara_card_v3",
         "spec_version": "3.0",
@@ -169,7 +168,6 @@ fn external_v2_and_v3_png_and_json_map_role_macros_and_text() {
         );
         assert_eq!(imported.card.chat_style, "简短随性。\n“齿轮慢了半拍。”");
     }
-    // External card without extensions.luna maps mes_example -> chat_style without losing first_mes.
     let v3_external = serde_json::json!({
         "spec": "chara_card_v3",
         "spec_version": "3.0",

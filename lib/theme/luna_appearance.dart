@@ -3,8 +3,6 @@ import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 
-/// Bitmask flags recording which color slots the user explicitly overrode
-/// instead of following Monet / theme defaults.
 abstract final class LunaCustomColorBit {
   static const int accent = 1 << 0;
   static const int chatBg = 1 << 1;
@@ -123,8 +121,6 @@ extension LunaRoleChatBackgroundExt on RoleChatBackgroundDto {
   bool get isCustom => hasImage || hasColor;
 }
 
-/// Applies a character card's optional chat background override onto [base]
-/// without mutating global settings or other chats.
 AppearanceConfigDto effectiveChatAppearance(
   AppearanceConfigDto base,
   RoleChatBackgroundDto? roleBg,

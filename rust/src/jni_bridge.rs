@@ -131,7 +131,7 @@ fn dream(
         ensure_headless_storage(std::str::from_utf8(storage)?)?;
     }
     let Some((card, _)) = character_reply_context(Some(id)) else {
-        return Ok(json!({"ok":true})); // Removed while queued.
+        return Ok(json!({"ok":true}));
     };
     let Some(text) = vault else {
         let delay = Store::current()?.dream_delay(&card, at, offset)?;
@@ -139,7 +139,6 @@ fn dream(
     };
     let _guard = HeadlessVaultGuard::enter(text, &[])?;
     let today = crate::living_timeline::resolve_local_clock(at, offset).local_date;
-    // Run CoW-staged sleep consolidation under the same per-card flight as manual refresh.
     let outcome = runtime()?.block_on(crate::memory::consolidate(
         card.id,
         today,
@@ -281,9 +280,6 @@ pub(crate) fn jni_finalize_inbox_media(
     })())
 }
 
-// ============================================================================
-// Raw JNI C-ABI bindings matching Android NDK `jni.h` JNINativeInterface slots
-// ============================================================================
 
 pub(crate) type JniEnv = *const *const *const c_void;
 pub(crate) type Jobject = *mut c_void;

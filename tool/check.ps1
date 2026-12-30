@@ -1,7 +1,3 @@
-# Windows: check the working tree without installing packages or contacting providers.
-# Runs independent verification lanes in parallel and enforces warnings-as-errors on
-# rust_lib_luna without mutating RUSTFLAGS (preserving shared dependency fingerprints
-# across check.ps1 and benchmark.ps1). Compatible with Windows PowerShell 5.1 and 7+.
 [CmdletBinding()]
 param(
     [switch]$Bridge,

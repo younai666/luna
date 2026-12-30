@@ -153,7 +153,6 @@ internal class LunaUpdateBridge(private val activity: Activity, private val task
     fun onActivityResult() {
         val (name, callback) = pendingUpdatePermission ?: return
         pendingUpdatePermission = null
-        // The settings activity need not return RESULT_OK when the user grants access.
         installUpdate(name, callback, requestPermission = false)
     }
 

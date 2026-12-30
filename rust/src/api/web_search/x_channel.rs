@@ -1,6 +1,3 @@
-//! Pure-HTTPS login-free X (Twitter) channel fusing:
-//! - `muse-xkit`: FxEmbed v2/v1 (status, conversation, profile+salvage, search stats) & Nitter pool
-//! - `muse-tan`: Guest GraphQL fallback delegated to `x_graphql`
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -362,7 +359,6 @@ pub(super) async fn search_nitter_pool(
     }
 }
 
-/// Concurrent lightweight FxEmbed v1 enrichment for top X status search hits.
 pub(super) async fn enrich_x_hits_fxembed(hits: &mut [WebSearchHit], deadline: Instant) {
     if deadline.saturating_duration_since(Instant::now()) < Duration::from_millis(900) {
         return;
@@ -438,7 +434,6 @@ pub(super) async fn read_x_target(
             let need_gql_first = mode == XReadMode::Thread;
             if !need_gql_first
                 && let Ok(hit) = read_fxembed_status_or_conv(url, handle.as_deref(), id, mode, deadline).await {
-                    // Escalate to Guest GraphQL only when an X Article placeholder lacks full body.
                     if !hit.snippet.contains("X Article") || hit.snippet.chars().count() >= 500 {
                         return Ok(hit);
                     }
@@ -624,7 +619,6 @@ pub(super) fn parse_fxembed_status_v1(
     })
 }
 
-/// Salvages complete JSON objects from a truncated FxEmbed statuses stream (`muse-xkit`).
 pub(super) fn salvage_statuses(raw: &str) -> Vec<Value> {
     let Some(start) = raw.find("\"statuses\"") else {
         return Vec::new();

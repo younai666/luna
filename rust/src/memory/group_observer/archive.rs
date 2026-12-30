@@ -99,7 +99,6 @@ impl Archive {
         let target = byte_start
             .max(rows.len().saturating_sub(RETAIN_ROWS))
             .max(1);
-        // A migrated group can have much more history than fits in one request.
         let mut block_bytes = 0;
         let block_end = rows
             .iter()
@@ -127,8 +126,6 @@ impl Archive {
         let mut messages = Vec::new();
         while let Some(row) = scanned.next()? {
             let is_ai: bool = row.get(4)?;
-            // Directed user requests belong to role memory. Peer responses still
-            // describe what happened in the shared conversation.
             if !is_ai && serde_json::from_str::<Mentions>(row.get_ref(6)?.as_str()?)?.direct().is_some() {
                 continue;
             }

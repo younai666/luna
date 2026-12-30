@@ -187,7 +187,6 @@ pub(super) fn anchor(raw: &str, local: Option<Date>) -> Option<Anchored> {
             replace(&mut text, phrase, local, delta, suffix)?;
         }
         if text.contains(['周', '星', '礼']) || text.bytes().any(|ch| ch.is_ascii_alphabetic()) {
-            // A bare weekday may be a recurring duty, not a date for its first occurrence.
             let weekday = i64::from(local.weekday().to_monday_zero_offset());
             for (target, (english, chinese)) in WEEKDAYS.into_iter().enumerate() {
                 let difference = target as i64 - weekday;

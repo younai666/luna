@@ -74,8 +74,6 @@ abstract final class LunaPrivateChatStorage {
     bool forFeed = false,
   }) async {
     final db = await _database;
-    // A long call can fill a whole page with hidden speech. Keep older
-    // bubbles reachable while bounding per-load paging to avoid startup stalls.
     var cursor = _int64(previous?.before);
     final pages = <List<LunaChatMessage>>[];
     var bubbles = 0;
@@ -98,8 +96,6 @@ abstract final class LunaPrivateChatStorage {
     final rows = pages.length == 1
         ? pages.single
         : [for (final page in pages.reversed) ...page];
-    // A retry must own the entire failed send, even at a page boundary,
-    // with a hard step cap against pathological history corruption.
     final group = rows.firstOrNull?.failedReplyGroupId;
     if (group != null) {
       final rest = <LunaChatMessage>[];
@@ -147,7 +143,6 @@ abstract final class LunaPrivateChatStorage {
     final fetched = ids.isEmpty
         ? const <String, LunaChatMessage>{}
         : await quoteSources(id, ids, cursor.toInt());
-    // Snapshot after the await: a concurrent reply may have added sources.
     final sources = <String, LunaChatMessage>{
       ...?previous?.sources,
       ...fetched,
@@ -181,7 +176,6 @@ abstract final class LunaPrivateChatStorage {
       row.id: _decodeMessage(row),
   };
 
-  // Complete snapshots are reserved for migration, recovery and media cleanup.
   static Future<List<LunaChatMessage>> loadMessages(
     String conversationId, {
     int? beforePosition,
@@ -365,8 +359,6 @@ abstract final class LunaPrivateChatStorage {
     hasUnread: row.unreadCount != 0,
   );
 
-  /// Keep the common prefix and suffix out of the bridge call. Existing rows
-  /// retain their relative order while a reply can insert bubbles between turns.
   static PrivateChatEditDto? messageEdit(
     String conversationId,
     List<LunaChatMessage> before,
@@ -479,8 +471,6 @@ abstract final class LunaPrivateChatStorage {
 
   static LunaChatMessage _decodeMessage(PrivateChatMessageDto row) {
     final isUser = row.sender == PrivateChatSender.user;
-    // The persisted user turn may belong to a detached worker. The current
-    // engine starts it as retryable and reattaches it during inbox recovery.
     final replyState =
         isUser &&
             row.replyState != null &&

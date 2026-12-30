@@ -152,7 +152,6 @@ fn imports_v1_rich_history_and_commits_before_archiving() {
     );
     drop(db);
 
-    // A legacy file appearing after a completed migration never replaces SQLite.
     fs::write(
         files.0.join("chat_history.json"),
         b"unreadable stale source",
@@ -549,7 +548,6 @@ fn catalog_flags_orphan_delivered_ai_reply_turn_id_and_recent_completed_turns_fi
         .unwrap();
     assert!(!db.catalog().unwrap().conversations[0].has_deferred_reply);
 
-    // An old orphan buried beyond the 192-row tail must not force a full-history startup load.
     {
         let mut conn = db.connection.lock().unwrap();
         let tx = conn.transaction().unwrap();
@@ -602,7 +600,6 @@ fn shared_read_pool_reuses_connections_across_internal_readers() {
     assert_eq!(db.readers.lock().unwrap().len(), 1);
 
     drop(db);
-    // Re-removing the database file succeeds on Windows once PrivateChatDatabase drops its shared pool.
     let db_path = files.0.join("luna_core").join("private_chat.sqlite3");
     assert!(fs::remove_file(&db_path).is_ok());
 }

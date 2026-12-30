@@ -147,7 +147,6 @@ class _SwipeToReplyState extends State<_SwipeToReply>
               ),
             ),
           Transform.translate(
-            // The leading bubble has only the feed's 16 dp gutter to move into.
             offset: Offset(
               widget.leadingBubble ? -distance * 0.2 : -distance,
               0,

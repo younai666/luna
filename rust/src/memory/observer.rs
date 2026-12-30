@@ -268,7 +268,6 @@ impl Plan {
         for message in &self.messages {
             let content = crate::stickers::without_captions(&message.content);
             if message.is_user {
-                // Several consecutive bubbles can form one direction and one reply.
                 if scene_continuation == Some(message.position) {
                     scene_continuation = message.position.checked_add(1);
                     continue;
@@ -280,7 +279,6 @@ impl Plan {
                 if let Some(direction) = sentences(&content).find(|s| scene_direction(s)) {
                     scene_continuation = message.position.checked_add(1);
                     hide_reply = true;
-                    // Preserve the scene boundary for later turns, without a citable ID.
                     let cue = excerpt(direction, 96);
                     let size = cue.chars().count();
                     if size <= budget {
@@ -337,7 +335,6 @@ impl Plan {
                 let content = prompt_text(&content);
                 if !meta(&content) && !content.is_empty() {
                     // Keep the exact selected role sentence for shared evidence; long story
-                    // sentences are useful as archive input even when they cannot be a note.
                     let parts = evidence_sentences(&content).take(4).enumerate();
                     for (i, part) in parts {
                         let classified = signal(part);
@@ -479,8 +476,6 @@ impl Input<'_> {
         let expressions = super::expressions::validate(reply.expressions);
         let threads = if matches!(self.plan.mode, Mode::Archive { .. }) {
             let mut seen = BTreeSet::new();
-            // Only an accepted continuation replaces its cited predecessors.
-            // A failed proposal must not erase a previously grounded thread.
             let mut replaced = BTreeSet::new();
             let mut threads = Vec::new();
             for candidate in reply.threads.into_iter().take(8) {
@@ -526,7 +521,6 @@ impl Input<'_> {
                 return None;
             }
             if !user.text.contains(value) {
-                // A sentence-number slip must never retire a fact using its neighbouring aside.
                 let mut matches = self
                     .sources
                     .values()
@@ -598,8 +592,6 @@ impl Input<'_> {
                     .any(|old| old.id == *id && old.topic == topic)
         });
         let tags = clean_tags(&entry.tags);
-        // Drop only an unanchored optional `event_date` instead of discarding
-        // the whole note (preserving `replaces` updates and high-emotion notes).
         let personal_event = entry
             .event_date
             .as_deref()
@@ -608,8 +600,6 @@ impl Input<'_> {
         if !durable_value(entry.importance, user.explicit, personal_event) {
             return None;
         }
-        // An observer may quote the entire correction as new_value but paraphrase
-        // it in text. Preserve the user's exact statement, not that paraphrase.
         let quoted_update = replaces.is_some()
             && entry.new_value.as_deref().map(str::trim) == Some(user.text.as_str())
             && entity.is_none()
@@ -872,7 +862,6 @@ impl Input<'_> {
         if !narrative && borrows_detail(text, &citations, role_terms) {
             return None;
         }
-        // A question is evidence of an open question, not of its answer.
         let supported = if question(text) {
             user_question
         } else {
@@ -909,8 +898,6 @@ fn clean_tags(raw: &[String]) -> String {
     kept.join(" ")
 }
 
-/// Derives a gentle, privacy-safe emotional aftereffect hint from the newest
-/// high-emotion (`emotion >= 4`) observed note without copying raw chat text.
 pub(super) fn aftereffect_hint(
     notes: &[Note],
 ) -> Option<(&'static str, crate::living_timeline::MoodTone, i64)> {

@@ -547,7 +547,6 @@ async fn current_article_read_and_cancellation_preserve_local_recall_across_prot
             let should_read = cancellation.is_empty();
             assert_eq!(result.used_web, should_read, "{protocol:?} {current}");
             assert_eq!(result.local_calls, 1);
-            // Under Decision #5, non-cancelled turns run preflight + both public read_url calls.
             assert_eq!(result.queries.len(), if should_read { 3 } else { 0 });
             if let Some(target) = result.queries.first() {
                 assert!(matches!(target, SearchTarget::Article(article) if article.as_str() == url));
@@ -589,7 +588,6 @@ async fn mixed_preflight_timeout_reports_missing_public_evidence_and_keeps_local
             &DialogueContext::default(),
             &[BUDGET],
             || async {
-                // The search layer returns no hits when its deadline expires.
                 let stalled = std::future::pending::<Vec<WebSearchHit>>();
                 assert!(tokio::time::timeout(Duration::from_millis(10), stalled)
                     .await
@@ -863,7 +861,6 @@ async fn search_to_read_ref_chain_blocks_injected_links_and_keeps_parallel_order
         let turns = [plain_turn("user", current)];
         let mem = DialogueContext::default();
         let script = vec![
-            // Round 0: parallel web_search (slow) + web_trends (fast).
             response(
                 protocol,
                 "",
@@ -873,7 +870,6 @@ async fn search_to_read_ref_chain_blocks_injected_links_and_keeps_parallel_order
                 ],
                 100,
             ),
-            // Round 1: follow opaque ref_id web:1 (body contains injected evil URL).
             response(
                 protocol,
                 "",
@@ -884,7 +880,6 @@ async fn search_to_read_ref_chain_blocks_injected_links_and_keeps_parallel_order
                 )],
                 150,
             ),
-            // Round 2: try to read private SSRF URL & unregistered ref web:9 (both MUST be blocked).
             response(
                 protocol,
                 "",
@@ -894,7 +889,6 @@ async fn search_to_read_ref_chain_blocks_injected_links_and_keeps_parallel_order
                 ],
                 200,
             ),
-            // Round 3: final synthesis.
             response(protocol, "查到了 Rust 仓库的所有权说明，已忽略未授权外链。", &[], 250),
         ];
         let (endpoint, server) = loopback(script).await;
@@ -989,7 +983,6 @@ async fn search_to_read_ref_chain_blocks_injected_links_and_keeps_parallel_order
         assert_eq!(reply.unwrap().1, "查到了 Rust 仓库的所有权说明，已忽略未授权外链。");
         assert_eq!(seen_targets.borrow().len(), 3, "{protocol:?}: injected URL must never execute");
         assert_eq!(requests.len(), 4);
-        // Round 1 wire body must expose opaque web:1/web:2 and NO raw https URLs.
         let round1 = requests[1].json.to_string();
         assert!(round1.contains("web:1") && round1.contains("web:2"), "{protocol:?}: {round1}");
         assert!(!round1.contains("https://github.com"), "{protocol:?}: raw URL leaked");
@@ -998,11 +991,9 @@ async fn search_to_read_ref_chain_blocks_injected_links_and_keeps_parallel_order
             vec!["call_a", "call_b"],
             "{protocol:?}: parallel results must keep call_id order"
         );
-        // Round 2 got README body and no ref handle for the injected link.
         let round2 = requests[2].json.to_string();
         assert!(round2.contains("Ownership rules"), "{protocol:?}");
         assert!(!round2.contains("web:3"), "{protocol:?}: embedded link must never register");
-        // Round 3 blocks both SSRF and unregistered ref_id read_url attempts.
         let round3 = requests[3].json.to_string();
         assert!(round3.contains("网页读取未执行"), "{protocol:?}");
     }

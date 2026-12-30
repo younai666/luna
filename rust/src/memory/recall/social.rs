@@ -1,8 +1,6 @@
 use super::{clean, Connection, DbResult, RecallQuery};
 use rusqlite::params;
 
-// A comment is evidence that the author was invited to see the post text,
-// not permission to read the photo, other replies or another role's posts.
 pub(super) fn moments(
     db: &Connection,
     card: &str,
@@ -55,9 +53,6 @@ pub(super) fn moments(
         .collect())
 }
 
-/// DM-scoped `memory_search` recall over older (>3 day) interacted Moments.
-/// Enforces the exact same firewall: `author = card OR (author = '' AND card commented)`,
-/// excludes `muted_authors`, body text only (never photos or other comments).
 #[allow(clippy::too_many_arguments)]
 pub(in crate::memory) fn search_moments(
     db: &Connection,

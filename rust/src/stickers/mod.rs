@@ -326,8 +326,6 @@ pub(crate) fn caption(description: Option<&str>) -> String {
     description.map_or_else(|| "[表情包]".into(), |text| format!("[表情包: {text}]"))
 }
 
-/// Sticker captions are image-derived context. Strip them before any evidence,
-/// durable memory search, explicit remember/forget or public search routing.
 pub(crate) fn without_captions(text: &str) -> std::borrow::Cow<'_, str> {
     let Some(start) = text.find("[表情包") else {
         return text.into();

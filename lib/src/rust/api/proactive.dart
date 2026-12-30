@@ -101,7 +101,6 @@ Future<PlatformInt64?> recordUserMessageActivity({
   localOffsetMinutes: localOffsetMinutes,
 );
 
-/// Confirms the precise check-in bubble after Flutter has persisted a direct reply.
 Future<void> confirmEventCheckin({
   required String cardId,
   required String text,
@@ -131,8 +130,6 @@ Future<void> ackInboxEvents({required List<String> eventIds}) =>
 Future<List<DetachedJobStatusDto>> listActiveDetachedJobs() =>
     RustLib.instance.api.crateApiProactiveListActiveDetachedJobs();
 
-/// Durable background completion event produced by Kotlin/Rust headless workers
-/// (`detached_reply`, `detached_image`, `proactive`, `quick_reply`) for atomic merge by Flutter.
 class BackgroundInboxEventDto {
   final GroupMessageDto? groupMessage;
   final GroupMessageDto? groupReactionMessage;
@@ -300,7 +297,6 @@ class BackgroundInboxEventDto {
           errorMessage == other.errorMessage;
 }
 
-/// Persisted execution state of a detached background job.
 class DetachedJobStatusDto {
   final String jobId;
   final String kind;
@@ -352,7 +348,6 @@ class DetachedJobStatusDto {
           updatedAtMs == other.updatedAtMs;
 }
 
-/// Persistent live character state derived from L2 daily plan & reactive updates.
 class LiveCharacterStateDto {
   final String cardId;
   final String localDate;
@@ -463,7 +458,6 @@ class ProactiveGroupConfigDto {
           nextStepAtMs == other.nextStepAtMs;
 }
 
-/// Per-role proactive messaging configuration & status (pure local BYOK, default OFF).
 class ProactiveRoleConfigDto {
   final String cardId;
   final bool enabled;

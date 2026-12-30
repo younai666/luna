@@ -321,8 +321,6 @@ impl GroupPlan {
                 }
             }
             participants.retain(|card| members.iter().any(|member| !member.deleted && member.card == *card));
-            // A flush can run while the current round is still generating its
-            // first reply. Leave explicit user evidence available to that reply.
             if end == observed
                 || !more && (!flush && !sources.is_empty() && sources.len() < BATCH_THRESHOLD
                     || participants.is_empty() && sources.iter().any(|source| {
@@ -611,7 +609,6 @@ impl GroupPlan {
                     }
                     (&row.id, &row.text)
                 } else {
-                    // Old words alone cannot create a relationship, nor imply the reverse direction.
                     let old = proposed.refs.iter().filter_map(|key| prior_lore_refs.get(key))
                         .find(|line| line.card.as_deref() == Some(to) && from_row.quote.as_ref() == Some(&line.id))?;
                     (&old.id, &old.text)
@@ -867,8 +864,6 @@ fn persist_fact(
     let id = if let Some(id) = old {
         id
     } else {
-        // Leave migrated at its default so a later DM read can still import any
-        // legacy role vault. A forgotten role is excluded by the epoch guard.
         conn.execute(
             "INSERT OR IGNORE INTO role_memory(card_id) VALUES(?1)",
             [card],

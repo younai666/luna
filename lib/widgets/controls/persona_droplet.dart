@@ -1,7 +1,5 @@
 part of '../luna_cute_controls.dart';
 
-/// Shared fluid `sminCubic` liquid-droplet global character card selector (`当前人设`),
-/// used identically in `设置` (below the Persona island) and inside `人设`.
 class LunaCurrentPersonaDropletBar extends StatefulWidget {
   const LunaCurrentPersonaDropletBar({
     super.key,
@@ -34,8 +32,6 @@ class _LunaCurrentPersonaDropletBarState
   static const double _rowHeight = 46.0;
   static const double _maxListHeight = 236.0;
 
-  // Silky viscoelastic droplet release & critically-damped fluid retraction
-  // (zero harsh slam, zero jank against sibling cards).
   static const SpringDescription _openSpring = SpringDescription(
     mass: 1.0,
     stiffness: 300.0,
@@ -120,9 +116,6 @@ class _LunaCurrentPersonaDropletBarState
     final String currentActiveId = LunaRustBridge.activeCharacterCard.id;
     final bool changed = card.id != currentActiveId;
 
-    // 1. Optimistically update the pill title immediately and start the smooth
-    //    fluid retraction FIRST — zero blocking FFI/disk/form rebuilds while
-    //    the droplet glides back into the main capsule.
     if (changed && mounted) {
       setState(() => _optimisticCard = card);
     }

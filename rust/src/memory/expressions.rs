@@ -79,7 +79,6 @@ impl ExpressionCooldowns {
     }
 }
 
-/// Clears all `dm`-scoped learned expressions for a character card (e.g. after persona edits).
 pub(crate) fn clear_card_expressions(conn: &Connection, card_id: &str) -> rusqlite::Result<usize> {
     conn.execute(
         "DELETE FROM learned_expressions WHERE scope_type=?1 AND scope_id=?2",
@@ -227,7 +226,6 @@ pub(in crate::memory) fn select(
         return Ok(Vec::new());
     }
     candidates.sort_by_key(|item| std::cmp::Reverse((item.0, item.1, item.2)));
-    // Do not seed an unrelated mannerism just because it has cooled down.
     let take = candidates
         .iter()
         .take(2)

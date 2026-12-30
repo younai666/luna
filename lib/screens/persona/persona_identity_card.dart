@@ -15,7 +15,6 @@ import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_text_menu.dart';
 
-/// Picks and persists an avatar file locally, cleaning up superseded drafts.
 Future<String?> pickAndPersistPersonaAvatar({
   required String cardId,
   required String currentPath,
@@ -44,7 +43,6 @@ Future<String?> pickAndPersistPersonaAvatar({
   return persisted;
 }
 
-/// Immediately updates only `avatarPath` on an already-saved character card.
 Future<bool> savePersonaAvatarOnly({
   required String cardId,
   required String previousSavedPath,
@@ -77,8 +75,6 @@ Future<bool> savePersonaAvatarOnly({
   return true;
 }
 
-/// Top minimalist identity card uniting avatar picker, live display preview,
-/// and core single-line identity fields (name, remark, one-line tagline).
 class PersonaIdentityCard extends StatelessWidget {
   const PersonaIdentityCard({
     super.key,

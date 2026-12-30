@@ -387,8 +387,6 @@ pub(super) fn scrub_leaked_directives(
         {
             continue;
         }
-        // Drop standalone lines that are purely a fake image placeholder (e.g. `[图片]` / `[用户发送了一张图片]`),
-        // skipping code blocks and inline backticks.
         if !inside_fence && !trimmed.starts_with('`') {
             let unwrapped = trimmed
                 .trim_start_matches(['[', '【', '［', '(', '（'])
@@ -397,7 +395,6 @@ pub(super) fn scrub_leaked_directives(
                 continue;
             }
         }
-        // Drop standalone leaked JSON image payloads if brackets were completely stripped/omitted.
         if !inside_fence
             && trimmed
                 .strip_prefix('{')
@@ -411,8 +408,6 @@ pub(super) fn scrub_leaked_directives(
             continue;
         }
 
-        // Remove inline placeholders (`[图片: 描述]`, `[用户发送了一张图片]`, `[已撤回一条消息]`)
-        // outside code blocks and inline backticks.
         let bare_cleaned = if inside_fence {
             Cow::Borrowed(raw_line)
         } else {

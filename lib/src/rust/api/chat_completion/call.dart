@@ -24,8 +24,6 @@ Future<String> realtimeCallContext({
   localTime: localTime,
 );
 
-/// A call shares identity and recall, not the message delivery protocol. The
-/// client commits only utterances actually played, never speculative speech.
 Stream<String> voiceCallReply({
   required String cardId,
   String? conversationId,

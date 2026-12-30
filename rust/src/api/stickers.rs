@@ -24,8 +24,6 @@ pub struct StickerDto {
     pub description: Option<String>,
 }
 
-/// Media already owned by the conversation. The library can delete its copy
-/// independently, including while a detached reply is being delivered.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StickerMediaDto {
     pub sticker_id: Option<String>,

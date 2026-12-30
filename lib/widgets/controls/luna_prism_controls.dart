@@ -1,10 +1,5 @@
 part of '../luna_surface.dart';
 
-/// Tactile `prism_ui` segmented control wrapper with selection haptics.
-///
-/// Directly delegates to [prism.SegmentedControl] for exclusive selection, and
-/// mirrors its exact pill geometry & [prism.PressSurface] motion when
-/// [allowDeselect] or a compact [height] is requested (e.g., optional gender).
 class LunaPrismSegmentedControl<T> extends StatelessWidget {
   const LunaPrismSegmentedControl({
     super.key,
@@ -137,7 +132,6 @@ class LunaPrismSegmentedControl<T> extends StatelessWidget {
   }
 }
 
-/// Option descriptor for [LunaPrismOptionButton].
 @immutable
 class LunaOptionChoice<T> {
   const LunaOptionChoice({
@@ -153,8 +147,6 @@ class LunaOptionChoice<T> {
   final prism.Glyph? glyph;
 }
 
-/// In-place morphing popup option selector powered by `prism_ui`'s
-/// [prism.PopupAnchor], [prism.PopupMenu], and [prism.PopupValueText].
 class LunaPrismOptionButton<T> extends StatelessWidget {
   const LunaPrismOptionButton({
     super.key,
@@ -230,8 +222,6 @@ class LunaPrismOptionButton<T> extends StatelessWidget {
   }
 }
 
-/// Presents a spring-physics snapping bottom sheet backed by `prism_ui`'s
-/// [prism.SnapSheetRoute].
 Future<T?> showLunaPrismSnapSheet<T>({
   required BuildContext context,
   required prism.SnapSheetBuilder builder,
@@ -278,8 +268,6 @@ Future<T?> showLunaPrismSnapSheet<T>({
   );
 }
 
-/// Material Design 3 calibrated drag handle (`32×4dp`, subtle opacity,
-/// generous vertical breathing room) replacing `prism.SheetDragHandle`.
 class LunaSheetDragHandle extends StatelessWidget {
   const LunaSheetDragHandle({super.key});
 
@@ -307,9 +295,6 @@ class LunaSheetDragHandle extends StatelessWidget {
   }
 }
 
-/// Dual-material content shell placed inside [showLunaPrismSnapSheet] so both
-/// Material You standard and optional `liquid_glass` modes share one spring
-/// drag-to-dismiss sheet with crisp drag handle & safe-area spacing.
 class LunaPrismSheetContent extends StatelessWidget {
   const LunaPrismSheetContent({
     super.key,
@@ -366,7 +351,6 @@ class LunaPrismSheetContent extends StatelessWidget {
   }
 }
 
-/// Shared pill-shaped dialog action button backed by [prism.PressSurface].
 class LunaDialogPillButton extends StatelessWidget {
   const LunaDialogPillButton({
     super.key,
@@ -428,8 +412,6 @@ class LunaDialogPillButton extends StatelessWidget {
   }
 }
 
-/// Opens a `prism_ui` spring-animated contextual [prism.PopupMenu] anchored to
-/// a global touch point or bounding rect while keeping [avoidRect] clear.
 Future<void> showLunaPrismContextMenu({
   required BuildContext context,
   required List<prism.PopupMenuItem> items,

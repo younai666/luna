@@ -1,4 +1,3 @@
-//! Keep the product name separate from the requested release and the engine's locale.
 use super::{contains_subject, FailureKind, Instant, SearchEngine, WebSearchHit, APP_UA};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -17,8 +16,6 @@ impl Release {
 
     pub(super) fn waves(&self, refresh: bool) -> Vec<&'static [SearchEngine]> {
         use SearchEngine::*;
-        // Fixed publisher URLs need no user text. Follow up with web engines on
-        // a miss or when asked to refresh and cross-check.
         let primary: &'static [SearchEngine] =
             match (self.entity.to_ascii_lowercase().as_str(), self.models) {
                 ("gpt" | "openai" | "openai gpt", true) => &[OpenAiModels],
@@ -132,7 +129,6 @@ pub(super) async fn fetch(
         DeepSeekModels => "https://api-docs.deepseek.com/quick_start/pricing/",
         _ => unreachable!("not a release source"),
     };
-    // The stable channel manifest also enumerates every target after the Rust package header.
     let body = if engine == RustStable {
         super::fetch_text(url, APP_UA, deadline, 128 * 1024, false).await?
     } else {

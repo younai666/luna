@@ -21,8 +21,6 @@ PlatformInt64 replyReadingMs({
   photos: photos,
 );
 
-/// Absolute times shared by history, typing indicators and Android notifications.
-/// `not_before_ms` also lets a foreground continuation preload silently.
 List<ReplyDeliveryTiming> planReplyDelivery({
   required List<ReplyDeliveryBubble> bubbles,
   required ReplyAttention attention,

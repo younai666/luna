@@ -153,8 +153,6 @@ pub(super) struct LiveContext {
     pub(super) night_chat: Option<NightChat>,
 }
 
-/// Priority order for schedule slots:
-/// `ChatMutation (4) > MemoryPlan (3) > DailyPlan (2) > StaticRoutine (1)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[derive(Default)]
@@ -199,8 +197,6 @@ pub(crate) struct TimelineSlot {
     pub condition: CharacterCondition,
     #[serde(default)]
     pub source: PlanSource,
-    // Older or DM-derived plans can still inform availability. Only slots
-    // generated without private inputs may share their scene text in groups.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub group_scene: bool,
 }
@@ -325,8 +321,6 @@ pub(crate) fn resolve_local_clock(now_ms: i64, offset_minutes: i32) -> LocalCloc
     }
 }
 
-/// Merges a candidate slot into an existing slot respecting `PlanSource` priority:
-/// `ChatMutation > MemoryPlan > DailyPlan > StaticRoutine`.
 pub(crate) fn merge_slot_with_priority(
     existing: &TimelineSlot,
     candidate: TimelineSlot,
@@ -376,8 +370,6 @@ pub(super) fn overlay_slot(slots: &mut Vec<TimelineSlot>, local: TimelineSlot) {
     *slots = merged;
 }
 
-/// Project only the static portions of today's schedule from the card. A
-/// private replan at noon must not replace a night owl's entire morning.
 fn group_schedule(
     db: &Connection, card: &CharacterCardDto, clock: &LocalClock, at: i64, offset: i32,
 ) -> DbResult<(DailyPlan, LiveContext)> {
@@ -400,8 +392,6 @@ fn group_schedule(
     if let Some((rest_from, earliest)) = context.night_chat.as_ref()
         .and_then(|night| night.recovery(&plan.local_date, at, offset))
     {
-        // A late sleeper's first slot may be awake. Six hours of recovery
-        // must not insert a 75-minute wake-up inside their normal sleep.
         let mut wake = earliest;
         for slot in &plan.slots[find_slot_index(&plan.slots, earliest)..] {
             if group_wake_awake(slot) { break; }
@@ -425,16 +415,12 @@ pub(crate) fn group_wake_live(
     Ok(group_scene(card, plan, resolve_local_clock(at, offset), at, context).0)
 }
 
-/// Recent speech is evidence of attention in this group only. Never change
-/// the stored day plan, private live state, or proactive wake forecast.
 pub(crate) fn group_presence(
     db: &Connection, card: &CharacterCardDto, at: i64, offset: i32, recent: bool,
 ) -> DbResult<(LiveCharacterState, bool)> {
     let clock = resolve_local_clock(at, offset);
     let (plan, context) = group_schedule(db, card, &clock, at, offset)?;
     let (mut live, awake) = group_scene(card, &plan, clock, at, context);
-    // Only a selected speaker's scene is sent to the model. A possible
-    // wake-up here is not evidence of speech and cannot make a peer online.
     if !awake {
         live.context.condition.availability = Availability::Distracted;
         live.context.condition.energy = Energy::Low;
@@ -473,7 +459,6 @@ fn group_scene(
         context,
     };
     // Keep the current readiness, without DM-derived aftereffect wording.
-    // Observer-derived emotional aftereffects are strictly private (never leak to group chat).
     if projected
         .context
         .aftereffect
@@ -491,8 +476,6 @@ fn group_scene(
     (projected, awake)
 }
 
-// Calls may be interrupted or superseded while a worker is reading. Project
-// the same slot as a DM without taking a writer lock or advancing the clock.
 pub(crate) fn call_timeline_note(
     conn: &Connection, card: &str, now: i64, offset: i32, opening: bool,
 ) -> DbResult<String> {
@@ -507,8 +490,6 @@ pub(crate) fn call_timeline_note(
     Ok(format_live_timeline_tail(now, offset, opening, &plan, &live))
 }
 
-/// Formats 1–2 concise natural sentences for L3 `@ Depth 0` dynamic user-tail injection.
-/// NEVER injected into the static System Prompt.
 pub(crate) fn format_live_timeline_tail(
     now_ms: i64,
     offset_minutes: i32,

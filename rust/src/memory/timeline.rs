@@ -310,8 +310,6 @@ enum ConversationScope {
     All,
 }
 
-// Walk backwards from the question through visible messages. The first gap ends
-// the current exchange; the next ends the previous one, even in a single chat.
 fn previous_session(conn: &Connection, target: &Timeline<'_>) -> DbResult<Option<(i64, i64)>> {
     let mut stmt = conn.prepare_cached("SELECT m.sent_at_ms FROM chat_messages m JOIN conversations c USING(conversation_id)
         WHERE c.card_id=?1 AND c.conversation_id=?2 AND c.deleted=0 AND m.recalled=0 AND m.content<>''
@@ -386,8 +384,6 @@ pub(super) fn timeline_quotes(
         let conversation = match scope {
             ConversationScope::Current => Some(target.conversation.to_owned()),
             ConversationScope::All if label != "recent_conversation" => None,
-            // A request for the previous chat (or a fallback to the most recent
-            // chat) refers to one exchange, even in a legacy multi-chat vault.
             _ => {
                 let others = matches!(scope, ConversationScope::Others);
                 let newest: Option<String> = conn.prepare_cached(&format!(

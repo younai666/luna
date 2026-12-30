@@ -211,8 +211,6 @@ extension _LunaBackgroundSync on LunaChatEngine {
     try {
       await _syncBackgroundInboxInternal();
       if (!_isCurrentReply(turn) || turn.stagedFromInbox) return;
-      // The job can finish before the watcher is attached. Check the durable
-      // inbox again if the Android callback raced submission.
       final status = await LunaBackgroundBridge.getDetachedJobStatus(jobId);
       if (status != null && !status.isRunning) {
         await _syncBackgroundInboxInternal();
@@ -269,8 +267,6 @@ extension _LunaBackgroundSync on LunaChatEngine {
       if (conversationForCard(card) case final chat?) {
         await _ensureConversationHistory(chat.id);
         if (_disposed || clearedSinceStart(card)) continue;
-        // A detached job can complete long after its owner scrolled out of
-        // the resident page. Do not acknowledge it as missing on that basis.
         final jobs = {
           for (final job in activeJobs)
             if (job.isRunning && job.cardId == card) ?job.replyTurnId,
@@ -321,8 +317,6 @@ extension _LunaBackgroundSync on LunaChatEngine {
         ackIds.add(event.eventId);
         continue;
       }
-      // The native worker replaces its sprite with an animated GIF before
-      // telling Flutter the job is complete.
       final missingOwner = _missingDetachedOwner(event);
       if (!missingOwner &&
           event.generatedImageIsSpriteSheet &&
@@ -396,7 +390,6 @@ extension _LunaBackgroundSync on LunaChatEngine {
           _rememberMergedEventId(event.eventId);
         }
       } catch (_) {
-        // Leave the entire group batch available for the next sync pass.
         LunaDiagnostics.record(LunaEvent.backgroundFailed);
       }
     }
@@ -636,7 +629,6 @@ extension _LunaBackgroundSync on LunaChatEngine {
     rust_proactive.BackgroundInboxEventDto event,
     String? voicePath,
   ) {
-    // An older Android build could leave an unshown continuation in SQLite.
     if (event.kind == 'short_followup' ||
         LunaRustBridge.characterCard(event.cardId) == null) {
       return false;
@@ -651,7 +643,6 @@ extension _LunaBackgroundSync on LunaChatEngine {
         : null;
     if (localTurn?.stagedFromInbox == true) return false;
     if (current.any((m) => !m.isUser && m.replyGroupId == groupId)) {
-      // A restarted engine may already own this event's deferred bubbles.
       final queued = [?session.active, ?session.activeInbox, ...session.queue, ...session.inboxQueue];
       var foundQueued = false;
       for (final staged in queued) {
@@ -875,8 +866,6 @@ extension _LunaBackgroundSync on LunaChatEngine {
       }
     }
 
-    // Legacy inbox rows have already completed delivery. Their event time was
-    // the only timestamp recorded by old versions.
     final timing = event.deliveryTiming;
     if (timing != null && timing.length != bubbles.length) {
       LunaDiagnostics.record(LunaEvent.backgroundFailed);

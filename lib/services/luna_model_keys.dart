@@ -15,9 +15,6 @@ class LunaModelKeySelection {
   final int? activeIndex;
 }
 
-/// The shared encrypted pool for one credential type. A card persists only
-/// its opaque slot ID in Rust. Reordering or deleting pool entries cannot
-/// silently move a card to a different credential.
 class LunaModelKeyStore extends ChangeNotifier {
   LunaModelKeyStore(this.scope, {required this.onPoolChanged});
 
@@ -59,7 +56,6 @@ class LunaModelKeyStore extends ChangeNotifier {
     };
   }
 
-  /// The bridge serializes mutations with character creation and deletion.
   Future<String> add(String secret) async {
     final key = secret.trim();
     if (key.isEmpty || utf8.encode(key).length > 4096) {
@@ -124,11 +120,8 @@ class LunaModelKeyStore extends ChangeNotifier {
         return _KeySet(ids, keys, legacy);
       }
     } on FormatException {
-      // A JSON parser error may include the original payload.
     } on TypeError {
-      // Invalid entries are reported without the payload.
     } on RangeError {
-      // Invalid legacy selection.
     }
     throw const FormatException('Invalid API key set.');
   }

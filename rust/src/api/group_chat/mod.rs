@@ -1,12 +1,3 @@
-//! Group storage, scheduling and incremental reply delivery:
-//! - `director`: speaker turn routing, farewell/serious-tone detection (`is_farewell`, `is_serious_or_sad`).
-//! - `execution`: multi-member response orchestration, streaming delivery, and reply state machine.
-//! - `formatter`: prompt formatting, mention parsing, and group transcript serialization.
-//! - `images`: group image attachment handling and caption plumbing.
-//! - `proactive`: scheduled group check-ins and presence checks.
-//! - `social`: inter-member relation updates and group lore observations.
-//! - `storage`: SQLite group CRUD, membership changes, and message persistence.
-//! - `tests`: group chat unit and regression suites.
 mod director;
 pub(in crate::api) use director::{is_farewell, is_serious_or_sad};
 mod execution;
@@ -68,7 +59,6 @@ pub struct GroupMentionDto {
     pub label: String,
     pub card_id: Option<String>,
     pub is_user: bool,
-    /// UTF-16 range, matching Flutter's text offsets.
     pub start: u32,
     pub end: u32,
 }
@@ -109,7 +99,6 @@ pub struct GroupMessageDto {
 
 #[derive(Clone, Debug)]
 pub struct GroupUserMessageInput {
-    /// The client must reuse this ID when retrying a submission.
     pub message_id: String,
     pub sender_name: String,
     pub content: String,
@@ -157,23 +146,16 @@ pub struct GroupTurnPlanDto {
     pub reactions: Vec<GroupReactionDto>,
     pub late_lurker: Option<String>,
     pub ai_sticker_budget: u32,
-    /// Previous user messages in the same short composer batch.
     #[serde(default)]
     pub merged_user_message_ids: Option<Vec<String>>,
-    /// Roles that reserved image generation in this turn, including attempts
-    /// interrupted before an image landed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_attempts: Option<Vec<String>>,
-    /// Roles explicitly selected by the director to generate an image in this turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_speakers: Option<Vec<String>>,
-    /// Members the user is specifically addressing (explicit @/quote or director inferred).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub addressed_card_ids: Option<Vec<String>>,
-    /// Whether the user sent a new message mid-wave before this turn began.
     #[serde(default)]
     pub interrupted_mid_wave: bool,
-    /// Whether this turn is a single-step follow-up for one speaker.
     #[serde(default)]
     pub self_followup: bool,
 }
@@ -189,9 +171,7 @@ pub enum GroupReplyStatus {
     Sent,
     Silent,
     Failed,
-    /// An earlier slot is still pending. The caller may retry this slot.
     Waiting,
-    /// A new user message, clear or deletion replaced the turn.
     Superseded,
 }
 
@@ -328,12 +308,10 @@ pub fn delete_chat_group(group_id: String) -> Result<(), String> {
     execution::clear(&store()?, &group_id, true)
 }
 
-/// Observes newly committed chat in the background. Leaving the route flushes short batches.
 pub async fn observe_group_memory(group_id: String, flush: bool) -> Result<(), String> {
     crate::memory::observe_group(group_id, flush, None).await.map(|_| ())
 }
 
-/// Displays a page in send order. Use the first position as the next cursor.
 pub fn list_group_messages(
     group_id: String,
     before_position: Option<i64>,
@@ -373,9 +351,6 @@ pub fn search_group_messages_filtered(
     read_tx(|tx| storage::search_filtered(tx, &group_id, &query, sender_card_id.as_deref(), limit))
 }
 
-/// Returns the unfinished slots of the committed plan for the latest message.
-/// If planning was interrupted before saving a plan, retry with the same
-/// user message ID and payload.
 pub fn load_active_group_plan(group_id: String) -> Result<Option<GroupTurnPlanDto>, String> {
     read_tx(|tx| storage::unfinished_plan(tx, &group_id))
 }
@@ -401,7 +376,6 @@ pub fn next_group_mention_speaker(
     call_store(|s| execution::prioritize_mention(s, &group_id, &turn_id, &card_id, request_id))
 }
 
-/// Commits the user bubble locally before a caller starts scheduling replies.
 pub async fn append_group_user_message(
     group_id: String,
     message: GroupUserMessageInput,
@@ -409,7 +383,6 @@ pub async fn append_group_user_message(
     execution::append_and_observe(store()?, group_id, message).await
 }
 
-/// Appends the user message and makes this turn current before any provider call.
 #[cfg(test)]
 pub(crate) async fn plan_group_turn(
     group_id: String,
@@ -418,7 +391,6 @@ pub(crate) async fn plan_group_turn(
     execution::plan(store()?, group_id, message).await
 }
 
-/// Plans only the current, already committed user message.
 pub async fn schedule_group_turn(
     group_id: String,
     user_message_id: String,
@@ -437,7 +409,6 @@ pub async fn schedule_group_turn(
     .await
 }
 
-/// Generates a role's draft without publishing a chat bubble.
 pub async fn prepare_group_reply(
     group_id: String,
     turn_id: String,
@@ -456,7 +427,6 @@ pub async fn prepare_group_reply(
     .await
 }
 
-/// Generates a single-step follow-up reply without invoking the director.
 pub async fn prepare_group_followup(
     group_id: String,
     turn_id: String,
@@ -466,8 +436,6 @@ pub async fn prepare_group_followup(
     execution::prepare_followup(store()?, group_id, turn_id, card_id, Some(request_id)).await
 }
 
-/// Publishes one due bubble, or commits a reaction-only draft at index zero.
-/// An image is publishable after its file and manifest have been archived.
 pub async fn deliver_group_reply(
     group_id: String,
     turn_id: String,

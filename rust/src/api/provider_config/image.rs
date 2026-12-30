@@ -41,7 +41,6 @@ pub(crate) fn image_request_config(
     ))
 }
 
-/// Reports whether autonomous image generation is configured.
 #[flutter_rust_bridge::frb(ignore)]
 pub(crate) fn is_image_provider_ready_internal(card_id: &str) -> bool {
     let state = lock_state();
@@ -156,7 +155,6 @@ pub(super) fn fetch_image_models(
     let (status_code, latency_ms, result) =
         request_model_catalog(protocol.as_base_api_protocol(), &endpoint, &secret);
     match result {
-        // A model directory does not describe image output capabilities.
         Ok(models) => model_catalog_success(
             status_code,
             latency_ms,

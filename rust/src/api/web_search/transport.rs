@@ -11,7 +11,6 @@ use crate::provider_endpoint::{loopback_or_public, ProviderDns, PublicWebDns};
 
 use super::{article_request_allowed, FailureKind, SEARCH_REQUEST_BUDGET};
 
-/// Bounded response reads; Baidu places some result cards after large inline assets.
 pub(super) const MAX_SEARCH_BODY_BYTES: usize = 512 * 1024;
 pub(super) const MAX_BAIDU_BODY_BYTES: usize = 1536 * 1024;
 const CONNECT_BUDGET: Duration = Duration::from_millis(3800);
@@ -20,7 +19,6 @@ pub(super) const BROWSER_UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 pub(super) const APP_UA: &str = "Luna/1.0 (https://github.com/younai666/luna; public search)";
 
-/// Wall/CAPTCHA gate markers — any matching response immediately trips HardWall failover.
 const GATE_MARKERS: &[&str] = &[
     "请输入验证码",
     "访问异常页面",
@@ -125,8 +123,6 @@ pub(super) fn search_client(articles: bool) -> Result<&'static Client, FailureKi
             }
         }));
     if articles {
-        // On a CONNECT proxy the proxy resolves the hostname. Use the guarded
-        // connector for links chosen by the web, and proxies for fixed engines.
         builder = builder.dns_resolver(Arc::new(PublicWebDns)).no_proxy();
     } else {
         builder = builder.dns_resolver(Arc::new(ProviderDns));
@@ -233,7 +229,6 @@ pub(super) async fn fetch_text(
         .and_then(|(_, body)| body.ok_or(FailureKind::HardWall))
 }
 
-/// Missing content means the guarded request reached a verified challenge.
 pub(super) async fn fetch_article(
     raw_url: &str,
     deadline: Instant,
@@ -247,8 +242,6 @@ fn nitter_client() -> Result<&'static Client, FailureKind> {
     if let Some(client) = CLIENT.get() {
         return Ok(client);
     }
-    // Dynamic third-party Nitter mirrors MUST use PublicWebDns + no_proxy and
-    // stay on the exact same HTTPS host to eliminate SSRF/redirect risks.
     let client = Client::builder()
         .referer(false)
         .no_proxy()

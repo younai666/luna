@@ -1,13 +1,8 @@
 part of '../luna_cute_controls.dart';
 
-/// Placement anchor for [showLunaToast].
 enum LunaToastAnchor {
-  /// Automatically morphs the top [LunaGlassPageHeader] title in-place on
-  /// fullscreen sub-pages; falls back to an elevated Liquid Glass pill above
-  /// the composer or dock on screens without a page header.
   auto,
 
-  /// Forces an elevated floating Liquid Glass pill above bottom controls.
   floating,
 }
 
@@ -93,9 +88,6 @@ class _LunaToastSurface extends StatelessWidget {
   }
 }
 
-/// Registry connecting [showLunaToast] / [dismissLunaToast] to the active
-/// topmost [LunaGlassPageHeader] so sub-page titles morph in-place into a
-/// refractive Liquid Glass feedback capsule with zero bottom clutter.
 class _LunaHeaderToastRegistry {
   _LunaHeaderToastRegistry._();
 
@@ -135,10 +127,6 @@ class _LunaHeaderToastRegistry {
   }
 }
 
-/// Context-aware Liquid Glass feedback manager:
-/// - On fullscreen sub-pages with [LunaGlassPageHeader], routes to the header's
-///   in-place title-to-Liquid-Glass capsule morph (zero bottom button overlap).
-/// - On canvas/tab views, floats cleanly above the bottom input bar or dock.
 class _LunaToastManager {
   _LunaToastManager._();
 
@@ -220,9 +208,6 @@ class _LunaToastManager {
         SchedulerBinding.instance.schedulerPhase ==
         SchedulerPhase.persistentCallbacks;
     if (inBuildOrFinalize) {
-      // Called from a departing page's dispose() during finalizeTree():
-      // preserve any floating toast owned by the currently active route so
-      // popping a sub-page does not kill or lock the parent's fresh toast.
       final OverlayEntry? staleEntry =
           (_ownerRoute != null && _ownerRoute!.isCurrent) ? null : _entry;
       SchedulerBinding.instance.addPostFrameCallback((_) {
@@ -444,11 +429,6 @@ class _LunaLiquidToastBannerState extends State<_LunaLiquidToastBanner>
   }
 }
 
-/// Shows context-aware Liquid Glass feedback:
-/// - Fullscreen sub-pages: morphs the centered header title in-place into a
-///   refractive Liquid Glass capsule.
-/// - Sidebar disappearance actions (`anchor: LunaToastAnchor.sidebar`): floats
-///   inside the sidebar's blank canvas well above `聊天` + settings gear.
 void showLunaToast(
   BuildContext context,
   String message, {
@@ -468,5 +448,4 @@ void showLunaToast(
   );
 }
 
-/// Dismisses any active header title capsule or floating liquid toast smoothly.
 void dismissLunaToast() => _LunaToastManager.dismiss();

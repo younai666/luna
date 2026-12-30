@@ -14,7 +14,6 @@ import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_model_key_island.dart';
 import 'package:luna/widgets/luna_surface.dart';
 
-/// Per-character image generation model configuration.
 class ImageModelConfigScreen extends StatefulWidget {
   const ImageModelConfigScreen({super.key, this.cardId});
 
@@ -121,7 +120,6 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
     FocusManager.instance.primaryFocus?.unfocus();
     if (_isSaving || _isFetchingModels || _isTestingConnection) return;
     if (!confirmModelEndpoint(context, _endpointCheck)) return;
-    // Removing an existing selection must still let users disable generation.
     if (_primaryModel.isEmpty &&
         LunaRustBridge.imageModelFor(_cardId).value.primaryModel.isEmpty) {
       setModelPickerOpen(true);
@@ -443,7 +441,6 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
           ),
           const SizedBox(height: 14),
 
-          // Card 1: Image API Protocol + Endpoint
           LunaSurface(
             borderRadius: prism.AppCorner.xl,
             rimIntensity: 0.62,

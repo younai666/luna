@@ -585,8 +585,6 @@ fn public_search_url(engine: SearchEngine, query: &SearchQuery) -> Url {
             "https://www.sogou.com/web",
             vec![("query", keywords.as_str()), ("page", "1")],
         ),
-        // Bing News does not serve RSS for the zh-CN market. Hong Kong's
-        // news market with a Simplified Chinese UI returns the Chinese feed.
         BingNewsZh => (
             "https://www.bing.com/news/search",
             vec![

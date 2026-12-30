@@ -7,7 +7,6 @@ use super::{
 };
 use serde_json::Value;
 
-/// Parses RSS 2.0 item entries from Bing and Google News.
 pub(crate) fn parse_rss_items(xml: &str, source: &'static str, limit: usize) -> Vec<WebSearchHit> {
     if limit == 0 {
         return Vec::new();
@@ -29,7 +28,6 @@ pub(crate) fn parse_rss_items(xml: &str, source: &'static str, limit: usize) -> 
         let raw_desc = extract_xml_tag(block, "description")
             .map(|s| clean_snippet(&decode_xml_entities(s), 300))
             .unwrap_or_default();
-        // Google's single-article description is the linked headline and publisher.
         let repeated_title =
             !title.is_empty() && normalize_title_key(&raw_desc) == normalize_title_key(&title);
         let snippet = if repeated_title {
@@ -69,7 +67,6 @@ fn compact_rss_date(raw: &str, source: &str) -> Option<String> {
     Some(day.to_string())
 }
 
-/// Parses 360 Search HTML (`li class="res-list"`) distilled from `free-search-mcp/so360.rs`.
 pub(crate) fn parse_so360_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
     if limit == 0 {
         return Vec::new();
@@ -190,7 +187,6 @@ pub(super) fn parse_bilibili_json(
         .collect())
 }
 
-/// Brave's organic result markup is keyed by data-type="web".
 pub(super) fn parse_brave_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
     opening_tags(html, "div")
         .filter_map(|(start, tag)| {
@@ -295,7 +291,6 @@ fn element_with_class<'a>(html: &'a str, element: &'static str, class: &str) -> 
     })
 }
 
-/// Parses Yahoo! JAPAN organic Google-indexed HTML (`sw-Card Algo`, with `sw-CardBase` fallback).
 pub(crate) fn parse_yahoojp_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
     if limit == 0 {
         return Vec::new();

@@ -55,14 +55,11 @@ class LunaGlassMotion {
   }
 }
 
-/// Retargets from the current displacement and velocity, keeping the child's
-/// layout and repaint boundary as surrounding rows move.
 class LunaGlassReveal extends StatefulWidget {
   const LunaGlassReveal({super.key, required this.child, this.scaleAnchor});
 
   final Widget? child;
 
-  /// Lets a rounded surface retract from its bottom edge without clipping it.
   final Alignment? scaleAnchor;
 
   @override
@@ -158,8 +155,6 @@ class _LunaGlassRevealState extends State<LunaGlassReveal>
   }
 }
 
-/// Modal counterpart of the fullscreen glass route. The route captures the
-/// caller's backdrop so a light settings page also gets light modal glass.
 Future<T?> showLunaGlassPopup<T>(
   BuildContext context, {
   required WidgetBuilder builder,
@@ -381,11 +376,6 @@ class _AboveGlassAnchor extends SingleChildLayoutDelegate {
       alignRight != oldDelegate.alignRight;
 }
 
-/// Continuously retargetable [SpringSimulation] value backed by a single
-/// [Ticker], inspired by prism_ui's `_Spring`.
-///
-/// Unlike [AnimationController.animateWith], retargeting every pointer-move
-/// frame preserves elapsed velocity and never stalls on frame zero.
 class LunaSpringValue extends ChangeNotifier
     implements ValueListenable<double> {
   LunaSpringValue(TickerProvider vsync, this._value, {this.rest = 1e-3}) {
@@ -481,9 +471,6 @@ class LunaSpringValue extends ChangeNotifier
   }
 }
 
-/// Unified spring-physics tactile press feedback for list rows and tiles.
-/// Supports mid-flight interruption and smooth elastic rebound with zero
-/// layout rebuilds.
 class LunaElasticPress extends StatefulWidget {
   const LunaElasticPress({
     super.key,
@@ -571,9 +558,6 @@ class LunaFluidMenuAction<T> {
   final bool dismissOnTap;
 }
 
-/// Shows an anchored fluid Liquid Glass context menu driven by
-/// [SpringSimulation], supporting smooth outflow, inflow, and mid-flight
-/// interruption with backdrop-adaptive legibility.
 Future<T?> showLunaFluidContextMenu<T>(
   BuildContext context, {
   required Rect anchor,

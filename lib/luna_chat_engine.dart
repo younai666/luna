@@ -49,9 +49,6 @@ typedef LunaChatCompletion = Future<ChatReplyResultDto?> Function({
   String? systemPromptOverride,
 });
 
-/// Centralized single-conversation-per-character chat engine hosting message
-/// history, legacy multi-conversation consolidation, typing rhythm, merge-send,
-/// media caching, composer drafts, and SQLite memory maintenance.
 class LunaChatEngine extends ChangeNotifier {
   LunaChatEngine({
     this.chatCompletion,
@@ -138,7 +135,6 @@ class LunaChatEngine extends ChangeNotifier {
 
   String? _activeCardId;
   String? _activeConversationId;
-  // The reply session can outlive its chat route while the list is visible.
   String? _openCardId;
   String? _conversationEntryMessageId;
   int _conversationSeq = 0;
@@ -301,7 +297,6 @@ class LunaChatEngine extends ChangeNotifier {
     final role = LunaComposerDrafts.roleScope(cardId);
     if (conv == null) return role;
     final chat = LunaComposerDrafts.chatScope(conv.id);
-    // A sticker or pin can create a conversation without consuming its draft.
     if (_composerDrafts[chat] == null &&
         (_composerDrafts[role] != null ||
             _composerPickTokenByScope.containsKey(role))) {
@@ -505,7 +500,6 @@ class LunaChatEngine extends ChangeNotifier {
       ])
         ?turn.inboxEventId,
     };
-    // A sync already in progress must not restore bubbles the user cleared.
     _clearEpochByCard[cardId] = (_clearEpochByCard[cardId] ?? 0) + 1;
     for (final id in discardedEvents) {
       _rememberMergedEventId(id);
@@ -652,8 +646,6 @@ class LunaChatEngine extends ChangeNotifier {
     }
   }
 
-  // An opening is only a preview until the first user message commits with it.
-  // Browsing a card must not create an empty conversation or schedule maintenance.
   LunaChatMessage? _opening(String cardId) {
     if (!_historyHydrated || _historyLoadFailed) return null;
     final text = LunaRustBridge.characterCard(cardId)?.openingStatement.trim();
@@ -722,8 +714,6 @@ class LunaChatEngine extends ChangeNotifier {
       return cached.visible;
     }
 
-    // Older calls only stored individual turns. Anchor one outgoing record
-    // at the last turn, unless a real record exists (even across pages).
     Map<String, LunaChatMessage>? calls;
     for (final message in messages) {
       final call = message.callId;
@@ -1026,7 +1016,6 @@ class LunaChatEngine extends ChangeNotifier {
     Map<String, LunaEncodedPhoto> photos = const {},
   }) {
     final id = conversationForCard(card)?.id;
-    // Call context needs the speakers' actual words, not the feed's call record.
     return callWindow(
       id == null ? [?_opening(card)] : _messagesByConversation[id] ?? const [],
       call,
@@ -1064,8 +1053,6 @@ class LunaChatEngine extends ChangeNotifier {
     int prefix = 0,
     Map<String, LunaEncodedPhoto> photos = const {},
   }) {
-    // Count the absolute offset in one reverse pass without copying or caching
-    // mutable external lists (avoids stale counts after interior edits).
     final tail = <LunaChatMessage>[];
     var start = prefix;
     for (var i = source.length - 1; i >= 0; i--) {
@@ -1080,7 +1067,6 @@ class LunaChatEngine extends ChangeNotifier {
     return (start: start, turns: callTurns(tail.reversed, call, photos: photos));
   }
 
-  // Channel changes are prompt metadata, never new chat or memory entries.
   static List<ChatTurnInput> callTurns(
     Iterable<LunaChatMessage> messages,
     String call, {

@@ -61,8 +61,6 @@ pub(super) fn validate(note: &Note) -> Result<(), String> {
 }
 
 fn plain(text: &str) -> Note {
-    // A plural pronoun or a relationship noun alone says nothing about
-    // the current pair. Keep ambiguous lines searchable at normal weight.
     let pair = ["我们", "咱们", "我和你", "你和我"]
         .iter()
         .find_map(|p| text.strip_prefix(p));

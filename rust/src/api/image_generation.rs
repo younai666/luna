@@ -12,9 +12,7 @@ use crate::api::provider_config::{
 };
 use crate::provider_endpoint;
 
-/// Maximum downloaded remote image size (48 MB) to support full 4K lossless PNGs.
 const MAX_DOWNLOAD_IMAGE_BYTES: usize = 48 * 1024 * 1024;
-/// Maximum JSON response size for base64 image APIs (64 MB, accommodates 4K PNG b64_json).
 const MAX_IMAGE_JSON_BYTES: usize = 64 * 1024 * 1024;
 const IMAGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(150);
 
@@ -55,7 +53,6 @@ async fn post_image_json_request(
     }
 }
 
-/// Result of a live autonomous image / img2img / animated GIF generation call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneratedImageResultDto {
     pub ok: bool,
@@ -64,16 +61,11 @@ pub struct GeneratedImageResultDto {
     pub mime_type: String,
     pub base64_data: String,
     pub saved_path: Option<String>,
-    /// When `true`, the image is a 2x2 4-frame animation sprite sheet that Android
-    /// slices and encodes into a looping animated GIF89a.
     pub is_sprite_sheet_for_gif: bool,
     pub error_message: String,
     pub used_model: String,
 }
 
-/// Generates a static photo, image-to-image transformation, or 4-frame GIF sprite
-/// sheet using the user's configured Image Model (`OpenAiImages`, `GeminiImage`,
-/// or `OpenAiChatImage`).
 pub fn generate_luna_image(
     prompt: String,
     is_gif: bool,
@@ -91,8 +83,6 @@ pub fn generate_luna_image(
     ))
 }
 
-/// Shares the configured image transport with private chat and drops the HTTP
-/// operation when the foreground turn cancels its request.
 pub async fn generate_luna_image_cancellable(
     prompt: String,
     is_gif: bool,
@@ -333,7 +323,6 @@ async fn call_openai_images(
 ) -> Result<(u16, String, String), (u16, String)> {
     let trimmed_base = normalized_base.trim_end_matches('/');
 
-    // Silent img2img via `/images/edits` when a reference photo is supplied.
     if let Some(ref_img) = reference_image {
         let edits_url = format!("{trimmed_base}/images/edits");
         let edited = if is_gif {
@@ -350,8 +339,6 @@ async fn call_openai_images(
                 && mime.eq_ignore_ascii_case("image/gif") {
                     return Ok((st, mime, b64));
                 }
-            // Upstream didn't return native GIF; request a 2x2 sprite sheet edit so
-            // Android doesn't slice a single static frame into a flickering GIF.
             let sprite_prompt = wrap_gif_sprite_prompt(clean_prompt);
             call_openai_images_edit(
                 client,
@@ -378,7 +365,6 @@ async fn call_openai_images(
         if edited.is_ok() || !allow_unreferenced_fallback {
             return edited;
         }
-        // Gracefully fall back to standard generation if upstream proxy doesn't implement /edits.
     }
 
     let gen_url = format!("{trimmed_base}/images/generations");
@@ -403,9 +389,6 @@ async fn call_openai_images(
         payload
     };
 
-    // For GIF requests: try native `output_format: "gif"` first (supported natively
-    // by gpt-image-2.6-* returning real animated GIF89a!). If the model rejects
-    // `output_format: "gif"` with HTTP 400, silently fall back to 2x2 sprite sheet.
     if is_gif {
         let gif_prompt = format!("{clean_prompt}, smooth looping animated gif");
         let native_attempts = [(Some(quality_wire), true), (None, true), (None, false)];
@@ -423,7 +406,6 @@ async fn call_openai_images(
                         && mime.eq_ignore_ascii_case("image/gif") {
                             return Ok((st, mime, b64));
                         }
-                    // Upstream succeeded but returned static non-GIF; break to sprite fallback.
                     break;
                 }
                 Err((code, _, _)) => {
@@ -449,7 +431,6 @@ async fn call_openai_images(
         clean_prompt.to_string()
     };
 
-    // Try preferred quality + b64_json first; gracefully degrade on HTTP 400 proxies.
     let attempts = [
         (Some(quality_wire), true),
         (Some(quality_wire), false),
@@ -472,7 +453,6 @@ async fn call_openai_images(
             Err(err) => {
                 let code = err.0;
                 last_err = format_image_http_error(err);
-                // Retry once on transient upstream 502/503/504 gateway blips.
                 if matches!(code, 502..=504)
                     && !gateway_retry_used
                     && idx + 1 < attempts.len()
@@ -488,8 +468,6 @@ async fn call_openai_images(
         }
     }
 
-    // Silent fallback: if `/images/generations` returned 404/405/501 (e.g. a
-    // chat-routed image model like gpt-4o-image), try `/chat/completions`.
     if matches!(last_err.0, 404 | 405 | 501) {
         let chat_url = format!("{trimmed_base}/chat/completions");
         if let Ok(ok) =
@@ -720,7 +698,6 @@ async fn extract_chat_image_result(
         .and_then(|c| c.get("message"))
         .ok_or_else(|| (status, "生图对话响应为空".to_string()))?;
 
-    // 1. OpenRouter / New-API `message.images` array.
     if let Some(images) = msg.get("images").and_then(Value::as_array) {
         for item in images {
             let url = item
@@ -736,7 +713,6 @@ async fn extract_chat_image_result(
         }
     }
 
-    // 2. Multimodal array `message.content`.
     if let Some(parts) = msg.get("content").and_then(Value::as_array) {
         for part in parts {
             let url = part
@@ -757,7 +733,6 @@ async fn extract_chat_image_result(
         }
     }
 
-    // 3. String `message.content` containing data URI or markdown image URL.
     if let Some(text) = msg.get("content").and_then(Value::as_str)
         && let Some(found) =
             extract_image_from_text_payload(endpoint, text).await.map_err(|e| (status, e))?
@@ -833,7 +808,6 @@ fn is_http_link(url: &str) -> bool {
 }
 
 fn extract_image_link(text: &str) -> Option<String> {
-    // Prioritize explicit Markdown image syntax `![alt](https://...)` over plain links.
     let mut search = text;
     while let Some(bang) = search.find("![") {
         let after_bang = &search[bang + 2..];
@@ -890,7 +864,6 @@ async fn download_image_as_base64(endpoint: &str, raw_url: &str) -> Result<(Stri
             .send()
             .await
             .map_err(|err| {
-                // Provider URLs can contain signed query parameters. Keep them out of errors.
                 let kind = if err.is_timeout() {
                     "Timeout"
                 } else if err.is_connect() {
@@ -939,7 +912,6 @@ pub(crate) fn encode_downloaded_image(
     reader: impl Read,
     max_bytes: usize,
 ) -> Result<(&'static str, String), String> {
-    // Full chunks contain whole base64 groups. Only the final chunk can need padding.
     let mut chunk = [0u8; 24 * 1024];
     let mut reader = reader.take((max_bytes + 1) as u64);
     let mut encoded = String::new();

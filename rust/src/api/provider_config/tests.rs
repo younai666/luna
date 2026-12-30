@@ -120,7 +120,6 @@ async fn assert_group_api_commit_order() {
             payloads.push(serde_json::from_slice(&bytes).unwrap());
             if index == 3 {
                 pending.send(()).unwrap();
-                // The client drops the connection when the next user turn wins.
                 let mut extra = Vec::new();
                 reader.read_to_end(&mut extra).await.unwrap();
                 return payloads;
@@ -161,7 +160,6 @@ async fn assert_group_api_commit_order() {
     assert_eq!(list_chat_groups().unwrap().len(), 1);
 
     let utc_hour = (crate::memory::now_ms().div_euclid(3_600_000).rem_euclid(24)) as i32;
-    // Noon starts the weekday busy slot; this fixture needs two available speakers.
     let daytime_offset = (11 - utc_hour) * 60;
     let input = |id: &str, content: &str, mentions: Vec<String>| GroupUserMessageInput {
         message_id: id.into(), sender_name: "我".into(), content: content.into(), mentioned_card_ids: mentions,
@@ -535,7 +533,6 @@ fn role_prompt_options_isolate_private_relationship_by_scene() {
     card.chat_style = "语气温和简短。".into();
     card.advanced_prompt = "保持口语化。".into();
 
-    // Private contexts: DM, Call, Proactive.
     let dm = compose_role_system_prompt_with(
         &card,
         RolePromptOptions {
@@ -560,7 +557,6 @@ fn role_prompt_options_isolate_private_relationship_by_scene() {
     assert!(scene_pos < style_pos);
     assert!(style_pos < rules_pos);
 
-    // Public/shared contexts: Group, Moments, and backward-compatible wrapper.
     let public_prompt = compose_role_system_prompt_with(
         &card,
         RolePromptOptions {
@@ -577,7 +573,6 @@ fn role_prompt_options_isolate_private_relationship_by_scene() {
         assert!(prompt.contains("<scene>白天在暗房，傍晚去河堤散步。</scene>"));
     }
 
-    // Empty/whitespace baseline omits tag even when enabled.
     card.relationship_baseline = "   ".into();
     let empty_rel = compose_role_system_prompt_with(
         &card,
@@ -589,7 +584,6 @@ fn role_prompt_options_isolate_private_relationship_by_scene() {
     );
     assert!(!empty_rel.contains("<relationship_start>"));
 
-    // Sanitization trims and truncates relationship_baseline at 8192 chars (+ ellipsis).
     card.relationship_baseline = format!("  {}  ", "界".repeat(9_000));
     let sanitized = sanitize_character_card(card);
     assert_eq!(sanitized.relationship_baseline.chars().count(), 8 * 1024 + 1);
@@ -1326,7 +1320,7 @@ fn persisted_state_never_writes_api_key_to_disk() {
             is_manual: false,
         }],
         524_288,
-        0, // 0 triggers automatic 80% default threshold
+        0,
         ReasoningEffort::High,
         None,
         None,
@@ -1356,7 +1350,6 @@ fn persisted_state_never_writes_api_key_to_disk() {
     assert_eq!(saved_persona.name, "哈基米娘");
     assert!(saved_persona.system_prompt.contains("温柔聪明，自然对话。"));
 
-    // Verify the multi-card character library, avatar_path persistence, and compiled chat prompt.
     let lib = save_character_card(
         CharacterCardDto {
             id: String::new(),
@@ -1388,7 +1381,6 @@ fn persisted_state_never_writes_api_key_to_disk() {
     assert!(!compiled.contains("仅测试备注"));
     assert!(!compiled.contains("/data/luna_avatars/egg.png"));
 
-    // Verify legacy character card JSON without `avatar_path` or `scene` deserializes cleanly.
     let legacy_json = r#"{"id":"legacy_1","name":"旧角色","remark_name":"","description":"","character_setting":"","opening_statement":"","chat_style":"","advanced_prompt":"","marks":"","is_default":false}"#;
     let legacy_card: CharacterCardDto = serde_json::from_str(legacy_json).unwrap();
     assert_eq!(legacy_card.id, "legacy_1");
@@ -1400,7 +1392,7 @@ fn persisted_state_never_writes_api_key_to_disk() {
 
     let saved_appearance = save_appearance_config(AppearanceConfigDto {
         preset_id: "night_blue".to_string(),
-        accent_color: 0x005BB8FF, // Alpha normalized to 0xFF automatically
+        accent_color: 0x005BB8FF,
         chat_bg_color: 0xFF070C12,
         chat_bg_image_path: String::new(),
         settings_bg_color: 0xFF070C12,
@@ -1413,9 +1405,9 @@ fn persisted_state_never_writes_api_key_to_disk() {
         color_style: "tinted".to_string(),
         monet_enabled: true,
         home_wallpaper_seed: 0x00446688,
-        chat_wallpaper_seed: 0x00112233, // Cleared when chat_bg_image_path is empty
+        chat_wallpaper_seed: 0x00112233,
         message_font_size: 24,
-        custom_color_mask: 0xFF,         // Masked to valid 5-bit custom color flags
+        custom_color_mask: 0xFF,
     })
     .unwrap();
     assert_eq!(saved_appearance.preset_id, APPEARANCE_COLOR_CONFIG_ID);
@@ -1486,7 +1478,6 @@ fn role_chat_backgrounds_persist_isolate_and_clean_up_on_card_delete() {
     .unwrap();
     assert!(extra.cards.iter().any(|c| c.id == "card_bg_b"));
 
-    // Reject unknown character cards.
     assert!(save_role_chat_background(
         "card_missing".to_string(),
         Some(RoleChatBackgroundDto {
@@ -1497,7 +1488,6 @@ fn role_chat_backgrounds_persist_isolate_and_clean_up_on_card_delete() {
     )
     .is_err());
 
-    // Save distinct per-role overrides: image for default, solid color for card_bg_b.
     let saved = save_role_chat_background(
         "luna_default".to_string(),
         Some(RoleChatBackgroundDto {
@@ -1522,7 +1512,6 @@ fn role_chat_backgrounds_persist_isolate_and_clean_up_on_card_delete() {
     )
     .unwrap();
 
-    // Reload from disk to verify persistence and normalization.
     init_storage(temp_dir.to_string_lossy().to_string()).unwrap();
     let reloaded = load_role_chat_backgrounds();
     assert_eq!(reloaded.len(), 2);
@@ -1534,14 +1523,12 @@ fn role_chat_backgrounds_persist_isolate_and_clean_up_on_card_delete() {
     assert!(b.background.chat_bg_image_path.is_empty());
     assert_eq!(b.background.chat_wallpaper_seed, 0);
 
-    // Deleting a non-default card removes its chat background override.
     select_active_character_card("luna_default".to_string()).unwrap();
     delete_character_card("card_bg_b".to_string()).unwrap();
     let after_delete = load_role_chat_backgrounds();
     assert_eq!(after_delete.len(), 1);
     assert_eq!(after_delete[0].card_id, "luna_default");
 
-    // Passing empty/None clears the override.
     let cleared = save_role_chat_background("luna_default".to_string(), None).unwrap();
     assert!(cleared.is_empty());
 

@@ -132,8 +132,6 @@ class StickerDto {
 
 enum StickerLibraryScope { user, ai }
 
-/// Media already owned by the conversation. The library can delete its copy
-/// independently, including while a detached reply is being delivered.
 class StickerMediaDto {
   final String? stickerId;
   final String filePath;

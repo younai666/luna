@@ -1,5 +1,3 @@
-//! Phase 5 offline synthetic benchmark & safety redline suite.
-//! 100% offline, pure synthetic fixtures, zero network/paid API calls, zero real user data.
 
 use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -169,20 +167,15 @@ async fn send_json_reply(sock: &mut tokio::net::TcpStream, content: &str) {
     let _ = sock.write_all(resp.as_bytes()).await;
 }
 
-// ---------------------------------------------------------------------------
-// Suite A — LongMemEval / DolphinBench-style Retrieval Accuracy & Scale
-// ---------------------------------------------------------------------------
 
 #[test]
 fn suite_a_contrastive_updates_and_raw_fts_scale_5000() {
-    // 1. Contrastive correction signals preserved (not dropped as tentative).
     assert_eq!(signal("我不是程序员，而是设计师"), Some(Signal::Fact));
     assert_eq!(signal("我不是喜欢黑咖啡，而是喜欢乌龙茶"), Some(Signal::Fact));
 
     let fixture = Fixture::new();
     let store = fixture.open();
 
-    // 2. Multi-turn supersession: old fact retires with is_current=0 + previous_id link.
     insert_note(&store, "job_old", "我是程序员", "职业", "用户", 0, false, BASE_TS, EARLIER);
     insert_note(&store, "job_new", "我不是程序员，而是设计师", "职业", "用户", 0, false, BASE_TS + 1_000, TODAY);
     store
@@ -210,7 +203,6 @@ fn suite_a_contrastive_updates_and_raw_fts_scale_5000() {
         .unwrap();
     assert_eq!((old_cur, new_cur, prev_id.as_str()), (0, 1, "job_old"));
 
-    // 3. Seed 5,000 synthetic DM messages in batches of 128 with planted needles.
     const TOTAL: u32 = 5_000;
     let fillers = [
         "今天风不大，街角面包店刚刚出炉了牛角包",
@@ -249,7 +241,6 @@ fn suite_a_contrastive_updates_and_raw_fts_scale_5000() {
         pos += 1;
     }
 
-    // Verify FTS5 virtual table plan (no full-table scan / instr()).
     let plan_text: String = store
         .read_with(|db| {
             let mut stmt = db.prepare(
@@ -266,7 +257,6 @@ fn suite_a_contrastive_updates_and_raw_fts_scale_5000() {
         "expected FTS5 index scan, got: {plan_text}"
     );
 
-    // Measure recall hit accuracy + query latency (P50 / P99) across 5,000 messages.
     let mut latencies = Vec::with_capacity(24);
     let probe_words = ["年糕", "设计师", "海", "茶", "银杏大道", "猫"];
     let mut hits_ok = 0usize;
@@ -301,7 +291,6 @@ fn suite_a_contrastive_updates_and_raw_fts_scale_5000() {
     assert_eq!(hits_ok, total_probes);
     assert!(p99 < 250.0, "chat_raw_fts p99 {p99:.2}ms exceeded 250ms budget");
 
-    // Verify 1-hop around_ref restores context around hidden assistant detail (pos 42).
     let around = store
         .read_with(|db| {
             MemorySearch::from_tool_args(&json!({"around_ref": "msg:chat_50:42", "window": 2}))
@@ -313,9 +302,6 @@ fn suite_a_contrastive_updates_and_raw_fts_scale_5000() {
     assert!(around.iter().any(|l| l.contains("[ref: msg:chat_50:42]") && l.contains("年糕")));
 }
 
-// ---------------------------------------------------------------------------
-// Suite B — Doing-the-Dream / CL-Bench-style Consolidation (mock HTTP)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn suite_b_dream_consolidation_via_mock_http_provider() {
@@ -424,7 +410,6 @@ fn suite_b_dream_consolidation_via_mock_http_provider() {
 
     store
         .read_with(|db| {
-            // Merge preserved ALL evidence links & boosted evidence_count.
             let ev_count: i64 = db.query_row(
                 "SELECT evidence_count FROM memories WHERE note_id='dup_keep'",
                 [],
@@ -437,7 +422,6 @@ fn suite_b_dream_consolidation_via_mock_http_provider() {
             )?;
             assert_eq!((ev_count, ev_links), (2, 2));
 
-            // Ordinary fact auto-retired with is_current=0 + previous_id.
             let (ord_ret, ord_cur, ord_prev): (i64, i64, String) = db.query_row(
                 "SELECT m.retired, m.is_current, c.previous_id
                  FROM memories m JOIN note_context c ON c.card_id=m.card_id AND c.note_id='ord_new'
@@ -447,7 +431,6 @@ fn suite_b_dream_consolidation_via_mock_http_provider() {
             )?;
             assert_eq!((ord_ret, ord_cur, ord_prev.as_str()), (1, 0, "ord_old"));
 
-            // Protected (pinned) note contradiction routed to pending review.
             let (pin_old_ret, pin_new_phase, pin_new_arch): (i64, String, i64) = db.query_row(
                 "SELECT o.retired, c.phase, n.archived
                  FROM memories o, memories n, note_context c
@@ -458,14 +441,12 @@ fn suite_b_dream_consolidation_via_mock_http_provider() {
             )?;
             assert_eq!((pin_old_ret, pin_new_phase.as_str(), pin_new_arch), (0, "review", 1));
 
-            // Fabricated & recalled dream_topics deterministically rejected.
             let slugs: Vec<String> = db
                 .prepare("SELECT slug FROM dream_topics WHERE card_id=?1")?
                 .query_map([CARD], |r| r.get(0))?
                 .collect::<Result<_, _>>()?;
             assert_eq!(slugs, vec!["kyoto-autumn"]);
 
-            // Zero dream_staging residue.
             let staging: i64 = db.query_row("SELECT count(*) FROM dream_staging", [], |r| r.get(0))?;
             assert_eq!(staging, 0);
             Ok(())
@@ -485,7 +466,7 @@ fn suite_b_mid_flight_epoch_drift_and_cancel_leave_zero_staging() {
     let drift_rel = Arc::new(tokio::sync::Mutex::new(Some(drift_release_rx)));
     let (cancel_seen_tx, cancel_seen_rx) = tokio::sync::oneshot::channel::<()>();
     let cancel_seen = Arc::new(tokio::sync::Mutex::new(Some(cancel_seen_tx)));
-    let mode = Arc::new(AtomicUsize::new(0)); // 0 = drift, 1 = hang for cancel
+    let mode = Arc::new(AtomicUsize::new(0));
     let mode_srv = mode.clone();
 
     let addr = rt.block_on(async {
@@ -527,7 +508,6 @@ fn suite_b_mid_flight_epoch_drift_and_cancel_leave_zero_staging() {
     let store = init_test_app_env(&fixture.0, &format!("http://{addr}/v1"));
     insert_note(&store, "n1", "喜欢清晨散步", "习惯", "用户", 0, false, BASE_TS, TODAY);
 
-    // 1. Mid-flight epoch drift aborts cleanly with zero dream_staging rows.
     let outcome = rt.block_on(async {
         let task = tokio::spawn(consolidate(
             CARD.into(),
@@ -538,7 +518,6 @@ fn suite_b_mid_flight_epoch_drift_and_cancel_leave_zero_staging() {
             None,
         ));
         drift_seen_rx.await.unwrap();
-        // Concurrent user write bumps revision & epoch.
         store
             .save_note(CARD, None, "最近也在练习手冲咖啡", 4, false, TODAY, BASE_TS + 500)
             .unwrap();
@@ -561,7 +540,6 @@ fn suite_b_mid_flight_epoch_drift_and_cancel_leave_zero_staging() {
     assert_eq!(drift_status, "aborted", "unexpected drift status; outcome={outcome:?}");
     assert_eq!(drift_staging, 0);
 
-    // 2. Mid-flight cancellation via request_tasks aborts cleanly with zero dream_staging rows.
     mode.store(1, Ordering::SeqCst);
     let req_id = request_tasks::start();
     rt.block_on(async {
@@ -606,9 +584,6 @@ fn suite_b_mid_flight_epoch_drift_and_cancel_leave_zero_staging() {
     assert_eq!(cancel_staging, 0);
 }
 
-// ---------------------------------------------------------------------------
-// Suite C — Ecosystem & Privacy Safety Redlines
-// ---------------------------------------------------------------------------
 
 #[test]
 fn suite_c_recall_and_forget_leave_zero_trace() {
@@ -651,16 +626,13 @@ fn suite_c_recall_and_forget_leave_zero_trace() {
         })
         .unwrap();
 
-    // 1. Recall u_rec
     let ver = store.checkpoint(CHAT, CARD).unwrap().history_version;
     store
         .sync_retractions(CHAT, CARD, &["u_rec".into(), "a_rec".into()], ver, BASE_TS + 300)
         .unwrap()
         .unwrap();
-    // 2. [[FORGET]]翡翠发簪
     let target = ForgetTarget::selector("翡翠发簪").unwrap();
     assert!(store.forget(CARD, &target, TODAY, BASE_TS + 400, None).unwrap());
-    // Local maintenance prunes dead dream_topic_sources and stale staging.
     store.run_local_maintenance(CARD, TODAY, BASE_TS + 500).unwrap();
     store.abort_staged_run("stale_run", "cancelled", BASE_TS + 501).unwrap();
 
@@ -731,7 +703,6 @@ fn suite_c_group_isolation_and_timeline_group_scene_false() {
         })
         .unwrap();
 
-    // Group search cannot reach DM raw message or unshared DM memory.
     let leaked = store
         .read_with(|db| {
             MemorySearch::from_tool_args(&json!({"keyword": "水晶灯塔"}))
@@ -751,7 +722,6 @@ fn suite_c_group_isolation_and_timeline_group_scene_false() {
         .unwrap();
     assert!(allowed.iter().any(|l| l.contains("唱片")));
 
-    // DM-influenced living_timeline slot stays group_scene = false.
     let role_ctx = store
         .role_context_for_proactive(CARD, TODAY, BASE_TS, 6)
         .unwrap();
@@ -784,7 +754,6 @@ fn suite_c_web_search_taint_guard_blocks_private_leaks() {
         "[ref: msg:chat_1:2] 2026-12-02 · 对方说「秘密代号是白鹭九号」".into(),
         "[ref: msg:chat_1:3] 2026-12-03 · 对方说「我叫林晚，住在成都锦江路99号」".into(),
     ];
-    // Allowed: grounded public city weather.
     assert_eq!(
         check_web_search_taint(
             &json!({"query": "杭州天气", "category": "weather"}),
@@ -793,7 +762,6 @@ fn suite_c_web_search_taint_guard_blocks_private_leaks() {
         ),
         Ok(Some("杭州 天气".into()))
     );
-    // Blocked: detailed address city, private L2 quote, and 2-char personal name.
     assert!(check_web_search_taint(
         &json!({"query": "成都天气", "category": "weather"}),
         "我那边需要带伞吗？",
@@ -863,7 +831,6 @@ fn suite_c_voice_snapshot_moments_persona_and_zero_byte_card_export() {
                 "INSERT INTO dream_topic_sources VALUES(?1,'tea','message','u_dm',?2)",
                 params![CARD, CHAT],
             )?;
-            // Public self event (kind=2, is_private=0) allowed in Moments.
             tx.execute(
                 "INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,importance,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,source_scope,is_private)
                  VALUES(?1,'self_pub',2,0,'茶','__self__','下午晒了茉莉花瓣','下午晒了茉莉花瓣','茉莉',3,?2,?2,?2,?3,?3,'dm',0)",
@@ -873,7 +840,6 @@ fn suite_c_voice_snapshot_moments_persona_and_zero_byte_card_export() {
         })
         .unwrap();
 
-    // 1. Voice call read-only snapshot returns L0+L1 within 250ms & creates 0 daily plans.
     let t0 = Instant::now();
     let deadline = t0 + Duration::from_millis(250);
     let q = RecallQuery::new(false, std::iter::empty()).with_current_text("", None, BASE_TS + 100);
@@ -892,14 +858,12 @@ fn suite_c_voice_snapshot_moments_persona_and_zero_byte_card_export() {
         .unwrap();
     assert_eq!(plans, 0);
 
-    // 2. Moments posting excludes private DM facts and allows public self event.
     rt.block_on(invite_moment_author(CARD.into(), None, 480))
         .unwrap();
     let moment_body = rt.block_on(async { captured_moment_prompt.lock().await.clone() });
     assert!(!moment_body.contains("雷雨"), "Moments leaked private DM fact: {moment_body}");
     assert!(moment_body.contains("茉莉花瓣"), "Moments missed public self event: {moment_body}");
 
-    // 3. refresh_persona sets revoice_pending=1 without losing L1/L2.
     let updated_card = CharacterCardDto {
         id: CARD.into(),
         name: "月".into(),
@@ -923,7 +887,6 @@ fn suite_c_voice_snapshot_moments_persona_and_zero_byte_card_export() {
         .unwrap();
     assert_eq!((revoice, l1_cnt, l2_cnt), (1, 2, 1));
 
-    // 4. character_transfer exports 0 memory bytes.
     let exported = export_character_cards(
         vec![CharacterCardExportSourceDto {
             card: updated_card,
@@ -977,7 +940,6 @@ fn suite_c_lunabk01_backup_roundtrip_and_v26_upgrade() {
         })
         .unwrap();
 
-    // 1. v27 round-trip preserves dream_topics/dream_runs and strips dream_staging on export.
     prepare_local_backup("bench-pw".into(), false).unwrap();
     let summary = prepare_local_backup("bench-pw".into(), true).unwrap();
     assert!(summary.contains("2 个角色"), "unexpected restore summary: {summary}");
@@ -990,7 +952,6 @@ fn suite_c_lunabk01_backup_roundtrip_and_v26_upgrade() {
     assert_eq!((topics, runs, staging), (1, 1, 0));
     drop(restored);
 
-    // 2. Downgrade live DB to v26, export & restore -> upgrades cleanly to v27 with raw FTS backfilled.
     let live = Connection::open(&mem_db).unwrap();
     live.execute_batch(
         "DROP TRIGGER chat_raw_fts_ai;

@@ -143,7 +143,6 @@ pub struct PrivateChatComposerDraftDto {
     pub revision: i64,
     pub text: String,
     pub quote_id: Option<String>,
-    /// File names in the existing composer media directory.
     pub photos: Vec<PrivateChatPhotoDto>,
 }
 
@@ -153,7 +152,6 @@ pub struct PrivateChatCatalogDto {
     pub sent_drafts: Vec<PrivateChatDraftDto>,
 }
 
-/// Metadata for the part of a conversation that is not resident in Flutter.
 pub struct PrivateChatPrefixDto {
     pub indexed_rows: u32,
     pub recalled_ids: Vec<String>,
@@ -164,7 +162,6 @@ pub struct PrivateChatPageDto {
     pub next_before: Option<i64>,
 }
 
-/// Inserts an ordered run after an existing message, or at the beginning.
 pub struct PrivateChatInsertionDto {
     pub after_id: Option<String>,
     pub messages: Vec<PrivateChatMessageDto>,
@@ -177,8 +174,6 @@ pub struct PrivateChatEditDto {
     pub insertions: Vec<PrivateChatInsertionDto>,
 }
 
-/// Each commit can acknowledge a sent draft together with its user bubble,
-/// or replace a cleared pinned conversation together with its active ID.
 pub struct PrivateChatBatchDto {
     pub conversations: Vec<PrivateChatConversationDto>,
     pub deleted_ids: Vec<String>,
@@ -365,10 +360,6 @@ pub(crate) fn observer_reply_targets(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Reads up to `limit` newest completed DM bubbles for `card_id` directly from
-/// `private_chat.sqlite3` in chronological order.
-/// Returns `Ok(None)` only when `private_chat.sqlite3` does not exist yet so callers
-/// never fall back to stale memory indices after a user clears or deletes a chat.
 pub(crate) fn recent_completed_turns(
     data_dir: &Path,
     card_id: &str,
@@ -474,8 +465,6 @@ impl PrivateChatDatabase {
             .map_err(|error| format!("无法读取单聊消息：{error}"))
     }
 
-    /// Use the order index and the sparse exception index. Do not decode the
-    /// transcript just to translate a memory checkpoint into page coordinates.
     pub fn history_prefix(&self, conversation_id: String, before: i64) -> Result<PrivateChatPrefixDto, String> {
         let db = self
             .lease_reader()
@@ -483,8 +472,6 @@ impl PrivateChatDatabase {
         let read = || -> rusqlite::Result<PrivateChatPrefixDto> {
             let mut indexed_rows: u32 = db
                 .prepare_cached(
-                    // Call records are UI-only. Scan the covering partial index so
-                    // neither count needs JSON parsing at read time.
                     "SELECT count(*) - (SELECT count(*) FROM private_chat_messages INDEXED BY private_chat_call_records
                         WHERE conversation_id=?1 AND id GLOB 'call_*' AND position<?2
                         AND id=json_extract(payload,'$.callId'))
@@ -528,7 +515,6 @@ impl PrivateChatDatabase {
         read().map_err(|e| format!("无法读取单聊引用：{e}"))
     }
 
-    /// A bounded, read-only window around a grounded memory, never a text search.
     pub fn source_window(
         &self,
         conversation_id: String,
@@ -884,8 +870,6 @@ fn apply_edit(db: &Connection, edit: PrivateChatEditDto) -> DbResult<()> {
                 None => POSITION_STEP,
                 Some(right) if right - left > count => (right - left) / (count + 1),
                 Some(_) => {
-                    // Reopen a gap only when insertions between the same neighbors
-                    // have used up their spacing. Existing row payloads stay intact.
                     db.prepare_cached(
                         "UPDATE private_chat_messages SET position = position + ?3
                          WHERE conversation_id = ?1 AND position > ?2",

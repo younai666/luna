@@ -140,8 +140,6 @@ LiquidGlassCircleButton lunaSettingsSaveButton({
   ),
 );
 
-/// Renders either the user's custom chat or settings backdrop (solid color or
-/// persisted wallpaper image with adaptive chat contrast).
 class LunaPageBackdrop extends StatelessWidget {
   const LunaPageBackdrop({
     super.key,
@@ -361,8 +359,6 @@ class LunaPageBackdrop extends StatelessWidget {
   }
 }
 
-/// Delicate symmetrically centered horizontal hairline divider inside grouped
-/// Liquid Glass cards (strictly equal left/right margins — never offset right).
 class LunaGlassCardDivider extends StatelessWidget {
   const LunaGlassCardDivider({super.key, this.indent = 18.0});
 

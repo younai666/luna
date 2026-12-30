@@ -102,7 +102,6 @@ fn upgrade_in_tx(tx: &rusqlite::Transaction<'_>) -> DbResult<()> {
             tx.execute_batch(include_str!("schema_v6.sql"))?;
         }
     }
-    // Fresh and pre-v5 databases already used the current records.sql above.
     if (5..7).contains(&version) && !tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('memories') WHERE name='followed_up_at_ms')",
         [], |row| row.get::<_, bool>(0),
@@ -158,8 +157,6 @@ fn upgrade_in_tx(tx: &rusqlite::Transaction<'_>) -> DbResult<()> {
     if version < GROUP_PROACTIVE_VERSION {
         tx.execute_batch(include_str!("group_proactive.sql"))?;
     }
-    // Earlier S2 validation builds could advance user_version before these
-    // side tables existed. Preserve rows in either table if already present.
     tx.execute_batch(include_str!("sticker_history.sql"))?;
     if version < MEMORY_CONTEXT_VERSION {
         tx.execute_batch(
@@ -312,7 +309,6 @@ fn upgrade_in_tx(tx: &rusqlite::Transaction<'_>) -> DbResult<()> {
         }
     }
     tx.execute_batch(include_str!("continuity.sql"))?;
-    // v23 indexes and v24 Moments tables add no executable schema.
     tx.execute_batch("CREATE INDEX IF NOT EXISTS memories_dm_recent ON memories(card_id,source_at_ms DESC,row_id DESC)
         WHERE retired=0 AND archived=0 AND source_scope='dm';
         CREATE INDEX IF NOT EXISTS context_phase ON note_context(card_id,phase,note_id);
@@ -528,8 +524,7 @@ pub(crate) fn remove_group_social_schema_for_test(db: &Connection) -> DbResult<(
     )?;
     let sql = include_str!("groups.sql");
     let start = sql.find("CREATE VIEW group_messages_search_content").unwrap();
-    let end = sql.find("-- One resumable plan").unwrap();
-    // The FTS5 table is still intact. Recreate the legacy view and triggers.
+    let end = sql.find("CREATE TABLE group_active_turns").unwrap();
     let fts = sql.find("CREATE VIRTUAL TABLE group_messages_fts").unwrap();
     let triggers = sql.find("CREATE TRIGGER group_messages_insert").unwrap();
     db.execute_batch(&sql[start..fts])?;

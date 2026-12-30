@@ -385,8 +385,6 @@ pub(crate) async fn tick(
     Ok(result)
 }
 
-// Familiarity is a small tie-breaker, never a sentiment score. Explicit
-// mentions and the current activity still carry the conversation.
 fn familiarity(age_ms: i64) -> u64 {
     let day = DAY as u64;
     105 + 20 * day / (day + age_ms.max(0) as u64)
@@ -433,8 +431,6 @@ async fn prepare(store: &Store, group_id: &str, wave: &Wave) -> DbResult<VecDequ
     else {
         return Ok(VecDeque::new());
     };
-    // Only the reserved starter can lazily generate today's plan. Scheduling
-    // still uses cached private-plan readiness, without reusing its scene text.
     let refreshed = !starter.cached_plan
         && tokio::time::timeout(
             PLAN_BUDGET,
@@ -546,8 +542,6 @@ async fn prepare(store: &Store, group_id: &str, wave: &Wave) -> DbResult<VecDequ
         current = peer;
         used.insert(peer.card.id.clone());
     }
-    // In a livelier wave one or two other awake members can react to a
-    // peer's line without another model call.
     if let Some(step) = steps.back_mut().filter(|_| let_react) {
         let target = step
             .reactions

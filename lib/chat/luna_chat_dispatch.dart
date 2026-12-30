@@ -8,7 +8,6 @@ extension _LunaChatDispatch on LunaChatEngine {
     required List<LunaChatMessage> allMessages,
   }) async {
     final conversationId = turn.conversationId;
-    // Capture the matching prefix before reading delays or UI pagination.
     final prefix = _prefixes[conversationId];
     if (turn.reading case final reading?) await reading;
     if (!_isCurrentReply(turn)) return;
@@ -122,7 +121,6 @@ extension _LunaChatDispatch on LunaChatEngine {
                 count,
                 detachedJobId: jobId,
               );
-    // Overlap sticker description SQLite lookup with independent photo encoding.
     final photoFuture = photoEntries.isEmpty
         ? Future.value(<String, List<LunaEncodedPhoto>>{})
         : encodeVisionWindow(
@@ -478,8 +476,6 @@ extension _LunaChatDispatch on LunaChatEngine {
           }
         : const <String>{};
 
-    // Start independent prep work before waiting out the reading deadline so
-    // reactions, image generation, and TTS overlap instead of serializing.
     final quoteFuture = quoteIdsToResolve.isEmpty
         ? null
         : _resolveReplyQuotes(conversationId, quoteIdsToResolve);

@@ -35,7 +35,6 @@ pub(crate) struct RoleProactiveContext {
     pub recent_states: Vec<String>,
     pub continuity: crate::memory::continuity::Continuity,
     pub conversation_id: Option<String>,
-    /// Absolute start of the visible tail, before any pending inbox turns.
     pub recent_start: u32,
     pub recent_turns: Vec<StoredChatTurn>,
 }
@@ -54,8 +53,6 @@ impl RoleProactiveContext {
     }
 }
 
-// Only one channel may offer an event while a reply is being generated. A crash or
-// interrupted draft releases the reservation on timeout. Delivery consumes it.
 const CHECKIN_LEASE_MS: i64 = 15 * 60_000;
 
 pub(crate) struct EventCheckin {
@@ -98,7 +95,6 @@ impl EventCheckin {
         serde_json::json!([{"date": self.date, "event": self.content}])
     }
 
-    // Stage a witness from the actual bubble so only its delivery consumes the lease.
     pub(crate) fn prepare_delivery(
         &mut self,
         bubbles: &[String],
@@ -149,8 +145,6 @@ impl Drop for EventCheckin {
     }
 }
 
-// Unlabelled legacy events are eligible too, but not superseded plans,
-// boundaries, or updates made after the turn being processed.
 const CHECKIN_CANDIDATE: &str = "m.card_id=?1 AND m.kind IN (0,1) AND m.source_scope='dm'
     AND m.retired=0 AND m.archived=0 AND m.source_at_ms<?3
     AND m.expires_on IS NOT NULL AND coalesce(m.event_on,m.expires_on) BETWEEN date(?2,'-3 days') AND date(?2,'-1 day')
@@ -212,8 +206,6 @@ impl Store {
         day: &str,
     ) -> DbResult<()> {
         if Self::confirm_reserved_checkin(conn, card, text, at)? == 0 {
-            // A role can bring up a known event on its own during an ongoing
-            // conversation, before either channel offers it as a check-in.
             let lower = text.to_lowercase();
             let groups: Vec<_> = EVENT_WORDS
                 .iter()
@@ -234,7 +226,7 @@ impl Store {
                     {
                         if event_id.is_some() {
                             return Ok(());
-                        } // Ambiguous unmarked reference.
+                        }
                         event_id = Some(row.get::<_, i64>(0)?);
                     }
                 }
@@ -247,8 +239,6 @@ impl Store {
         Ok(())
     }
 
-    /// Lightweight Stage-1 check: tests whether any active commitment is due
-    /// today without loading impressions, continuity, topics, or chat turns.
     pub(crate) fn has_due_commitment_fast(
         &self,
         card_id: &str,
@@ -364,7 +354,6 @@ impl Store {
                         }, r.get::<_, Option<String>>(3)?, r.get::<_, u32>(4)?))
                     })?
                     .collect::<Result<Vec<_>, _>>()?;
-                // Hidden or recalled rows create gaps. A count cannot give the start.
                 out.recent_start = turns.last().map_or(0, |t| t.2);
                 turns.reverse();
                 for (mut turn, hash, _) in turns {

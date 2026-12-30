@@ -1,5 +1,3 @@
-//! Property tests for memory terms/commands, group director predicates, Fence state machine,
-//! voice prefix/choice, and thinking-block stripping.
 
 use crate::api::chat_completion::Fence;
 use crate::api::provider_config::strip_thinking_blocks;
@@ -12,7 +10,6 @@ use super::harness::{
     shrink_vec,
 };
 
-/// INV-R22: `memory::terms::terms` is idempotent on extracted token sets and yields only lowercase/CJK/digit tokens.
 #[test]
 fn prop_terms_idempotent_token_set() {
     check(
@@ -34,7 +31,6 @@ fn prop_terms_idempotent_token_set() {
     );
 }
 
-/// INV-R23: `memory::terms::terms` and `terms::index` are deterministic and contain no empty or single-ASCII tokens.
 #[test]
 fn prop_terms_index_deterministic_and_clean() {
     check(
@@ -51,7 +47,6 @@ fn prop_terms_index_deterministic_and_clean() {
             if idx1 != idx2 {
                 return fail("terms::index is non-deterministic");
             }
-            // Permutation invariance: order of input docs must not change sorted token set.
             let rev: Vec<&str> = refs.iter().copied().rev().collect();
             let idx_rev = terms::index(&rev);
             if idx1 != idx_rev {
@@ -67,7 +62,6 @@ fn prop_terms_index_deterministic_and_clean() {
     );
 }
 
-/// INV-R24: `RememberNote::parse` and `ForgetTarget::selector` are total and validate non-empty payloads.
 #[test]
 fn prop_memory_commands_total() {
     let templates = [
@@ -104,7 +98,6 @@ fn prop_memory_commands_total() {
     );
 }
 
-/// INV-R25: `Fence` state machine always exits a matching fence delimiter and ignores shorter/mismatched closers.
 #[test]
 fn prop_fence_state_machine_soundness() {
     check_property(
@@ -149,7 +142,6 @@ fn prop_fence_state_machine_soundness() {
     );
 }
 
-/// INV-R26: `voice::choice` strips every `[[VOICE]]` marker and only reports `spoken == true` when enabled and leading.
 #[test]
 fn prop_voice_choice_no_marker_leak() {
     check(
@@ -179,7 +171,6 @@ fn prop_voice_choice_no_marker_leak() {
     );
 }
 
-/// INV-R27: `strip_thinking_blocks` is total and idempotent on mixed think tags and prose.
 #[test]
 fn prop_strip_thinking_blocks_idempotent() {
     let think_tokens = [

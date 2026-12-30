@@ -1,5 +1,3 @@
-//! Local timeline. A post is private to the device until the user explicitly
-//! invites a role. No private chat, contact marks or other roles' prompts enter it.
 use super::provider_config::{
     character_reply_context, compose_role_system_prompt_with,
     RolePromptOptions,
@@ -25,7 +23,6 @@ pub struct MomentDto {
     pub liked: bool,
     pub comments: Vec<MomentCommentDto>,
 }
-// Limit posts before joining: large threads never push posts off the page.
 fn read_range(db: &Connection, low: i64, high: i64) -> DbResult<Vec<MomentDto>> {
     let mut query = db.prepare_cached(
         "WITH page AS (
@@ -73,7 +70,6 @@ fn read_range(db: &Connection, low: i64, high: i64) -> DbResult<Vec<MomentDto>> 
 fn read(db: &Connection, before: i64) -> DbResult<Vec<MomentDto>> {
     read_range(db, 1, before.saturating_sub(1))
 }
-// Read back in the same transaction so a failed read also rolls back the write.
 fn changed(db: &Connection, id: i64) -> DbResult<MomentDto> {
     read_range(db, id, id)?
         .pop()
@@ -100,7 +96,6 @@ pub struct MomentDraftDto {
     pub photo: Option<Vec<u8>>,
 }
 
-// A reply belongs to a particular comment, never to a mutable display name.
 fn slot(db: &Connection, post: Option<i64>, reply: Option<i64>, photo: bool) -> DbResult<String> {
     match (post, reply, photo) {
         (None, None, true) => Ok("photo".into()),
@@ -540,19 +535,16 @@ mod tests {
         store.ensure_role(&card.id).unwrap();
         store
             .write_with(|tx| {
-                // Allowed: kind=2, is_private=0, retired=0, archived=0, is_current=1
                 tx.execute(
                     "INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,importance,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,source_scope,is_private)
                      VALUES('m_card','pub_self',2,0,'self','','去花店买了白玫瑰','去花店买了白玫瑰','花店 白玫瑰',3,?1,?1,?1,?2,?2,'dm',0)",
                     params![now, day],
                 )?;
-                // Excluded: private self-event
                 tx.execute(
                     "INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,importance,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,source_scope,is_private)
                      VALUES('m_card','priv_self',2,0,'self2','','偷偷藏起来的日记','偷偷藏起来的日记','日记',3,?1,?1,?1,?2,?2,'dm',1)",
                     params![now, day],
                 )?;
-                // Excluded: DM user fact (kind=0, even if is_private=0)
                 tx.execute(
                     "INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,importance,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,source_scope,is_private)
                      VALUES('m_card','user_fact',0,0,'job','','用户秘密工作信息','用户秘密工作信息','秘密',5,?1,?1,?1,?2,?2,'dm',0)",

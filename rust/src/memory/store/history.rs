@@ -90,8 +90,6 @@ pub(super) fn index_message(text: &str, local_date: &str, authorized: bool) -> I
                     }
             }
         }
-        // The user's direction can identify who played which part. Keep it as
-        // a searchable quotation, never as evidence of the ensuing dialogue.
         if !meta(&text) {
             for line in sentences(&text).filter(|line| scene_direction(line) && line.chars().count() <= MAX_NOTE) {
                 raw.push(line);
@@ -170,8 +168,6 @@ impl Store {
             }
             let reestablish = current.deleted || current.card != card;
             if reestablish {
-                // A new owner receives an empty checkpoint carrying the old row's
-                // version. Work queued before a delete or rebind cannot revive it.
                 if (!reset && (expected_count != 0 || !expected_last_id.is_empty()))
                     || !local_minutes.is_empty() {
                     return Ok(None);

@@ -113,8 +113,6 @@ extension _LunaUserSend on LunaChatEngine {
       }
     }
 
-    // Commit the shortened schedule with the send so recovery can only
-    // resume the retained bubble.
     _stageChatMessages(targetConversationId, [
       if (existingConv == null) ?_opening(cardId),
       for (final previous in current)

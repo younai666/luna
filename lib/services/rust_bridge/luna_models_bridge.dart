@@ -362,8 +362,6 @@ abstract final class _LunaModelBridge {
         : _fallbackValidateEndpoint(protocol, rawBaseUrl);
   }
 
-  /// Persists non-sensitive provider configuration in Rust and (if provided)
-  /// encrypts the new API key inside Android Keystore + zeroized Rust memory.
   static Future<ProviderConfigDto> saveCustomizeConfig({
     required String cardId,
     required ApiProtocol protocol,
@@ -446,7 +444,6 @@ abstract final class _LunaModelBridge {
     return provider.value;
   });
 
-  /// Fetches live models through Rust's TLS-hardened HTTP engine.
   static Future<FetchModelsResultDto> fetchModels({
     required String cardId,
     required ApiProtocol protocol,
@@ -474,7 +471,6 @@ abstract final class _LunaModelBridge {
     return result;
   }
 
-  /// Runs a live connectivity & auth probe through Rust core.
   static Future<ConnectionTestResultDto> testConnection({
     required String cardId,
     required ApiProtocol protocol,

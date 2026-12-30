@@ -67,7 +67,6 @@ fn golden_three_bubble_consecutive_send_with_gap_and_midnight_crossing() {
         assert!(!text.contains("[[BUBBLE]]"));
     }
 
-    // Undated bubble between two dated bubbles must preserve 20-min gap detection.
     let mut d1 = bubble("早上的话");
     d1.sent_at = Some("2026-12-24T08:00:00+08:00".into());
     let d_mid = bubble("无时间戳补充");
@@ -148,14 +147,11 @@ fn golden_mixed_old_and_new_turn_keeps_cache_prefix_byte_identical_across_protoc
     for proto in PROTOCOLS {
         let (wa, _) = build_provider_turns_borrowed(proto, &turns_a, None, Some(&tail), false);
         let (wb, _) = build_provider_turns_borrowed(proto, &turns_b, None, Some("other"), false);
-        // Historical prefix bytes stay 100% identical regardless of `is_current_turn`.
         assert_eq!(
             serde_json::to_vec(&wa[..2]).unwrap(),
             serde_json::to_vec(&wb[..2]).unwrap(),
             "{proto:?}"
         );
-        // Wire body of final user turn never injects volatile "new/old" tags;
-        // the dynamic boundary lives strictly in the trailing LUNA_CONTEXT note.
         match proto {
             ApiProtocol::OpenAiCompatible => assert_eq!(
                 wa[2]["content"].as_str().unwrap(),
@@ -172,7 +168,6 @@ fn golden_mixed_old_and_new_turn_keeps_cache_prefix_byte_identical_across_protoc
         }
     }
 
-    // Normal alternating turn produces zero mixed-tail overhead.
     let normal = [
         structured_turn("user", vec![bubble("前一句")]),
         structured_turn("assistant", vec![bubble("嗯嗯")]),
@@ -207,7 +202,6 @@ fn golden_interleaved_multimodal_parts_and_zero_copy_serialize_payload() {
             "content"
         };
         let parts = wire[0][key].as_array().unwrap();
-        // Adjacent text-only bubbles (b2 + b3) coalesce before image 2.
         assert_eq!(parts.len(), 4, "{proto:?}: {parts:?}");
         assert_eq!(patches[0].part_index, 1);
         assert_eq!(patches[1].part_index, 3);
@@ -251,7 +245,6 @@ fn golden_interleaved_multimodal_parts_and_zero_copy_serialize_payload() {
         }
     }
 
-    // Single-bubble image turn preserves Anthropic image-first vs OpenAI/Gemini text-first order.
     let mut single_img = bubble("看这张");
     single_img.images = vec![img("U0lOR0xF", Some(false), None)];
     let single = [structured_turn("user", vec![single_img])];
@@ -327,8 +320,6 @@ fn golden_voice_call_synthetic_trigger_and_privacy_firewall_isolation() {
     assert!(last_human_user_text(&canonical).is_none());
     assert!(!turn_context::is_closing(&call_turns));
     assert!(search_grounding::plan(&call_turns, "明天会下雨吗？").is_none());
-    // Under Decision #5, read_url accepts credential-free public HTTPS URLs regardless of pasted-link history;
-    // private/credential URLs and explicit lookup suppression remain blocked.
     assert!(matches!(
         search_grounding::from_read_url_tool(
             &serde_json::json!({"url": "https://example.org/notes"}),
@@ -353,8 +344,6 @@ fn golden_voice_call_synthetic_trigger_and_privacy_firewall_isolation() {
     )
     .is_none());
 
-    // Privacy firewall blocks private secrets/phones/addresses in structured human bubbles
-    // while allowing public terms containing "密码".
     let user_turn = [structured_turn("user", vec![bubble("达芬奇密码结局")])];
     assert!(matches!(
         search_grounding::from_web_search_tool(
@@ -375,7 +364,6 @@ fn golden_voice_call_synthetic_trigger_and_privacy_firewall_isolation() {
         search_grounding::ToolDecision::Blocked(_)
     ));
 
-    // Window deduplication keeps synthetic/system/peer observations and removes pure human echo.
     let mixed_window = [structured_turn(
         "user",
         vec![
@@ -424,7 +412,6 @@ fn golden_voice_call_synthetic_trigger_and_privacy_firewall_isolation() {
         ])
     );
 
-    // Structured quotes carry target_message_id cleanly.
     let mut quoted_turn = bubble("我也觉得");
     quoted_turn.reply_quote = Some(ReplyQuoteInput {
         source: ReplyQuoteSource::Assistant,

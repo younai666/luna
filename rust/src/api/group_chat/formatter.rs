@@ -236,11 +236,10 @@ fn select_history(
             bytes <= max_bytes
         })
         .collect();
-    if bytes > max_bytes {
-        // The emergency cut is shared by every speaker, as is the archived boundary.
-        if let Some(start) = suffix.iter().rposition(|(row, _)| is_human(row)) {
-            suffix.truncate(start + 1);
-        }
+    if bytes > max_bytes
+        && let Some(start) = suffix.iter().rposition(|(row, _)| is_human(row))
+    {
+        suffix.truncate(start + 1);
     }
     suffix.reverse();
     suffix
@@ -285,11 +284,8 @@ fn history_turns(
 ) -> Vec<ChatTurnInput> {
     let mut turns: Vec<ChatTurnInput> = Vec::new();
     if rows.first().is_some_and(|(row, _)| row.sender_card_id.is_some()) {
-        // A quiet gap can begin with an AI wave. Keep the same opening across views.
         turns.push(synthetic_trigger_turn("群聊正在进行。"));
     }
-    // Anchor the first visible date and each date change. Never use today's
-    // date to abbreviate history: yesterday's wire prefix must survive midnight.
     let mut labeled_date = None;
     for (message, text) in rows {
         let own = message.sender_card_id.as_deref() == Some(card);
@@ -469,8 +465,6 @@ fn attach_group_photos(
                 continue;
             }
         }
-        // Legacy unattributed (or unmatched) photo attaches only to the last real
-        // non-synthetic `user`-role bubble, never onto "接续当前群聊。" / "群聊正在进行。".
         if let Some((ti, bi)) = last_real_user_pos
             && let Some(bubbles) = turns[ti].bubbles.as_mut() {
                 bubbles[bi].images.push(photo);
@@ -500,8 +494,6 @@ where
     I: IntoIterator<Item = &'a GroupMessageDto>,
     I::IntoIter: DoubleEndedIterator,
 {
-    // Wire role "user" also represents the other characters. Search needs
-    // the real human author and cannot take permission from the wire history.
     let mut turns: Vec<_> = messages.into_iter().rev()
         .filter(|row| is_human(row))
         .skip_while(|row| row.message_id != user_message_id)
@@ -684,7 +676,6 @@ pub(super) fn format_with_proactive(
         "system_event": current.is_system_event,
         "quote_targets": quote_targets,
     });
-    // Only enabled options carry instructions. Keep explicit image denials below.
     if let Some(obj) = turn_ctx.as_object_mut() {
         obj.retain(|_, value| {
             !value.is_null() && value.as_bool() != Some(false) && !value.as_array().is_some_and(Vec::is_empty)
@@ -937,8 +928,6 @@ fn strip_quote_wrappers(raw: &str) -> &str {
     s
 }
 
-/// Strips a leaked inline reply prefix such as `[回复 某人: "..."]` or `【回复 某人：“...”】`
-/// from the start of a message, returning `(stripped_text, Some((who, excerpt)))`.
 pub(super) fn strip_inline_quote_prefix(text: &str) -> (String, Option<(String, String)>) {
     match inline_quote_prefix(text) {
         Some((tail, who, excerpt)) => (tail.to_owned(), Some((who.to_owned(), excerpt.to_owned()))),

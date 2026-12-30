@@ -6,7 +6,6 @@ import android.os.Looper
 import io.flutter.plugin.common.MethodChannel
 import kotlin.math.max
 
-/** One response, streamed mono 24 kHz PCM. Drain acknowledges audible frames, not network EOF. */
 internal class LunaCallOutput(speed: Float) {
     private val handler = Handler(Looper.getMainLooper())
     private val queue = ArrayDeque<ByteArray>()
@@ -52,7 +51,6 @@ internal class LunaCallOutput(speed: Float) {
     }
     fun finish(result: MethodChannel.Result) {
         check(drain == null)
-        // AudioTrack does not begin rendering below its start threshold.
         if (!failed && bytes > 0 && bytes < track.bufferSizeInFrames * 2) {
             write(ByteArray(track.bufferSizeInFrames * 2 - bytes))
         }

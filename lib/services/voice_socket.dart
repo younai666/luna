@@ -6,7 +6,6 @@ import 'dart:typed_data';
 import 'luna_photo_picker.dart';
 import 'luna_voice.dart';
 
-// No URL or key is carried over to a different host, even after editing settings.
 Uri voiceSocketUri(VoiceConfig config, String card) {
   final origin = Uri.parse(config.base);
   if (origin.scheme != 'https' || origin.userInfo.isNotEmpty) {
@@ -63,7 +62,6 @@ class VoiceSocket {
   }
 }
 
-/// One TTS session for a whole response: the text model and playback overlap.
 class DeepSeekSpeech extends VoiceSocket {
   DeepSeekSpeech(super.config, super.card);
   Future<String> play(
@@ -183,7 +181,6 @@ class _SpokenTurn {
   bool done = false;
 
   void completeTranscript(Map<String, Object?> response) {
-    // Some sessions return the final transcript only with the completed item.
     final output = response['output'];
     if (output is! List<Object?> || transcript.trim().isNotEmpty) return;
     for (final message in output) {
@@ -208,7 +205,6 @@ class _SpokenTurn {
   }
 }
 
-/// Realtime owns turn detection and generation. Do not invoke the text model a second time.
 class LiveConversation extends VoiceSocket {
   LiveConversation(
     super.config,
@@ -258,7 +254,6 @@ class LiveConversation extends VoiceSocket {
     _photoId = id;
     _quiet = false;
     if (ali) {
-      // Semantic VAD commits the frame together with the next audio turn.
       send({
         'type': 'input_image_buffer.append',
         'event_id': id,
@@ -300,7 +295,6 @@ class LiveConversation extends VoiceSocket {
     });
   }
 
-  // The session already has the role, prior conversation and call context.
   void greet() {
     if (closed || !_quiet || _greetingPending) return;
     _greetingPending = true;
@@ -308,7 +302,6 @@ class LiveConversation extends VoiceSocket {
   }
 
   Future<void> _persist = Future.value();
-  // Server transcription can arrive after the reply; reserve its place on commit.
   final _inputs = <String, Completer<String>>{};
   // Keep only recent item IDs, not transcripts, even on multi-hour calls.
   final _transcribed = <String>{};

@@ -1,14 +1,5 @@
 part of '../luna_surface.dart';
 
-/// Tactile switch wrapper with consistent selection haptic feedback.
-///
-/// - In `standard` mode: keeps `prism.Switch`'s signature Apple-like jelly
-///   physics (`easeOutBack` 300ms settle, `34×22dp` mid-travel pill stretch,
-///   `40dp` lifted press thumb with soft shadow and `200ms` release linger)
-///   while softening the off-state with a subtle `1.1dp` rim and clean white
-///   thumb for effortless ON/OFF clarity.
-/// - In `liquid_glass` mode: delegates to `prism_ui`'s [prism.Switch] to keep
-///   its refractive lens thumb lift physics.
 class LunaPrismSwitch extends StatelessWidget {
   const LunaPrismSwitch({
     super.key,

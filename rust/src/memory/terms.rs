@@ -19,8 +19,6 @@ fn is_cjk(ch: char) -> bool {
     matches!(ch, '\u{3400}'..='\u{9fff}' | '\u{3040}'..='\u{30ff}' | '\u{20000}'..='\u{323af}' | '\u{ac00}'..='\u{d7af}')
 }
 
-/// High-signal single-character concrete CJK nouns preserved so single-char
-/// concepts (e.g. 猫, 狗, 茶, 海) stay discoverable without flooding FTS5.
 fn is_high_signal_cjk_noun(ch: char) -> bool {
     matches!(
         ch,
@@ -193,7 +191,6 @@ pub(crate) fn terms(text: &str) -> BTreeSet<String> {
 }
 
 fn add_terms(text: &str, result: &mut BTreeSet<String>) {
-    // unicode61 alone indexes a contiguous Han sentence as one token.
     let mut word = String::new();
     let mut previous: Option<char> = None;
     let mut pair_buf = [0u8; 8];
@@ -286,8 +283,6 @@ fn add_raw_tokens(text: &str, result: &mut BTreeSet<String>) {
     }
 }
 
-/// Lossless lightweight tokenizer for `chat_raw_fts` (DM raw message index).
-/// Keeps CJK bigrams, high-signal single-char CJK nouns, and lowercase words.
 pub(crate) fn index_raw_message(text: &str) -> String {
     let cleaned = crate::stickers::without_captions(text);
     let mut tokens = BTreeSet::new();
@@ -295,8 +290,6 @@ pub(crate) fn index_raw_message(text: &str) -> String {
     tokens.into_iter().collect::<Vec<_>>().join(" ")
 }
 
-/// Builds an FTS5 MATCH expression for `chat_raw_fts`, including lightweight
-/// static CJK/EN synonym expansion strictly for raw-history search.
 pub(crate) fn raw_query_expression(query: &str) -> String {
     let mut tokens = BTreeSet::new();
     add_raw_tokens(query, &mut tokens);
@@ -359,8 +352,6 @@ impl Keywords {
             .join(" OR ")
     }
 
-    // Expand only raw-history retrieval. A related spelling must not count
-    // as proof of a fact, an exact entity match or a reason to revive a note.
     pub fn history_expression(&self) -> String {
         let mut expression = self.expression();
         for word in self.query_terms().into_iter().filter_map(history_variant).take(12) {

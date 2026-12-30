@@ -10,11 +10,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 // These functions are ignored because they are not marked as `pub`: `anthropic_budget_tokens`, `append_user_identity_fields`, `append_user_identity`, `as_base_api_protocol`, `as_wire_str`, `clean_nickname`, `default_accent_color`, `default_ai_bubble_color`, `default_background_color`, `default_base_url`, `default_base_url`, `default_character_card_id`, `default_color_style`, `default_message_font_size`, `default_monet_enabled`, `default_persona_name`, `default_preset_id`, `default_surface_style`, `default_theme_mode`, `default_user_bubble_color`, `display_name`, `display_name`, `gemini_thinking_budget`, `openai_wire_value`, `save_user_gender`, `save_user_nickname`, `user_gender`, `user_nickname`, `valid_user_gender`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
-/// Initializes Rust's local non-sensitive configuration directory and loads saved state.
 Future<ProviderConfigDto> initStorage({required String dataDir}) =>
     RustLib.instance.api.crateApiProviderConfigInitStorage(dataDir: dataDir);
 
-/// Hydrates one encrypted vault pool in zeroizing runtime memory.
 void setRuntimeModelKeys({
   required bool image,
   required List<String> slotIds,
@@ -43,13 +41,11 @@ Future<void> bindModelKeySlot({
   slotId: slotId,
 );
 
-/// Loads current non-sensitive image-model configuration plus masked key state.
 ImageProviderConfigDto loadImageProviderConfig({String? cardId}) => RustLib
     .instance
     .api
     .crateApiProviderConfigLoadImageProviderConfig(cardId: cardId);
 
-/// Validates and atomically persists image-model configuration (never writes API keys).
 Future<ImageProviderConfigDto> saveImageProviderConfig({
   required ImageApiProtocol protocol,
   required String baseUrl,
@@ -68,7 +64,6 @@ Future<ImageProviderConfigDto> saveImageProviderConfig({
   keySlot: keySlot,
 );
 
-/// Validates and normalizes an image-generation provider base URL.
 EndpointValidationDto normalizeAndValidateImageEndpoint({
   required ImageApiProtocol protocol,
   required String rawBaseUrl,
@@ -78,7 +73,6 @@ EndpointValidationDto normalizeAndValidateImageEndpoint({
       rawBaseUrl: rawBaseUrl,
     );
 
-/// Fetches available models from the configured image provider endpoint.
 Future<FetchModelsResultDto> fetchImageModels({
   required ImageApiProtocol protocol,
   required String rawBaseUrl,
@@ -91,8 +85,6 @@ Future<FetchModelsResultDto> fetchImageModels({
   cardId: cardId,
 );
 
-/// Probes connectivity and authentication for the configured image provider without
-/// billing a full image generation request.
 Future<ConnectionTestResultDto> testImageProviderConnection({
   required ImageApiProtocol protocol,
   required String rawBaseUrl,
@@ -107,17 +99,14 @@ Future<ConnectionTestResultDto> testImageProviderConnection({
   cardId: cardId,
 );
 
-/// Returns the default base URL for the selected API protocol.
 String defaultBaseUrlForProtocol({required ApiProtocol protocol}) => RustLib
     .instance
     .api
     .crateApiProviderConfigDefaultBaseUrlForProtocol(protocol: protocol);
 
-/// Returns current provider configuration (without exposing raw secrets).
 ProviderConfigDto loadProviderConfig({String? cardId}) => RustLib.instance.api
     .crateApiProviderConfigLoadProviderConfig(cardId: cardId);
 
-/// Validates, normalizes, and atomically persists non-sensitive provider configuration.
 Future<ProviderConfigDto> saveProviderConfig({
   required ApiProtocol protocol,
   required String baseUrl,
@@ -140,11 +129,9 @@ Future<ProviderConfigDto> saveProviderConfig({
   keySlot: keySlot,
 );
 
-/// Loads all roleplay character cards and the active card ID.
 PersonaLibraryDto loadPersonaLibrary() =>
     RustLib.instance.api.crateApiProviderConfigLoadPersonaLibrary();
 
-/// Creates or updates a structured roleplay character card, optionally activating it.
 Future<PersonaLibraryDto> saveCharacterCard({
   required CharacterCardDto card,
   required bool setActive,
@@ -173,23 +160,19 @@ Future<PersonaLibraryDto> importCharacterCards({
   cards: cards,
 );
 
-/// Switches the active roleplay character card.
 Future<PersonaLibraryDto> selectActiveCharacterCard({required String cardId}) =>
     RustLib.instance.api.crateApiProviderConfigSelectActiveCharacterCard(
       cardId: cardId,
     );
 
-/// Deletes a non-default character card.
 Future<PersonaLibraryDto> deleteCharacterCard({required String cardId}) =>
     RustLib.instance.api.crateApiProviderConfigDeleteCharacterCard(
       cardId: cardId,
     );
 
-/// Resume SQLite cleanup if the app stopped after committing a card deletion.
 Future<void> finishPendingCharacterDeletions() => RustLib.instance.api
     .crateApiProviderConfigFinishPendingCharacterDeletions();
 
-/// Generates or polishes an elastic L1 `scene` description using the role's configured BYOK model.
 Future<SceneDraftResultDto> generateCharacterSceneDraft({
   required SceneDraftRequestDto request,
   String? apiKeyOverride,
@@ -200,7 +183,6 @@ Future<SceneDraftResultDto> generateCharacterSceneDraft({
   requestId: requestId,
 );
 
-/// Writes core persona prose using the role's configured BYOK model.
 Future<PersonaDraftResultDto> generateCharacterPersonaDraft({
   required PersonaDraftRequestDto request,
   String? apiKeyOverride,
@@ -211,7 +193,6 @@ Future<PersonaDraftResultDto> generateCharacterPersonaDraft({
   requestId: requestId,
 );
 
-/// Drafts a concise, breathable multi-section character card from a brief idea using the role's BYOK model.
 Future<QuickPersonaDraftResultDto> generateQuickCharacterDraft({
   required QuickPersonaDraftRequestDto request,
   String? apiKeyOverride,
@@ -222,22 +203,18 @@ Future<QuickPersonaDraftResultDto> generateQuickCharacterDraft({
   requestId: requestId,
 );
 
-/// Loads persisted global appearance configuration.
 AppearanceConfigDto loadAppearanceConfig() =>
     RustLib.instance.api.crateApiProviderConfigLoadAppearanceConfig();
 
-/// Atomically persists global appearance configuration (colors & background paths).
 Future<AppearanceConfigDto> saveAppearanceConfig({
   required AppearanceConfigDto config,
 }) => RustLib.instance.api.crateApiProviderConfigSaveAppearanceConfig(
   config: config,
 );
 
-/// Loads all per-character chat background overrides.
 List<RoleChatBackgroundEntryDto> loadRoleChatBackgrounds() =>
     RustLib.instance.api.crateApiProviderConfigLoadRoleChatBackgrounds();
 
-/// Atomically updates or clears a character card's custom chat background override.
 Future<List<RoleChatBackgroundEntryDto>> saveRoleChatBackground({
   required String cardId,
   RoleChatBackgroundDto? background,
@@ -246,7 +223,6 @@ Future<List<RoleChatBackgroundEntryDto>> saveRoleChatBackground({
   background: background,
 );
 
-/// Validates the syntax of a user-configured HTTP(S) provider base URL.
 EndpointValidationDto normalizeAndValidateEndpoint({
   required ApiProtocol protocol,
   required String rawBaseUrl,
@@ -255,8 +231,6 @@ EndpointValidationDto normalizeAndValidateEndpoint({
   rawBaseUrl: rawBaseUrl,
 );
 
-/// Fetches the live model catalog from the upstream API, merges manual entries,
-/// persists the catalog locally, and returns structured status + latency.
 Future<FetchModelsResultDto> fetchRemoteModels({
   required ApiProtocol protocol,
   required String baseUrl,
@@ -269,7 +243,6 @@ Future<FetchModelsResultDto> fetchRemoteModels({
   cardId: cardId,
 );
 
-/// Executes a live end-to-end connection & authentication test against the configured API.
 Future<ConnectionTestResultDto> testProviderConnection({
   required ApiProtocol protocol,
   required String baseUrl,
@@ -284,7 +257,6 @@ Future<ConnectionTestResultDto> testProviderConnection({
   cardId: cardId,
 );
 
-/// Supported upstream LLM API wire protocols.
 enum ApiProtocol {
   openAiCompatible,
   anthropic,
@@ -294,7 +266,6 @@ enum ApiProtocol {
       RustLib.instance.api.crateApiProviderConfigApiProtocolDefault();
 }
 
-/// Local non-sensitive user preferences for Luna's Settings screen.
 class AppSettingsDto {
   final bool hapticsEnabled;
   final bool softGlassRim;
@@ -323,7 +294,6 @@ class AppSettingsDto {
           autoSaveDraft == other.autoSaveDraft;
 }
 
-/// Persisted accent, background and bubble colors, wallpaper paths, and Material You theme settings.
 class AppearanceConfigDto {
   final String presetId;
   final int accentColor;
@@ -410,45 +380,19 @@ class AppearanceConfigDto {
           messageFontSize == other.messageFontSize;
 }
 
-/// Structured AI roleplay character card (inspired by AAswordman/Operit CharacterCard,
-/// streamlined for Luna's immersive companion chat).
 class CharacterCardDto {
   final String id;
   final String name;
-
-  /// Optional custom UI display alias shown in the top Liquid Glass status pill
-  /// (falls back to `name` when empty; never overrides roleplay persona identity).
   final String remarkName;
-
-  /// Brief tagline / role summary shown in the card switcher.
   final String description;
-
-  /// Core character personality, identity, relationship & worldview.
   final String characterSetting;
-
-  /// Optional opening statement automatically sent when starting a new chat.
   final String openingStatement;
-
-  /// Conversational tone, verbal quirks, and addressing rules (Operit `otherContentChat`).
   final String chatStyle;
-
-  /// Advanced custom instructions appended at high priority (Operit `advancedCustomPrompt`).
   final String advancedPrompt;
-
-  /// Private user notes — NEVER injected into LLM prompts (Operit `marks`).
   final String marks;
-
-  /// Optional local avatar image path for this character card.
   final String avatarPath;
   final bool isDefault;
-
-  /// Optional L1 static world/living-rhythm scene description (maps, regular spots,
-  /// elastic weekday/weekend routines & shared relationship setting).
-  /// Included in the static System Prompt prefix for Prompt Prefix Cache stability.
   final String scene;
-
-  /// Optional initial relationship stance for private contexts (DM / Call / Proactive).
-  /// Evolves naturally through conversation; strictly excluded from Group & Moments prompts.
   final String relationshipBaseline;
 
   const CharacterCardDto({
@@ -506,7 +450,6 @@ class CharacterCardDto {
           relationshipBaseline == other.relationshipBaseline;
 }
 
-/// PNG or ZIP ready for the system document saver.
 class CharacterCardExportDto {
   final String name;
   final String mimeType;
@@ -531,7 +474,6 @@ class CharacterCardExportDto {
           bytes == other.bytes;
 }
 
-/// Android decodes the picked avatar or rasterizes the system-font initial.
 class CharacterCardExportSourceDto {
   final CharacterCardDto card;
   final Uint8List artwork;
@@ -553,7 +495,6 @@ class CharacterCardExportSourceDto {
           artwork == other.artwork;
 }
 
-/// Parsed settings and sanitized avatar, held in memory until confirmation.
 class CharacterCardImportDto {
   final CharacterCardDto card;
   final Uint8List avatarPng;
@@ -572,7 +513,6 @@ class CharacterCardImportDto {
           avatarPng == other.avatarPng;
 }
 
-/// Result of running a live connectivity & auth probe against the upstream API.
 class ConnectionTestResultDto {
   final bool ok;
   final int statusCode;
@@ -612,7 +552,6 @@ class ConnectionTestResultDto {
           detail == other.detail;
 }
 
-/// Validation & endpoint resolution preview for user-entered API base URLs.
 class EndpointValidationDto {
   final bool isValid;
   final String normalizedBaseUrl;
@@ -652,7 +591,6 @@ class EndpointValidationDto {
           errorMessage == other.errorMessage;
 }
 
-/// Result of fetching models from the configured upstream API.
 class FetchModelsResultDto {
   final bool ok;
   final int statusCode;
@@ -696,25 +634,15 @@ class FetchModelsResultDto {
           message == other.message;
 }
 
-/// Non-sensitive provider configuration returned to Flutter UI.
-/// API keys are strictly excluded from this struct and from disk JSON.
-/// Supported upstream image-generation API wire protocols.
 enum ImageApiProtocol {
-  /// Standard OpenAI Images API (`/images/generations` & `/images/edits`).
   openAiImages,
-
-  /// Google Gemini native multimodal image generation (`:generateContent`).
   geminiImage,
-
-  /// OpenAI-compatible Chat Completions image models (`gpt-4o-image`, `nano-banana`, etc.).
   openAiChatImage;
 
   static Future<ImageApiProtocol> default_() =>
       RustLib.instance.api.crateApiProviderConfigImageApiProtocolDefault();
 }
 
-/// Persisted non-sensitive image-model provider configuration.
-/// API keys are strictly kept in Android Keystore + zeroized Rust memory.
 class ImageProviderConfigDto {
   final ImageApiProtocol protocol;
   final String baseUrl;
@@ -762,7 +690,6 @@ class ImageProviderConfigDto {
           inheritsTextApiKey == other.inheritsTextApiKey;
 }
 
-/// Image generation quality level (`auto`, `low`, `medium`, `high`).
 enum ImageQuality {
   auto,
   low,
@@ -773,7 +700,6 @@ enum ImageQuality {
       RustLib.instance.api.crateApiProviderConfigImageQualityDefault();
 }
 
-/// A model entry stored inside Luna's persisted model catalog.
 class ModelCatalogEntry {
   final String id;
   final String displayName;
@@ -802,7 +728,6 @@ class ModelCatalogEntry {
           isManual == other.isManual;
 }
 
-/// Persisted AI persona summary (kept synced with the active character card).
 class PersonaConfigDto {
   final String name;
   final String systemPrompt;
@@ -824,7 +749,6 @@ class PersonaConfigDto {
           systemPrompt == other.systemPrompt;
 }
 
-/// Current editor values and optional prior preview for "AI 帮写人设".
 class PersonaDraftRequestDto {
   final String? cardId;
   final String name;
@@ -907,7 +831,6 @@ class PersonaDraftResultDto {
           usedModel == other.usedModel;
 }
 
-/// Complete collection of roleplay character cards and active card pointer.
 class PersonaLibraryDto {
   final String activeCardId;
   final List<CharacterCardDto> cards;
@@ -977,7 +900,6 @@ class ProviderConfigDto {
           reasoningEffort == other.reasoningEffort;
 }
 
-/// Request payload for one-shot lightweight character card drafting.
 class QuickPersonaDraftRequestDto {
   final String? cardId;
   final String name;
@@ -1009,7 +931,6 @@ class QuickPersonaDraftRequestDto {
           previousSummary == other.previousSummary;
 }
 
-/// Structured draft returned by "一句话 AI 起草人设".
 class QuickPersonaDraftResultDto {
   final bool ok;
   final String description;
@@ -1057,7 +978,6 @@ class QuickPersonaDraftResultDto {
           usedModel == other.usedModel;
 }
 
-/// Global model reasoning / thinking effort level.
 enum ReasoningEffort {
   off,
   low,
@@ -1070,7 +990,6 @@ enum ReasoningEffort {
       RustLib.instance.api.crateApiProviderConfigReasoningEffortDefault();
 }
 
-/// Per-character chat background override. Empty path and zero color inherit global appearance.
 class RoleChatBackgroundDto {
   final int chatBgColor;
   final String chatBgImagePath;
@@ -1101,7 +1020,6 @@ class RoleChatBackgroundDto {
           chatWallpaperSeed == other.chatWallpaperSeed;
 }
 
-/// Bridge entry pairing a character card ID with its custom chat background.
 class RoleChatBackgroundEntryDto {
   final String cardId;
   final RoleChatBackgroundDto background;
@@ -1123,7 +1041,6 @@ class RoleChatBackgroundEntryDto {
           background == other.background;
 }
 
-/// Request payload for "AI 帮写场景" (AI scene writer) using the role's BYOK model.
 class SceneDraftRequestDto {
   final String? cardId;
   final String name;
@@ -1133,8 +1050,6 @@ class SceneDraftRequestDto {
   final String chatStyle;
   final String currentScene;
   final String userHint;
-
-  /// Last preview to distinguish from a fresh alternative, never a revision draft.
   final String? previousScene;
 
   const SceneDraftRequestDto({
@@ -1177,7 +1092,6 @@ class SceneDraftRequestDto {
           previousScene == other.previousScene;
 }
 
-/// Result of "AI 帮写场景" generation/polishing.
 class SceneDraftResultDto {
   final bool ok;
   final String sceneText;

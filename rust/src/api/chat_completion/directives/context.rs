@@ -86,8 +86,6 @@ fn quote_value_end(suffix: &str, first_boundary: usize, open_count: usize) -> us
         return first_boundary;
     }
     if rest.starts_with(OPEN) {
-        // A slot cannot contain brackets. Drain nested junk on this line
-        // without letting it become a separate directive.
         let mut depth = 0;
         for (offset, ch) in rest.char_indices() {
             if matches!(ch, '\r' | '\n') {
@@ -278,7 +276,6 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
                     (payload, json.byte_offset())
                 } else {
                     let end = if is_runtime && payload.trim_start().starts_with('{') {
-                        // A partial structured echo may put private values on following lines.
                         payload.len()
                     } else {
                         payload.find(['\r', '\n']).unwrap_or(payload.len())
@@ -409,8 +406,6 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
                     .map_or(line, |header| header.tail);
                 header_end = line_end - tail.trim_start().len();
             }
-            // The scrub also sees quoted or malformed tags. Count those in a
-            // leading group, but only an unwrapped, balanced command is actionable.
             if start - usize::from(prefix.ends_with('`')) <= header_end {
                 let slot = reply_header(tag).and_then(|header| {
                     (!prefix.ends_with(['`', '\\']) && header.complete)
@@ -529,7 +524,6 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
             continue;
         };
         let retained_start = if !matches!(marker, BareMarker::Context) {
-            // A missing opening bracket can still have an unambiguous end.
             line.find(CLOSE).map_or(end, |close| {
                 end - line[close..].trim_start_matches(CLOSE).trim_start_matches('`').len()
             })

@@ -15,14 +15,6 @@ import 'package:luna/widgets/luna_typing_indicator.dart';
 
 export 'package:luna/models/luna_chat_models.dart' show LunaTopPillStatus;
 
-/// Top-center Dynamic Liquid Glass status capsule on Luna's chat canvas.
-///
-/// - At rest: displays the active character's display name (`remarkName` if
-///   configured, otherwise `name`) inside a chubby, symmetrically sized
-///   Liquid Glass pill with **0% idle GPU/CPU ticks**.
-/// - While composing a reply or preparing media, shows `对方正在输入`.
-/// - Tapping the pill delivers tactile liquid-jelly squish, optical refraction
-///   ripple, haptic feedback, and a rare hidden floating-hearts easter egg.
 class LunaTopStatusLiquidPill extends StatefulWidget {
   const LunaTopStatusLiquidPill({
     super.key,
@@ -275,7 +267,7 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
     final Offset originCenter = box.localToGlobal(
       Offset(box.size.width * 0.5, box.size.height * 0.45),
     );
-    final int count = 3 + _rng.nextInt(3); // 3..5 dainty hearts
+    final int count = 3 + _rng.nextInt(3);
     final List<_HeartParticleSpec> specs = List<_HeartParticleSpec>.generate(
       count,
       (int i) {
@@ -394,7 +386,6 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
         final double liquidPress =
             (speedNorm * 0.24 + tapP.clamp(0.0, 1.0) * 0.78).clamp(0.0, 1.0);
 
-        // Viscoelastic droplet jelly squish on tap press + springy bloom release.
         final double scaleX = 1.0 - 0.055 * tapP + 0.024 * tapRipple;
         final double scaleY = 1.0 - 0.075 * tapP + 0.032 * tapRipple;
 

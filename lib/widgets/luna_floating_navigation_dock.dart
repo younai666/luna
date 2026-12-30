@@ -26,13 +26,6 @@ class LunaDockDestination {
   final Widget Function(Color color, double fill)? progressIcon;
 }
 
-/// Floating Liquid Glass capsule navigation dock modeled after FlClash /
-/// prism_ui's tactile spring physics and integrated into Luna's Impeller
-/// Liquid Glass pipeline.
-///
-/// Supports tap, horizontal drag, velocity-projected fling, rubber-band
-/// overdrag stretch, velocity/braking jelly deformation, and fast-motion
-/// downsampling with zero per-frame `saveLayer` or `ShaderMask` overhead.
 class LunaFloatingNavigationDock extends StatefulWidget {
   const LunaFloatingNavigationDock({
     super.key,
@@ -70,8 +63,6 @@ class LunaFloatingNavigationDock extends StatefulWidget {
   static double bottomMarginOf(BuildContext context) =>
       math.max(_edgeMargin, MediaQuery.paddingOf(context).bottom + 10.0);
 
-  /// Bottom clearance scrollable tab bodies should leave so the final item
-  /// scrolls cleanly above the floating dock.
   static double insetOf(BuildContext context) =>
       barHeight + bottomMarginOf(context) + 16.0;
 
@@ -485,7 +476,6 @@ class _LunaFloatingNavigationDockState extends State<LunaFloatingNavigationDock>
                                       ),
                                     ),
                                   ),
-                                  // Tab items with smooth lens-proximity clarity
                                   Row(
                                     children: <Widget>[
                                       for (
@@ -563,12 +553,6 @@ class _LunaFloatingNavigationDockState extends State<LunaFloatingNavigationDock>
   }
 }
 
-/// Pure crystal sliding lens rendered cleanly inside the dock's outer
-/// Impeller [LiquidGlassBackdrop].
-///
-/// Uses a single geometrically symmetrical Fresnel rim and uniform crystal
-/// interior (avoiding nested-shader double-refraction skew and 8-bit gradient
-/// banding on dark OLED backdrops).
 class _CrystalLiquidLens extends StatelessWidget {
   const _CrystalLiquidLens({
     required this.repaint,
@@ -627,8 +611,6 @@ class _CrystalLiquidLens extends StatelessWidget {
   }
 }
 
-/// Paints a geometrically symmetrical, banding-free pure crystal Liquid Glass
-/// capsule with clean top-lit Fresnel rim highlights.
 class _CrystalLensRimPainter extends CustomPainter {
   _CrystalLensRimPainter({
     required Listenable repaint,
@@ -665,7 +647,6 @@ class _CrystalLensRimPainter extends CustomPainter {
     }
 
     if (isLight) {
-      // Centered soft floating shadow under the crystal lens on light glass.
       canvas.drawRRect(
         pill.shift(Offset(0.0, 1.6 + 0.8 * l)),
         Paint()
@@ -674,8 +655,6 @@ class _CrystalLensRimPainter extends CustomPainter {
       );
     }
 
-    // Uniform pure colorless crystal fill (zero 8-bit gradient banding on dark
-    // OLED, zero warm/pink tint, zero milky plastic opacity).
     canvas.drawRRect(
       pill,
       Paint()
@@ -684,7 +663,6 @@ class _CrystalLensRimPainter extends CustomPainter {
             : Colors.white.withValues(alpha: 0.078 + 0.032 * l),
     );
 
-    // Symmetrical top-to-bottom optical Fresnel glass rim (zero tilt/skew).
     final RRect rimPill = RRect.fromRectAndRadius(
       rect.deflate(0.55),
       Radius.circular(math.max(0.0, radius - 0.55)),

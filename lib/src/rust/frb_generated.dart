@@ -17288,8 +17288,6 @@ class PrivateChatDatabaseImpl extends RustOpaque
         id: id,
       );
 
-  /// Use the order index and the sparse exception index. Do not decode the
-  /// transcript just to translate a memory checkpoint into page coordinates.
   Future<PrivateChatPrefixDto> historyPrefix({
     required String conversationId,
     required PlatformInt64 before,
@@ -17332,7 +17330,6 @@ class PrivateChatDatabaseImpl extends RustOpaque
         deletedScopes: deletedScopes,
       );
 
-  /// A bounded, read-only window around a grounded memory, never a text search.
   Future<List<PrivateChatMessageDto>> sourceWindow({
     required String conversationId,
     required String id,

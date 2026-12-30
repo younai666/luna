@@ -25,9 +25,6 @@ part 'rust_bridge/luna_profile_bridge.dart';
 part 'rust_bridge/luna_chat_bridge.dart';
 part 'rust_bridge/luna_memory_bridge.dart';
 
-/// Bridges Flutter UI interactions with Luna's Rust core (`rust_lib_luna`)
-/// over `flutter_rust_bridge` and coordinates Android Keystore
-/// secret loading without ever persisting API keys in plaintext.
 class LunaRustBridge {
   const LunaRustBridge._();
 

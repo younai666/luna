@@ -80,7 +80,6 @@ pub(super) async fn prepare_current(
         match step {
             ClaimStep::Return(dto) => return Ok(*dto),
             ClaimStep::Wait(mut wait) => {
-                // Closing the claim wakes callers to read its result or take over.
                 let _closed = wait.changed().await;
             }
             ClaimStep::Claimed(slot, delivered, loading) => {
@@ -97,13 +96,10 @@ pub(super) async fn prepare_current(
         }
     };
     let fail = || finish_empty(store, group, turn, card, activity, request, GroupReplyStatus::Failed);
-    // A process restart can lose a draft after its first bubble is delivered.
-    // Finish that slot without asking the model to repeat the published part.
     if !delivered.is_empty() {
         return finish_empty(store, group, turn, card, activity, request, GroupReplyStatus::Sent);
     }
     if request.is_none() {
-        // Legacy G2 callers still rely on Rust honoring plan timing.
         let delay = slot.start_at.saturating_sub(now_ms()).max(0);
         if delay > 0 {
             tokio::time::sleep(Duration::from_millis(delay as u64)).await;
@@ -377,7 +373,6 @@ pub(super) async fn prepare_current(
                         let allow_repeat = sticker_budget == 3 && director::sticker_duel(&user_msg);
                         storage::sticker_context(db, &group, &turn, allow_repeat)
                     })?;
-                    // Count prepared stickers until their individual bubbles land.
                     let reserved = pending.values().filter_map(|entry| match entry {
                         DraftSlot::Ready(draft) => Some(draft),
                         DraftSlot::Loading(_) => None,
@@ -506,8 +501,6 @@ pub(super) async fn prepare_current(
                 followup,
             };
             if draft.image.is_some() {
-                // Book the attempt before handing the draft to Flutter. The next
-                // speaker (or a restarted process) sees the same spent budget.
                 store.write(request, |db| storage::reserve_image(db, &group, plan, &card))?;
             }
             let stored = request_tasks::commit_if_active(request, || {
@@ -541,7 +534,6 @@ pub(super) async fn prepare_current(
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("\n");
-        // Detach side effects so DraftSlot::Ready returns immediately to Flutter.
         tokio::task::spawn_blocking(move || {
             apply_reply_side_effects(
                 &store,

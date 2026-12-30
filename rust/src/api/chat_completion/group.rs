@@ -1,5 +1,3 @@
-//! Reuse the chat wire protocols and silent directives. Group memory is supplied
-//! in the request tail by the group engine.
 use std::collections::HashMap;
 use std::future::Future;
 use std::ops::Range;
@@ -94,8 +92,6 @@ impl GroupProvider {
     }
 
     fn queue(&self) -> Arc<Semaphore> {
-        // Same normalized chat endpoint and secret share a queue across groups,
-        // even when the selected model or per-role reasoning settings differ.
         let hash = digest(&SHA256, self.secret.as_bytes());
         let key = (
             self.endpoint.clone(),
@@ -261,7 +257,6 @@ impl GroupProvider {
         budget: Duration,
     ) -> Option<String> {
         let cache_key = super::protocol::stable_cache_key(&format!("group:{group_id}:{card_id}"));
-        // A background wave has no human query authorizing W1 search.
         self.complete_chat_turn(GroupTurnRequest {
             system,
             turns,
@@ -445,7 +440,6 @@ impl GroupDraft {
         pieces
     }
 
-    /// Scheduled background waves reserve one message per speaker.
     pub(crate) fn proactive_piece(
         self,
         sticker: bool,

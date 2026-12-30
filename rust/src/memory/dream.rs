@@ -1,6 +1,3 @@
-//! Plan only work that the automatic consolidation pass would already do.
-//! Strictly read-only: never generates daily plans or mutates presence.
-//! The durable pending flags, candidates, and 24h adaptive throttle govern scheduling.
 use crate::api::provider_config::CharacterCardDto;
 use crate::living_timeline::{group_wake_awake, group_wake_plan, resolve_local_clock};
 
@@ -16,7 +13,6 @@ impl Store {
         offset: i32,
     ) -> DbResult<Option<i64>> {
         let clock = resolve_local_clock(at, offset);
-        // Check if an invalidated non-manual portrait needs $0 local cleanup immediately.
         let needs_local_cleanup = self.read_with(|db| {
             let row: Option<(bool, String)> = rusqlite::OptionalExtension::optional(
                 db.query_row(
@@ -42,8 +38,6 @@ impl Store {
             return Ok(None);
         }
         self.read_with(|db| {
-            // Read the existing day plan and card defaults, never generate one or
-            // change presence. Overnight chats can move the next rest into tomorrow.
             for day in 0..=1 {
                 let when = at + day * 1440 * MINUTE;
                 let schedule = group_wake_plan(db, card, when, offset)?;
@@ -59,7 +53,6 @@ impl Store {
                     }
                 }
             }
-            // A sleepless character can still consolidate during app inactivity.
             Ok(Some(2 * 60 * MINUTE))
         })
     }

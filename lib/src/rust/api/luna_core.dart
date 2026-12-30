@@ -7,17 +7,13 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-/// Returns the active Luna Rust core runtime banner.
 String engineStatus() => RustLib.instance.api.crateApiLunaCoreEngineStatus();
 
-/// Registers a cancellable request before crossing the Flutter/Rust async bridge.
 int startLunaRequest() =>
     RustLib.instance.api.crateApiLunaCoreStartLunaRequest();
 
-/// Identifies the current request registry across Android process restarts.
 String lunaRequestProcessId() =>
     RustLib.instance.api.crateApiLunaCoreLunaRequestProcessId();
 
-/// Interrupts the request or releases its slot after completion.
 void cancelLunaRequest({required int id}) =>
     RustLib.instance.api.crateApiLunaCoreCancelLunaRequest(id: id);

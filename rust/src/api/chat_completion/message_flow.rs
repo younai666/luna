@@ -1,5 +1,3 @@
-//! Canonical structured message flow IR shared by DM, group chat, voice call,
-//! detached job hydration, ecosystem consumers, and the 3-protocol wire renderer.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -75,9 +73,7 @@ pub(crate) struct CanonicalBubble<'a> {
     pub addressed_names: Vec<Cow<'a, str>>,
     pub is_mention_all: bool,
     pub batch_id: Option<&'a str>,
-    /// Strictly ignored when rendering historical turns to keep Prompt Cache byte-stable.
     pub is_current_turn: bool,
-    /// Pure authored text without `[语音]`, `[通话]`, `[表情包: ...]`, `[附图#N]`, or `[聊天截图]`.
     pub pure_text: Cow<'a, str>,
     pub sent_at: Option<MessageTime>,
     pub local_date: Option<&'a str>,
@@ -87,11 +83,8 @@ pub(crate) struct CanonicalBubble<'a> {
     pub sticker_caption: Option<Cow<'a, str>>,
     pub photo_caption: Option<Cow<'a, str>>,
     pub has_snapshot: bool,
-    /// Photo-only bubble whose pixels were evicted by the 6-image / 16 MiB visual budget.
     pub has_unencoded_photo: bool,
-    /// Assistant recalled summary text (kept outside `pure_text`).
     pub recalled_text: Option<Cow<'a, str>>,
-    /// Legacy one-based turn-level photo index from `ReplyTargetInput`.
     pub photo_index_override: Option<u32>,
 }
 
@@ -165,15 +158,10 @@ impl<'a> CanonicalBubble<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CanonicalTurn<'a> {
-    /// Wire role: `"user"`, `"assistant"`, or `"system"`.
     pub wire_role: &'static str,
     pub bubbles: Vec<CanonicalBubble<'a>>,
-    /// Images that cannot sit on their original bubble (e.g. off-window quoted photo or
-    /// role's own prior `assistant` photo in group chat), paired with explicit wire labels.
     pub fallback_images: Vec<(&'a str, &'a ChatImageInput)>,
-    /// True when normalized from a legacy `bubbles: None` `ChatTurnInput`.
     pub is_legacy: bool,
-    /// Original turn-level images for legacy turns (`bubbles: None`).
     pub legacy_images: &'a [ChatImageInput],
 }
 
@@ -203,13 +191,10 @@ pub(crate) struct CurrentTurnBoundary {
     pub new_messages: Vec<String>,
 }
 
-/// Normalizes DM turns into canonical structured bubbles while seamlessly supporting
-/// legacy `bubbles: None` turns (from old detached jobs or historical unit tests).
 pub(crate) fn normalize_dm_turns<'a>(turns: &'a [ChatTurnInput]) -> Vec<CanonicalTurn<'a>> {
     normalize_turns(turns)
 }
 
-/// Shared normalization entry for DM, group chat, call, and 3-protocol wire rendering.
 pub(crate) fn normalize_turns<'a>(turns: &'a [ChatTurnInput]) -> Vec<CanonicalTurn<'a>> {
     let mut assistant_ids = HashSet::new();
     let mut speaker_by_id = std::collections::HashMap::new();
@@ -395,7 +380,6 @@ fn valid_reply_targets(turn: &ChatTurnInput) -> Vec<&ReplyTargetInput> {
                 && turn.content.is_char_boundary(off)
         })
         .collect();
-    // Preserve relative order for equal byte offsets (e.g. text + photo at same end).
     targets.sort_by_key(|target| target.after_bytes);
     targets
 }
@@ -503,7 +487,6 @@ fn normalize_legacy_turn<'a>(turn: &'a ChatTurnInput, wire_role: &'static str) -
             });
             cursor = end;
         }
-        // Preserve any valid quote whose offset fell strictly inside a timed bubble.
         for (qi, q) in valid_quotes.iter().enumerate() {
             if !used_quotes[qi]
                 && let Some(last) = bubbles.last_mut().filter(|b| b.reply_quote.is_none()) {
@@ -702,9 +685,6 @@ fn normalize_legacy_turn<'a>(turn: &'a ChatTurnInput, wire_role: &'static str) -
     }
 }
 
-/// Detects whether the final `user` turn mixes earlier/unanswered (or peer) bubbles
-/// with `is_current_turn == true` bubbles. Returns `None` on normal alternating turns
-/// so Prompt Cache and token budget stay untouched.
 pub(crate) fn detect_mixed_tail(turns: &[CanonicalTurn<'_>]) -> Option<CurrentTurnBoundary> {
     let last = turns.last().filter(|t| t.wire_role == "user")?;
     let mut earlier_count = 0usize;
@@ -728,7 +708,6 @@ pub(crate) fn detect_mixed_tail(turns: &[CanonicalTurn<'_>]) -> Option<CurrentTu
     })
 }
 
-/// Counts logical bubbles in a turn for `window.rs` block alignment and capacity budgeting.
 pub(crate) fn bubble_count(turn: &ChatTurnInput) -> usize {
     if let Some(bubbles) = &turn.bubbles {
         bubbles.len().max(1)
@@ -794,9 +773,6 @@ pub(crate) fn clear_turn_images(turn: &mut ChatTurnInput) {
     }
 }
 
-/// Checks whether a DM turn renders any non-empty content on the wire.
-/// Unlike group chat, recalled DM user bubbles emit an empty string and must not
-/// survive as empty turns after sanitization.
 pub(crate) fn turn_has_wire_content(turn: &ChatTurnInput) -> bool {
     if !turn.content.trim().is_empty() || !turn.images.is_empty() {
         return true;
@@ -819,8 +795,6 @@ pub(crate) fn turn_has_wire_content(turn: &ChatTurnInput) -> bool {
     })
 }
 
-/// Coalesces adjacent same-role turns produced when an intervening empty turn is
-/// dropped before wire rendering. Preserves structured bubbles and `is_current_turn`.
 pub(crate) fn coalesce_adjacent_turns(turns: Vec<ChatTurnInput>) -> Vec<ChatTurnInput> {
     let mut merged: Vec<ChatTurnInput> = Vec::with_capacity(turns.len());
     for mut turn in turns {
@@ -854,7 +828,6 @@ pub(crate) fn coalesce_adjacent_turns(turns: Vec<ChatTurnInput>) -> Vec<ChatTurn
     merged
 }
 
-/// Extracts pure authored text across a turn without rendering decorators.
 pub(crate) fn turn_plain_text(turn: &ChatTurnInput) -> Cow<'_, str> {
     if let Some(bubbles) = &turn.bubbles {
         let texts: Vec<&str> = bubbles
@@ -879,8 +852,6 @@ pub(crate) fn turn_plain_text(turn: &ChatTurnInput) -> Cow<'_, str> {
     Cow::Borrowed(turn.content.as_str())
 }
 
-/// Extracts pure authored text of `is_current_turn == true` `UserAuthored` bubbles in the
-/// final user turn. Returns `None` for legacy turns or when no bubble is marked current.
 pub(crate) fn current_turn_user_text(turns: &[CanonicalTurn<'_>]) -> Option<String> {
     let last = turns.last().filter(|t| t.wire_role == "user" && !t.is_legacy)?;
     if !last.bubbles.iter().any(|b| b.is_current_turn) {
@@ -896,8 +867,6 @@ pub(crate) fn current_turn_user_text(turns: &[CanonicalTurn<'_>]) -> Option<Stri
     Some(lines.join("\n"))
 }
 
-/// Builds a sticker-suggestion cue containing pure text plus sticker captions for the
-/// current user batch (or last user turn for legacy input).
 pub(crate) fn current_sticker_cue(turns: &[CanonicalTurn<'_>]) -> Option<String> {
     let last = turns.last().filter(|t| t.wire_role == "user" && !t.is_legacy)?;
     let has_marked = last.bubbles.iter().any(|b| b.is_current_turn);
@@ -920,7 +889,6 @@ pub(crate) fn current_sticker_cue(turns: &[CanonicalTurn<'_>]) -> Option<String>
     (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
-/// Finds the latest human-authored non-synthetic user utterance across canonical turns.
 pub(crate) fn last_human_user_text<'a>(turns: &'a [CanonicalTurn<'a>]) -> Option<Cow<'a, str>> {
     for turn in turns.iter().rev() {
         if turn.wire_role != "user" {
@@ -950,7 +918,6 @@ pub(crate) fn last_human_user_text<'a>(turns: &'a [CanonicalTurn<'a>]) -> Option
     None
 }
 
-/// Returns the last dated non-synthetic bubble timestamp in a turn (for voice call gaps).
 pub(crate) fn last_bubble_time(turn: &ChatTurnInput) -> Option<MessageTime> {
     if let Some(bubbles) = &turn.bubbles {
         return bubbles
@@ -962,8 +929,6 @@ pub(crate) fn last_bubble_time(turn: &ChatTurnInput) -> Option<MessageTime> {
     parse_message_time(turn.message_times.as_ref()?.last()?.sent_at.as_deref())
 }
 
-/// Extracts up to `limit` newest human-authored (`UserAuthored`) pure-text bubbles with timestamps
-/// for memory recall, excluding `SystemEvent`, `SyntheticTrigger`, `PeerAuthored`, and `Recalled`.
 pub(crate) fn recent_user_messages<'a>(
     turns: &'a [CanonicalTurn<'a>],
     limit: usize,
@@ -1001,8 +966,6 @@ pub(crate) fn recent_user_messages<'a>(
     messages
 }
 
-/// Convenience builder for synthetic trigger turns (e.g. voice call connected event or
-/// group continuation anchors) that must never enter memory, search, quotes, or image attachment.
 pub(crate) fn synthetic_trigger_turn(text: &str) -> ChatTurnInput {
     ChatTurnInput {
         role: "user".into(),
@@ -1019,7 +982,6 @@ pub(crate) fn synthetic_trigger_turn(text: &str) -> ChatTurnInput {
     }
 }
 
-/// Convenience builder for a group chat bubble with separated speaker, addressing, quote, and time metadata.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn group_bubble_input(
     message_id: Option<String>,
@@ -1128,7 +1090,6 @@ pub(crate) fn format_group_quote_prefix(quote: &CanonicalQuote<'_>) -> String {
     format!("[回复 {who}: \"{excerpt}\"] ")
 }
 
-/// Renders one bubble's wire text body (without cross-bubble time/separator annotations).
 pub(crate) fn render_bubble_body(
     bubble: &CanonicalBubble<'_>,
     wire_role: &str,
@@ -1174,7 +1135,6 @@ pub(crate) fn render_bubble_body(
         return lines.join("\n");
     }
     let has_encoded_photo = bubble.images.iter().any(|img| img.is_sticker != Some(true));
-    // DM compact natural format
     if bubble.kind == BubbleKind::SystemEvent {
         if !text.is_empty() {
             lines.push(format!("（初遇时：{text}）"));
@@ -1259,7 +1219,6 @@ pub(crate) fn needs_bubble_boundary(turn: &CanonicalTurn<'_>) -> bool {
     non_empty >= 2 && has_multiline
 }
 
-/// Computes the optional boundary/time annotation preceding a DM bubble.
 pub(crate) fn dm_bubble_prefix_note(
     bubble: &CanonicalBubble<'_>,
     prev_bubble: Option<&CanonicalBubble<'_>>,

@@ -33,10 +33,6 @@ internal object LunaGifEncoder {
             ?: throw IllegalStateException("Failed to decode GIF sprite sheet.")
     }
 
-    /**
-     * Slices a 2x2 generated animation sprite sheet into 4 cleanly trimmed
-     * frames and encodes a standards-compliant infinitely looping GIF89a.
-     */
     fun encodeSpriteSheetToAnimatedGif(
         sprite: Bitmap,
         delayCentiseconds: Int,
@@ -61,16 +57,13 @@ internal object LunaGifEncoder {
             Pair(halfW + trimX, halfH + trimY)
         )
 
-        // GIF89a Header
         out.write("GIF89a".toByteArray(StandardCharsets.US_ASCII))
         writeLe16(out, frameW)
         writeLe16(out, frameH)
-        // Global Color Table Flag (1) + Color Resolution (7) + Sort (0) + Size (7 -> 256 colors)
         out.write(0xF7)
-        out.write(0x00) // Background color index
-        out.write(0x00) // Pixel aspect ratio
+        out.write(0x00)
+        out.write(0x00)
 
-        // 256-color fixed web/smooth palette: 6x6x6 RGB cube (0..215) + 40 grayscale levels (216..255)
         for (r in 0 until 6) {
             for (g in 0 until 6) {
                 for (b in 0 until 6) {
@@ -87,7 +80,6 @@ internal object LunaGifEncoder {
             out.write(v)
         }
 
-        // NETSCAPE2.0 Infinite Loop Application Extension
         out.write(byteArrayOf(0x21, 0xFF.toByte(), 0x0B))
         out.write("NETSCAPE2.0".toByteArray(StandardCharsets.US_ASCII))
         out.write(byteArrayOf(0x03, 0x01, 0x00, 0x00, 0x00))
@@ -112,7 +104,6 @@ internal object LunaGifEncoder {
                     val r = (argb ushr 16) and 0xFF
                     val g = (argb ushr 8) and 0xFF
                     val b = argb and 0xFF
-                    // Use high-resolution grayscale ramp for near-neutral pixels.
                     val spread = maxOf(r, maxOf(g, b)) - minOf(r, minOf(g, b))
                     indices[i] = if (spread <= 10) {
                         val luma = (r * 77 + g * 150 + b * 29) ushr 8
@@ -124,28 +115,25 @@ internal object LunaGifEncoder {
                         (ri * 36 + gi * 6 + bi).toByte()
                     }
                 }
-                // Graphic Control Extension
                 out.write(byteArrayOf(0x21, 0xF9.toByte(), 0x04, 0x04))
                 writeLe16(out, delayCentiseconds)
-                out.write(0x00) // transparent index (unused)
-                out.write(0x00) // block terminator
+                out.write(0x00)
+                out.write(0x00)
 
-                // Image Descriptor
                 out.write(0x2C)
                 writeLe16(out, 0)
                 writeLe16(out, 0)
                 writeLe16(out, frameW)
                 writeLe16(out, frameH)
-                out.write(0x00) // no local color table
+                out.write(0x00)
 
-                // LZW Image Data (minCodeSize = 8)
                 writeGifLzw8(out, indices, lzwTable)
             }
         } finally {
             frame.recycle()
         }
 
-        out.write(0x3B) // GIF Trailer
+        out.write(0x3B)
     }
 
     private fun writeLe16(out: OutputStream, value: Int) {
@@ -183,8 +171,6 @@ internal object LunaGifEncoder {
             }
         }
 
-        // Each slot packs a 20-bit prefix/pixel key and its 12-bit code.
-        // Dictionary codes start at 258, so zero marks an unused slot.
         val slotMask = table.size - 1
         var nextCode = eoiCode + 1
         var codeWidth = minCodeSize + 1
@@ -231,7 +217,7 @@ internal object LunaGifEncoder {
             subBlock[subLen++] = (bitBuf and 0xFF).toByte()
         }
         flushSubBlock()
-        out.write(0x00) // sub-block terminator
+        out.write(0x00)
     }
 
 }

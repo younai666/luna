@@ -17,7 +17,6 @@ import androidx.core.content.ContextCompat
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-/** Attached only while the user is in another app. Audio never depends on overlay access. */
 internal class LunaCallWindow(private val owner: Activity, private val name: String) {
     private val started = SystemClock.elapsedRealtime()
     private val wm = owner.getSystemService(WindowManager::class.java)
@@ -42,7 +41,6 @@ internal class LunaCallWindow(private val owner: Activity, private val name: Str
     private fun dp(n: Int) = (owner.resources.displayMetrics.density * n).roundToInt()
     private fun hint(text: String) = Toast.makeText(owner, text, Toast.LENGTH_LONG).show()
 
-    // Use exported system actions, not private settings activities that move between ROM versions.
     private fun permissionHint(): String = when (Build.MANUFACTURER.lowercase()) {
         "huawei", "honor" -> "请在权限管理中选择 Luna，允许悬浮窗"
         "xiaomi", "redmi", "poco" -> "请选择 Luna，允许显示悬浮窗，也可在应用权限中查找"
@@ -73,7 +71,6 @@ internal class LunaCallWindow(private val owner: Activity, private val name: Str
         throw ActivityNotFoundException(overlay)
     }
 
-    // Settings activities don't reliably return a result code. Check actual access on resume.
     fun resume(): Boolean {
         hide()
         if (asking) {

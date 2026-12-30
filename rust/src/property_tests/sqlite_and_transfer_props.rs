@@ -1,14 +1,3 @@
-//! Property tests backed by real SQLite v1 (`private_chat.sqlite3`) and v26 (`memory.sqlite3`),
-//! transfer ledger deduplication/undo, read-only call projection, DM-to-group schedule isolation,
-//! `DialogueContext::compact`, and atomic file replacement.
-//!
-//! Maps to:
-//! - `BUG-R20` / `INV-R06`: `DialogueContext::compact` evidence-over-impression & idempotence
-//! - `BUG-R23` / `INV-R10`: Transfer dedup on re-import & undo protection for edited/pinned notes
-//! - `BUG-R27` / `BUG-R28` / `INV-R12` / `INV-R13`: DM `ChatMutation` isolation from `group_presence`
-//! - `BUG-R29` / `INV-R11`: Read-only `call_timeline_note` projection (zero DB mutations)
-//! - `BUG-R43` / `INV-R24`: PrivateChat v1 paged read & `history_prefix` equivalence to full scan
-//! - `BUG-R44` / `INV-R25`: `atomic_file::replace` leaves no partial bytes or temp artifacts
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,8 +57,6 @@ fn make_note(content: &str, topic: &str, phase: &str) -> PortableMemory {
     }
 }
 
-/// BUG-R20 / INV-R06: `DialogueContext::compact()` is idempotent, removes exact duplicates,
-/// and guarantees an observation beats an identical subjective `impression`.
 #[test]
 fn prop_dialogue_context_compact_invariants() {
     let labels = [
@@ -127,7 +114,6 @@ fn prop_dialogue_context_compact_invariants() {
             };
             ctx.compact();
 
-            // 1. No exact duplicates within recent_background or observations.
             let mut bg_set = std::collections::BTreeSet::new();
             for line in &ctx.recent_background {
                 if !bg_set.insert(line.as_str()) {
@@ -140,7 +126,6 @@ fn prop_dialogue_context_compact_invariants() {
                     return fail(format!("duplicate in observations: {note:?}"));
                 }
             }
-            // 2. If impression equals any surviving observation or background entry, impression must be cleared.
             let imp = ctx.impression.trim();
             if !imp.is_empty() {
                 if ctx.observations.iter().any(|o| o == imp) {
@@ -150,7 +135,6 @@ fn prop_dialogue_context_compact_invariants() {
                     return fail(format!("impression shadowed matching recent_background: {imp:?}"));
                 }
             }
-            // 3. Idempotence: compacting twice changes nothing.
             let snap_imp = ctx.impression.clone();
             let snap_bg = ctx.recent_background.clone();
             let snap_obs = ctx.observations.clone();
@@ -166,13 +150,10 @@ fn prop_dialogue_context_compact_invariants() {
     );
 }
 
-/// BUG-R23 / INV-R10: Transfer preview/import deduplicates 100% of exact repeats,
-/// and undo protects edited/pinned notes while deleting untouched imported rows.
 #[test]
 fn prop_transfer_dedup_and_undo_protection() {
     let dir = TempDir::new("transfer");
     let store = Store::at(&dir.0).expect("open memory store");
-    // Verify v26 schema version.
     let ver: i64 = store
         .read_with(|conn| Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?))
         .expect("read schema version");
@@ -220,7 +201,6 @@ fn prop_transfer_dedup_and_undo_protection() {
             if imported != unique_count {
                 return fail(format!("expected {unique_count} unique imports, got {imported}"));
             }
-            // Re-preview & re-import identical notes: must skip 100%.
             let preview = store
                 .preview_notes(&card, notes.clone())
                 .map_err(|e| e.to_string())?;
@@ -239,7 +219,6 @@ fn prop_transfer_dedup_and_undo_protection() {
                 return fail(format!("re-import inserted {reimported} duplicates"));
             }
 
-            // Simulate user editing one imported note (updating updated_at_ms > imported).
             let mut protected = 0u32;
             let touch_content = items
                 .iter()
@@ -300,9 +279,6 @@ fn prop_transfer_dedup_and_undo_protection() {
     );
 }
 
-/// BUG-R27 / BUG-R29 / INV-R11 / INV-R13:
-/// - `call_timeline_note` performs zero SQLite mutations across all timestamps/offsets/openings.
-/// - `group_presence` never leaks private DM `ChatMutation` location/activity/mood.
 #[test]
 fn prop_timeline_call_readonly_and_group_isolation() {
     const SECRET: &str = "SECRET_DM_MARKER_9942";
@@ -419,8 +395,6 @@ fn make_msg(id: &str, text: &str, sent_at: i64, recalled: bool, is_call: bool) -
     }
 }
 
-/// BUG-R43 / INV-R24: PrivateChat v1 paged reads match full-scan order, IDs, and `history_prefix`
-/// indexed row counts & recalled IDs (including `call_*` UI-only record exclusion).
 #[test]
 fn prop_private_chat_paged_read_equivalence() {
     let dir = TempDir::new("pchat-paging");
@@ -483,7 +457,6 @@ fn prop_private_chat_paged_read_equivalence() {
             })
             .map_err(|e| e.to_string())?;
 
-            // Walk backward using `page` and reconstruct forward chronological sequence.
             let mut collected: Vec<PrivateChatMessageDto> = Vec::new();
             let mut before: Option<i64> = None;
             let mut guard = 0usize;
@@ -519,8 +492,6 @@ fn prop_private_chat_paged_read_equivalence() {
                 }
             }
 
-            // Oracle check for `history_prefix` partial-index equivalence.
-            // `private_chat_messages` spaces freshly inserted rows by POSITION_STEP = 1 << 20 starting at 1 << 20.
             let before_pos = (*prefix_cut as i64 + 1) * (1i64 << 20);
             let prefix = db
                 .history_prefix(conv_id.clone(), before_pos)
@@ -556,7 +527,6 @@ fn prop_private_chat_paged_read_equivalence() {
     );
 }
 
-/// BUG-R44 / INV-R25: `atomic_file::replace` preserves exact bytes and leaves zero temp files.
 #[test]
 fn prop_atomic_file_replace_integrity() {
     let dir = TempDir::new("atomic");

@@ -381,9 +381,6 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     '[^\\s，。！？、；：,.!?\\n()（）「」『』“”‘’"\'—…·~～【】\\[\\]]+',
   );
 
-  /// Prioritizes selecting the specific keyword/phrase under the user's finger
-  /// when the message contains multiple clauses; otherwise defaults to selecting
-  /// the entire message cleanly.
   static TextSelection resolveSmartSelection(String text, int offset) {
     if (text.isEmpty) return const TextSelection.collapsed(offset: 0);
     final List<RegExpMatch> tokens = _tokenRegex.allMatches(text).toList();
@@ -884,8 +881,6 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
   }
 }
 
-/// Cute, ultra-minimalist native Android emoji reaction pill with elastic
-/// jelly-pop settle and a delicate 6-point minimalist sparkle burst (0% idle).
 class _AnimatedReactionBadge extends StatefulWidget {
   const _AnimatedReactionBadge({
     super.key,
@@ -998,7 +993,6 @@ class _AnimatedReactionBadgeState extends State<_AnimatedReactionBadge>
       );
       textColor = scheme.onSurface;
     } else if (widget.group) {
-      // The feed edge mask isolates the wallpaper from backdrop sampling.
       decoration = ShapeDecoration(
         color: light
             ? LunaColors.pureWhite.withValues(alpha: .66)
@@ -1051,7 +1045,6 @@ class _AnimatedReactionBadgeState extends State<_AnimatedReactionBadge>
     final double v = pop.clamp(0.0, 1.32);
     final double opacity = (v / 0.38).clamp(0.0, 1.0);
     final double overshoot = (v - 1.0).clamp(-0.35, 0.32);
-    // Cute chubby jelly squash-and-stretch during the spring settle.
     final double sx = (v + overshoot * 0.14).clamp(0.0, 1.38);
     final double sy = (v - overshoot * 0.10).clamp(0.0, 1.32);
     final double dy = -5.5 * (1.0 - v.clamp(0.0, 1.0));
@@ -1091,8 +1084,6 @@ class _AnimatedReactionBadgeState extends State<_AnimatedReactionBadge>
   }
 }
 
-/// Delicate minimalist burst (expanding whisper ring + 5 tiny pearl/accent dots
-/// and 2 dainty 4-point twinkles) that dissolves cleanly in 580ms.
 class _MinimalReactionSparklePainter extends CustomPainter {
   const _MinimalReactionSparklePainter({
     required this.progress,
@@ -1128,7 +1119,6 @@ class _MinimalReactionSparklePainter extends CustomPainter {
         : (1.0 - ((progress - 0.25) / 0.75)).clamp(0.0, 1.0);
     if (fade <= 0.005) return;
 
-    // Soft minimalist halo ring expanding outward.
     final double ringFade = (1.0 - progress).clamp(0.0, 1.0);
     if (ringFade > 0.02) {
       canvas.drawCircle(
@@ -1151,7 +1141,6 @@ class _MinimalReactionSparklePainter extends CustomPainter {
           : Color.fromRGBO(255, 255, 255, 0.75 * fade);
 
       if (i == 1 || i == 4) {
-        // Dainty 4-point minimalist twinkle star.
         final double r = (3.4 - 1.2 * progress).clamp(0.8, 3.6);
         final Path star = Path()
           ..moveTo(p.dx, p.dy - r)

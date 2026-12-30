@@ -6,7 +6,6 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// Prepared vision attachment. Detached jobs own their encoded files on disk.
 @immutable
 class LunaEncodedPhoto {
   const LunaEncodedPhoto({
@@ -35,10 +34,6 @@ class LunaEncodedPhoto {
   final int sliceCount;
 }
 
-/// Reserve whole photos in the provided order before expanding eligible
-/// tall-image slices. Leaving [maxVisionImagesInWindow] null keeps active
-/// history blocks stable across turns so older images are neither evicted nor
-/// downgraded mid-window when newer images arrive.
 Future<Map<String, List<LunaEncodedPhoto>>> encodeVisionWindow(
   Iterable<MapEntry<String, LunaPickedPhoto>> photos, {
   required Future<LunaEncodedPhoto?> Function(LunaPickedPhoto) loadPhoto,
@@ -94,7 +89,6 @@ Future<Map<String, List<LunaEncodedPhoto>>> encodeVisionWindow(
   return byMessage;
 }
 
-/// Metadata for a user-picked photo returned from the native Android Photo Picker.
 @immutable
 class LunaPickedPhoto {
   const LunaPickedPhoto({required this.path, required this.name});
@@ -114,7 +108,6 @@ class LunaPickedPhoto {
   int get hashCode => Object.hash(path, name);
 }
 
-/// Bridges Flutter photo selection and capture to Android.
 class LunaPhotoPicker {
   const LunaPhotoPicker._();
 
@@ -132,9 +125,6 @@ class LunaPhotoPicker {
     };
   }
 
-  /// Opens the Android system Photo Picker and returns the picked photo, or
-  /// `null` if the user cancels, a pick is already active, or the platform
-  /// channel is unavailable (e.g. unit tests).
   static Future<LunaPickedPhoto?> pickPhoto({
     bool requireGalleryPermission = false,
   }) => _acquirePhoto(
@@ -180,9 +170,6 @@ class LunaPhotoPicker {
   static Future<void> saveOriginalToGallery(String path) =>
       _channel.invokeMethod<void>('saveOriginalToGallery', {'path': path});
 
-  /// Encodes a local photo as a vision-ready base64 payload (resized/transcoded
-  /// on a background thread via Android native `BitmapFactory`, with a pure-Dart
-  /// file fallback for tests/non-Android runtimes).
   static Future<LunaEncodedPhoto?> encodePhotoForVision(
     LunaPickedPhoto photo, {
     String? detachedJobId,
@@ -326,9 +313,6 @@ class LunaPhotoPicker {
     return 'image/jpeg';
   }
 
-  /// Saves a generated image (preferring a direct Rust spool [filePath] for
-  /// zero-Base64 handoff, with a [base64Data] fallback) or slices a 2x2 sprite
-  /// sheet into a looping animated GIF89a on Android native.
   static Future<LunaPickedPhoto?> saveGeneratedMedia({
     String base64Data = '',
     String? filePath,

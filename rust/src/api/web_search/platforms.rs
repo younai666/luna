@@ -1,6 +1,3 @@
-//! Login-free pure-HTTPS structured platform readers and real-time quotes
-//! distilled from `Agent-Reach` (GitHub REST, V2EX API, Bilibili view/popular,
-//! Reddit JSON + block guard, Tencent stock quotes via UTF-8 smartbox + ASCII qt).
 use std::time::{Duration, Instant};
 
 use crate::chat_time::utc_date_from_timestamp;
@@ -97,8 +94,6 @@ fn extract_bvid(text: &str) -> Option<String> {
     None
 }
 
-/// Detects Reddit's network-policy / login block pages so neither direct, Jina,
-/// nor Exa relays treat a block page as valid article text or bench other sites.
 pub(super) fn is_reddit_block_page(url: &Url, text: &str) -> bool {
     let Some(host) = url.host_str() else {
         return false;
@@ -389,7 +384,6 @@ pub(super) async fn search_v2ex_node_or_hot(
         }
         return Ok(parse_v2ex_topics(&body, limit));
     }
-    // V2EX has no public keyword search API; filter hot topics first (fast 1-RTT).
     let hot = fetch_v2ex_hot(30, deadline).await?;
     let tokens = ranking::extract_subject_tokens(raw);
     if tokens.is_empty() {
@@ -693,8 +687,6 @@ pub(super) fn parse_reddit_thread_json(url: &Url, body: &str) -> Option<WebSearc
     })
 }
 
-/// Detects explicit stock tickers (`600519`, `SH600519`, `HK00700`) or minimal
-/// quote keywords (`股价`/`stock price`/`quote`) without a large Chinese phrase list.
 pub(super) fn stock_query_term(keywords: &str) -> Option<String> {
     let trimmed = keywords.trim();
     let compact = trimmed.trim_start_matches('$').to_ascii_uppercase();
@@ -852,7 +844,6 @@ pub(super) async fn search_stock_quote(
     let headers = [("User-Agent", APP_UA)];
     let (code, utf8_name) = match direct_tencent_code(&term) {
         Some(c) => {
-            // Best-effort smartbox lookup for UTF-8 display name when budget allows.
             let name = if deadline.saturating_duration_since(Instant::now()) >= Duration::from_millis(1_100) {
                 let encoded: String = form_urlencoded::byte_serialize(term.as_bytes()).collect();
                 let sb_url = format!("https://smartbox.gtimg.cn/s3/?v=2&q={encoded}&t=all");

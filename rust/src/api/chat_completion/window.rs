@@ -1,8 +1,5 @@
-//! Final per-attempt guard: archive maintenance, search and delivery run independently.
 use super::ChatTurnInput;
 
-// Providers do not share a tokenizer. Count CJK at about one unit per character,
-// include per-bubble time/quote wrappers and reserve generation space separately.
 pub(super) fn units(text: &str) -> usize {
     (text.len() + text.chars().count()).div_ceil(4)
 }
@@ -11,8 +8,6 @@ pub(super) const IMAGE_UNITS: usize = 768;
 pub(super) const CAPACITY_ERROR: &str =
     "本轮消息与角色上下文超出模型容量，请缩短消息、减少图片或调整上下文长度";
 
-// Only under pressure, trade ambient context and style hints for a complete exchange.
-// Never discard a directive, a quote, a boundary or a search result.
 #[cfg(test)]
 pub(super) fn prepare<'a>(
     turns: &'a [ChatTurnInput],
@@ -55,8 +50,6 @@ fn prepare_fields_tracked<'a>(
     let base_left = capacity.saturating_sub(reserve + units(system) + 64);
     let costs: Vec<usize> = turns.iter().map(turn_cost).collect();
     let window = select_fields(turns, &costs, retained_start, base_left, turns.len(), fields, changed)?;
-    // Deduplicate only after selection. A word outside the actual provider
-    // window, an explicit quote, or another speaker is not equivalent evidence.
     if compact_observations_fields(window, fields) {
         *changed = true;
     }
@@ -154,13 +147,11 @@ fn compact_observations_fields(
 
 fn tail_units(fields: Option<&super::turn_context::ContextFields>) -> usize {
     let Some(map) = fields.filter(|m| !m.is_empty()) else { return 0 };
-    // Include wrapper overhead `[[LUNA_CONTEXT:` + `]]`.
     let wrapper = super::directives::RUNTIME_CONTEXT_TAG.len() + 5;
     json_units(map) + wrapper.div_ceil(2)
 }
 
 pub(super) fn json_units(value: &impl serde::Serialize) -> usize {
-    // Avoid allocating a String just to estimate token units.
     struct UnitCounter {
         bytes: usize,
         chars: usize,
@@ -171,7 +162,6 @@ pub(super) fn json_units(value: &impl serde::Serialize) -> usize {
             if let Ok(s) = std::str::from_utf8(buf) {
                 self.chars += s.chars().count();
             } else {
-                // Count UTF-8 leading bytes (not continuation bytes 0b10xx_xxxx).
                 self.chars += buf.iter().filter(|&&b| (b & 0xC0) != 0x80).count();
             }
             Ok(buf.len())
@@ -298,9 +288,6 @@ fn select_fields<'a>(
                 return Ok(window);
             }
     }
-    // Tier 2: under extreme pressure, trim the tail of `dream_topics` one entry at
-    // a time while preserving L0 core (impression, boundaries, commitments,
-    // observations, recent_background, earlier_user_words) and active tool results.
     while pop_dream_topic_tail(&mut fields) {
         let lean_tail = tail_units(Some(&fields));
         if let Ok(window) = fit(lean_tail)
@@ -364,9 +351,6 @@ fn fit_with_costs<'a>(
     mut left: usize,
     keep_from: usize,
 ) -> Result<&'a [ChatTurnInput], (u16, String)> {
-    // Flutter may page out the oldest rows before this pass. Anchor to the
-    // absolute bubble position, not the index in the current slice. Allow
-    // either speaker to open each block; only start on a user boundary.
     const BLOCK: usize = 8;
     let bubbles = super::message_flow::bubble_count;
     let mut position = retained_start as usize % BLOCK + turns.iter().map(bubbles).sum::<usize>();
@@ -380,8 +364,6 @@ fn fit_with_costs<'a>(
         };
         left = rest;
         position -= bubbles(turn);
-        // Never start a truncated window midway through an exchange. A followup
-        // needs its user anchor as well as the last assistant delivery.
         if i <= keep_from && is_exchange_start(turns, i) {
             first = Some((i, budget - rest));
             if turn.role == "user" && position % BLOCK < 2 && turns.len() - i >= 2 * BLOCK {
@@ -392,8 +374,6 @@ fn fit_with_costs<'a>(
     let Some((mut start, used)) = first else {
         return Err((0, CAPACITY_ERROR.into()));
     };
-    // Spend at most 1/12 of the fitted history on prefix stability. Do not
-    // evict a quote or image which would otherwise have fit.
     if let Some((cut, kept)) = anchor
         && start > 0
             && used - kept <= used / 12
@@ -588,7 +568,6 @@ mod tests {
         let mut turns: Vec<_> = (0..103)
             .map(|i| turn(if i % 2 == 0 { "user" } else { "assistant" }, 48))
             .collect();
-        // At 60 units per row, 4096 - 512 - 64 admits at most 58 rows.
         let first = fit(&turns[..101], 0, 4096, "", None).unwrap();
         let next = fit(&turns, 0, 4096, "", None).unwrap();
         assert!(std::ptr::eq(&first[0], &next[0]));

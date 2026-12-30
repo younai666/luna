@@ -97,7 +97,6 @@ pub(super) fn initialize(db: &mut Connection, root: &Path) -> DbResult<()> {
         1 => (),
         _ => return Err("单聊数据库版本不受支持".into()),
     }
-    // Optional indexes only: old v1 files and backups remain readable.
     tx.execute_batch(
         "CREATE INDEX IF NOT EXISTS private_chat_memory_exceptions
             ON private_chat_messages(conversation_id,position)
@@ -223,7 +222,6 @@ fn read_history(root: &Path) -> DbResult<(Import, Option<&'static str>)> {
             ManifestRead::Damaged(error) => Err(error.into()),
         },
         ManifestRead::Damaged(primary) => match read_manifest(root, BACKUP)? {
-            // Older Luna recovered the previous complete commit after damage.
             // Keep both the rejected primary and the usable backup on disk.
             ManifestRead::Valid(history) => Ok((history, Some(MANIFEST))),
             ManifestRead::Missing | ManifestRead::Damaged(_) => Err(primary.into()),

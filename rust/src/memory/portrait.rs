@@ -14,8 +14,6 @@ const RULES: &str = r#"沿用 voice 的口吻，写一小段我私下想到对�
 把不同日子里有关的小事连起来看，有变化以新近表达为准。保留具体的相处边界、彼此确认的默契，或仍让你惦记的事。可以有自己的感受，拿不准就留白。明确反馈保留适用场合和例外，反例优先收窄旧判断。一次情绪不定性，淡去的事轻写，关系也可以没变。
 只写引用支持的细节，分清谁做了什么，想象和约定不算共同经历。不复述清单，不提整理过程。只返回 {"impression":"正文","refs":["依据的条目id"]}，最多十二条，没变化则两项都留空。"#;
 
-/// Abstract rapport/emotional descriptors that may naturally summarize
-/// multi-turn closeness without repeating literal bigrams from cited notes.
 const RELATIONSHIP_VIBE_TERMS: &[&str] = &[
     "关系", "变熟", "熟了", "更熟", "熟悉", "熟络", "自在", "默契", "相处", "彼此",
     "分寸", "放松", "轻松", "踏实", "安心", "自然", "合拍", "温和", "热络", "客气",
@@ -148,7 +146,6 @@ pub(super) fn validate_impression_fields(
 }
 
 // Keep a written calendar date together. Matching each number separately could
-// assemble a new birthday from two unrelated pieces of evidence.
 fn dates_supported(text: &str, evidence: &[&str]) -> bool {
     let mut start = None;
     for (i, ch) in text

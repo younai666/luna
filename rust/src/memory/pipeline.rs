@@ -1,9 +1,3 @@
-//! Deterministic 6-stage retrieval pipeline inspired by HawDB:
-//! `search_candidate -> metadata_filter -> authorized_graph_expand -> rerank -> top_k -> canonical_hydration`.
-//!
-//! Derived projections (FTS5, materialized `is_current`, 1-hop entities) never bypass
-//! canonical authority: every candidate is re-bound against `memories` and checked for
-//! scope/visibility before hydration, within the caller's read deadline and byte budget.
 
 use std::collections::{BTreeSet, HashMap};
 use std::time::Instant;
@@ -102,8 +96,6 @@ fn budget_exceeded(deadline: Option<Instant>) -> bool {
     deadline.is_some_and(|at| Instant::now() >= at)
 }
 
-/// Fast B-tree check determining whether materialized `memories.is_current`
-/// accurately represents visibility at `before_ms`.
 pub(super) fn can_use_materialized_current(
     conn: &Connection,
     card: &str,
@@ -128,7 +120,6 @@ fn read_projection_epoch(conn: &Connection, card: &str) -> DbResult<i64> {
         .unwrap_or(0))
 }
 
-/// Executes the full 6-stage retrieval pipeline on a consistent read snapshot.
 pub(crate) fn run(
     conn: &Connection,
     query: &PipelineQuery<'_>,
@@ -152,13 +143,10 @@ pub(crate) fn run(
         });
     }
 
-    // Stage 1: search_candidate
     let raw_candidates = search_candidate(conn, query)?;
 
-    // Stage 2: metadata_filter
     let filtered = metadata_filter(raw_candidates, query, &mut report);
 
-    // Stage 3: authorized_graph_expand
     let expanded = if budget_exceeded(query.deadline) {
         report.truncated_by_budget = true;
         return Ok(PipelineOutput {
@@ -169,19 +157,15 @@ pub(crate) fn run(
         authorized_graph_expand(conn, filtered, query, &mut report)?
     };
 
-    // Stage 4: rerank
     let ranked = rerank(expanded, query, activity, &mut report);
 
-    // Stage 5: top_k (truncate before loading full context/phase hydration)
     let selected = top_k(ranked, query.top_k);
 
-    // Stage 6: canonical_hydration
     let hits = canonical_hydration(conn, selected, query, &mut report)?;
 
     Ok(PipelineOutput { hits, report })
 }
 
-/// Stage 1: collect candidate IDs and rows via FTS5 projection.
 fn search_candidate(conn: &Connection, query: &PipelineQuery<'_>) -> DbResult<Vec<Memory>> {
     let visibility = if query.use_materialized_current {
         "m.is_current=1".to_owned()
@@ -222,8 +206,6 @@ fn search_candidate(conn: &Connection, query: &PipelineQuery<'_>) -> DbResult<Ve
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// Stage 2: enforce canonical metadata predicates (scope, privacy, retired, archived, expiry).
-/// Non-DM `source_at_ms > cutoff_ms` is enforced in SQL in stages 1 and 3.
 fn metadata_filter(
     candidates: Vec<Memory>,
     query: &PipelineQuery<'_>,
@@ -249,8 +231,6 @@ fn metadata_filter(
     kept
 }
 
-/// Stage 3: re-bind entities, enforce authorization/scope isolation, and perform
-/// bounded 1-hop entity graph expansion when allowed.
 fn authorized_graph_expand(
     conn: &Connection,
     candidates: Vec<Memory>,
@@ -368,7 +348,6 @@ fn authorized_graph_expand(
                 if seen_ids.contains(&neighbor.id) {
                     continue;
                 }
-                // Authorize neighbor evidence has no forgotten/hidden source.
                 if is_hidden_note(conn, query.card, &neighbor.id, &neighbor.source_scope)? {
                     report.canonical_filtered_out += 1;
                     continue;
@@ -458,7 +437,6 @@ fn pure_tag_allowed(
             .any(|term| term.is_ascii() && term.len() >= 4)
 }
 
-/// Stage 4: deterministic scoring with `ScoringSpec` and explicit `missing_features`.
 fn rerank(
     candidates: Vec<PipelineCandidate>,
     query: &PipelineQuery<'_>,
@@ -476,7 +454,6 @@ fn rerank(
             continue;
         }
 
-        // Explicitly track missing features rather than silently filling 0.
         if !cand.has_entities {
             report.record_missing("entities");
         }
@@ -530,13 +507,11 @@ fn rerank(
     ranked
 }
 
-/// Stage 5: hard slot cap before hydrating full metadata/context.
 fn top_k(mut ranked: Vec<PipelineCandidate>, limit: usize) -> Vec<PipelineCandidate> {
     ranked.truncate(limit);
     ranked
 }
 
-/// Stage 6: hydrate candidates under deadline & byte budget.
 fn canonical_hydration(
     _conn: &Connection,
     selected: Vec<PipelineCandidate>,
@@ -617,7 +592,6 @@ mod tests {
         assert!(output.report.projection_epoch >= 1);
         assert!(output.report.missing_features.contains(&"entities"));
 
-        // Fail-closed on expired deadline
         let expired = store
             .read_with(|conn| {
                 let activity = Activity::read(conn, "card1", today)?;
@@ -661,7 +635,6 @@ mod tests {
 
         store
             .write_with(|tx| {
-                // Seed note in group:g1 after cutoff.
                 tx.execute(
                     "INSERT INTO memories(
                         card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
@@ -673,7 +646,6 @@ mod tests {
                     )",
                     [today],
                 )?;
-                // Cross-group G2 high-emotion note sharing topic & entity.
                 tx.execute(
                     "INSERT INTO memories(
                         card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
@@ -685,7 +657,6 @@ mod tests {
                     )",
                     [today],
                 )?;
-                // Cross-group G2 shared-experience (kind=1) note sharing topic & entity.
                 tx.execute(
                     "INSERT INTO memories(
                         card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
@@ -697,7 +668,6 @@ mod tests {
                     )",
                     [today],
                 )?;
-                // Cross-group G2 low-emotion user_fact (allowed).
                 tx.execute(
                     "INSERT INTO memories(
                         card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
@@ -709,7 +679,6 @@ mod tests {
                     )",
                     [today],
                 )?;
-                // Same-group G1 pre-cutoff note whose updated_at_ms was bumped past cutoff.
                 tx.execute(
                     "INSERT INTO memories(
                         card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
@@ -721,7 +690,6 @@ mod tests {
                     )",
                     [today],
                 )?;
-                // Same-group G1 private note (must stay hidden).
                 tx.execute(
                     "INSERT INTO memories(
                         card_id,note_id,kind,origin,topic,subject,content,normalized,terms,

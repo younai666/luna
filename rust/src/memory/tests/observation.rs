@@ -155,7 +155,6 @@ fn private_observer_only_shares_affirmatively_classified_daily_facts() {
         Ok(())
     }).unwrap();
 
-    // A same-day privacy correction revokes an earlier shareable summary.
     append(&store, CHAT, CARD, exchange(5, user_messages[0], TODAY), 50_100);
     let mut correction = fact_entry(9, "早餐焙茶", user_messages[0], 4, 1);
     correction["private"] = json!(true);
@@ -477,7 +476,6 @@ fn unanchored_event_date_drops_only_date_preserving_replaces_and_aftereffect() {
 
     let fixture = Fixture::new();
     let store = fixture.open();
-    // Turn 1: seed original Saturday bookstore plan so `replaces` has a real target.
     append(
         &store,
         CHAT,
@@ -499,8 +497,6 @@ fn unanchored_event_date_drops_only_date_preserving_replaces_and_aftereffect() {
         })
         .unwrap();
 
-    // Turn 2: reschedule ("周日下午") + high-emotion upset ("主管当众打回") + low-importance note,
-    // all with LLM-inferred event_date values absent from literal user text.
     let mut next = exchange(2, "去南山路二手书店那事改到周日下午了。", TODAY);
     next.extend(exchange(
         3,
@@ -527,7 +523,6 @@ fn unanchored_event_date_drops_only_date_preserving_replaces_and_aftereffect() {
         .input()
         .validate(&json!({"entries": [reschedule, upset, low_val]}).to_string())
         .unwrap();
-    // Low-value note is still dropped once its unanchored event_date is cleared.
     assert_eq!(observed.notes.len(), 2, "{:?}", observed.notes);
 
     let resched_note = observed
@@ -552,7 +547,6 @@ fn unanchored_event_date_drops_only_date_preserving_replaces_and_aftereffect() {
     store
         .commit_observation(&plan2, observed, now_ms(), None)
         .unwrap();
-    // Confirm the old Saturday note was actually superseded by the Sunday reschedule.
     let live_bookstore: Vec<String> = store
         .read_with(|db| {
             let mut stmt = db.prepare(

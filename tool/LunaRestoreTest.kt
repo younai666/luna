@@ -1,4 +1,3 @@
-// Compile alongside LunaRestore.kt and run with an empty scratch directory.
 package com.luna.luna
 
 import java.io.File

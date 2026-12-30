@@ -428,8 +428,6 @@ fn beta_021_nine_field_persona_hash_stays_compatible_and_preserves_state() {
                  INSERT INTO learned_expressions(scope_type,scope_id,normalized,situation,style,seen_count,last_batch_key,updated_at_ms)
                    VALUES('dm','card_0','k1','招呼','嗨呀',3,'b1',10);",
             )?;
-            // No-op save of legacy Beta 0.2.1 card must NOT clear plans/states/expressions,
-            // decay group weights, or mark revoice_pending=1.
             social::refresh_persona(db, &legacy_card, Some(&beta_021_hash), at)?;
             assert_eq!(
                 db.query_row("SELECT count(*) FROM character_daily_plans WHERE card_id='card_0'", [], |r| r.get::<_, u32>(0))?,
@@ -457,7 +455,6 @@ fn beta_021_nine_field_persona_hash_stays_compatible_and_preserves_state() {
         })
         .unwrap();
 
-    // Living timeline reactive replan must accept the legacy 9-field hash (not silently return Ok(None)).
     let cue = crate::living_timeline::ScheduleMutationCue {
         location: "书店".into(),
         activity: "挑画册".into(),
@@ -982,8 +979,6 @@ async fn last_ai_speaker_protection_and_addressed_to_bypass_cooldown_and_feed_by
     let (card, group, _) = prompt_fixture();
     let members = members();
     let now = 1_796_698_800_000;
-    // Card_9 just spoke 10 seconds ago so it incurs a cooldown penalty and loses on social_weight
-    // against 6 other members, yet last_ai_speaker protection keeps it in CANDIDATES=6.
     let mut recent_ai = message("ai_recent", Some("card_9"), "群友9", "我刚才把东西放桌上了");
     recent_ai.sent_at_ms = now - 10_000;
     let user = message("user_q", None, "我", "为什么放那里呀？");
@@ -996,8 +991,8 @@ async fn last_ai_speaker_protection_and_addressed_to_bypass_cooldown_and_feed_by
             history: &history,
             relations: &[],
             now,
-            minute: 90, // deep night (restrained)
-            density: 15, // dense chat (restrained + cooldown penalty)
+            minute: 90,
+            density: 15,
             event: None,
             sticker_requested: false,
         },
@@ -1020,7 +1015,6 @@ async fn last_ai_speaker_protection_and_addressed_to_bypass_cooldown_and_feed_by
     let candidates = payload["candidates"].as_array().unwrap();
     assert_eq!(candidates[last_n - 1]["name"], "群友9");
 
-    // Director infers single int `addressed_to` pointing to cooled last_speaker plus a bystander speaker.
     let bystander_n = (1..=candidates.len()).find(|&n| n != last_n).unwrap();
     let plan = selection
         .schedule(director::DEADLINE, async move |_, _| {
@@ -1034,7 +1028,6 @@ async fn last_ai_speaker_protection_and_addressed_to_bypass_cooldown_and_feed_by
     assert_eq!(addressee_slot.wave, GroupReplyWave::First);
     assert!(!addressee_slot.brief);
 
-    // Non-addressee sees user_talking_to & bystander_hint, while addressee does not.
     let bystander_slot = GroupSpeakerPlanDto {
         card_id: "card_0".into(),
         after_card_id: None,
@@ -1063,8 +1056,6 @@ async fn last_ai_speaker_protection_and_addressed_to_bypass_cooldown_and_feed_by
     assert!(!addressee_prompt.tail.contains("user_talking_to"));
     assert!(!addressee_prompt.tail.contains("bystander_hint"));
 
-    // List syntax `"addressed_to":[n1,n2]` with an offline Busy addressee in the shortlist
-    // still records both addressed IDs so an online substitute knows who the user was addressing.
     let busy_selection = director::Preselection::new(
         director::TurnContext {
             turn_id: "busy-addressed-turn",

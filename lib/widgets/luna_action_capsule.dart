@@ -231,8 +231,6 @@ class _LunaActionCapsuleState extends State<LunaActionCapsule>
               ),
             ),
           )
-        // The shader samples in screen coordinates, so it must repaint with
-        // the capsule even when the transform reuses its composited child.
         : LiquidGlassTransformScope(
             repaint: _motion,
             child: Material(

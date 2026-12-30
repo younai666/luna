@@ -194,7 +194,6 @@ pub(super) fn project_live(
     Ok(live)
 }
 
-/// Advances today's timeline without a model call. Chat context survives slot changes.
 pub(crate) fn advance_live_state_0token(
     store: &Store,
     card_id: &str,
@@ -202,8 +201,6 @@ pub(crate) fn advance_live_state_0token(
     offset_minutes: i32,
 ) -> Result<Option<(DailyPlan, LiveCharacterState)>, String> {
     let clock = resolve_local_clock(now_ms, offset_minutes);
-    // Read-first fast path: skip the exclusive SQLite writer transaction when
-    // the projected live state already matches what is persisted.
     let fast = store
         .read_with(|tx| {
             let Some(mut plan) = read_plan(tx, card_id, &clock.local_date)? else {

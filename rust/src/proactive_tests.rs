@@ -94,7 +94,6 @@ async fn lazy_daily_plan_and_0token_slot_progression() {
     let ctx = RoleProactiveContext::default();
     let calls = Arc::new(AtomicUsize::new(0));
 
-    // Morning 09:30 -> triggers lazy generation ONCE.
     let t1 = ts_ms(2026, 12, 5, 9, 30);
     let calls_ref = calls.clone();
     let (plan1, live1) = ensure_daily_plan_with_runner(
@@ -123,7 +122,6 @@ async fn lazy_daily_plan_and_0token_slot_progression() {
     assert_eq!(plan1.slots.len(), 5);
     assert_eq!(live1.location, "阁楼窗边");
 
-    // Afternoon 14:15 same day -> 0 LLM calls, progresses locally!
     let t2 = ts_ms(2026, 12, 5, 14, 15);
     let calls_ref2 = calls.clone();
     let (_, live2) = ensure_daily_plan_with_runner(
@@ -144,7 +142,6 @@ async fn lazy_daily_plan_and_0token_slot_progression() {
     assert_eq!(live2.location, "街角咖啡馆");
     assert_eq!(live2.activity, "晒太阳看画册");
 
-    // Evening 20:00 via pure 0-token advance -> updates live state cleanly.
     let t3 = ts_ms(2026, 12, 5, 20, 0);
     let call = store.read_with(|db| {
         crate::living_timeline::call_timeline_note(db, &card.id, t3, 8 * 60, true)
@@ -163,7 +160,6 @@ async fn lazy_daily_plan_and_0token_slot_progression() {
     assert_eq!(live3.location, "淮海路步道");
     assert_eq!(load_live_state(&store, &card.id).unwrap().unwrap().location, "淮海路步道");
 
-    // Inactive role has zero plan generated and zero cost.
     assert!(advance_live_state_0token(&store, "inactive_role", t3, 8 * 60)
         .unwrap()
         .is_none());
@@ -179,7 +175,6 @@ fn reactive_replanning_respects_priority_order() {
         ..CharacterCardDto::default()
     };
 
-    // Mathematical priority order check: ChatMutation > MemoryPlan > DailyPlan > StaticRoutine
     let base = TimelineSlot {
         start_minute: 720,
         end_minute: 1080,
@@ -214,7 +209,6 @@ fn reactive_replanning_respects_priority_order() {
     let after_chat = merge_slot_with_priority(&after_mem, chat_cand);
     assert_eq!(after_chat.activity, "临时加班赶方案");
 
-    // MemoryPlan cannot overwrite ChatMutation!
     let lower_mem = TimelineSlot {
         activity: "被拒绝的低优先级计划".into(),
         source: PlanSource::MemoryPlan,
@@ -225,7 +219,6 @@ fn reactive_replanning_respects_priority_order() {
         "临时加班赶方案"
     );
 
-    // End-to-end reactive replanning in SQLite:
     let t_overtime = ts_ms(2026, 12, 5, 19, 10);
     let cue = ScheduleMutationCue::from_directive("工作室|加班赶图|专注|busy|normal|neutral").unwrap();
     let (plan, live) = apply_reactive_replan(
@@ -243,10 +236,8 @@ fn reactive_replanning_respects_priority_order() {
     assert!(live.activity.contains("加班"));
     assert!(format_live_timeline_tail(t_overtime, 480, false, &plan, &live).contains("刚在对话更新"));
     assert!(!plan.slots.last().unwrap().activity.contains("加班"));
-    // Earlier morning slot remains untouched (StaticRoutine).
     assert_eq!(plan.slots[0].source, PlanSource::StaticRoutine);
 
-    // Now attempting a lower-priority MemoryPlan replan over the same slot MUST NOT overwrite ChatMutation!
     let lower_cue = ScheduleMutationCue::from_directive("家里|看书|平静").unwrap();
     let (_, live_after) = apply_reactive_replan(
         &store,
@@ -363,7 +354,6 @@ fn stage1_gate_no_hardcoded_quiet_hours_and_unread_backoff_reset() {
     let store = Store::at(&fixture.0).unwrap();
     let card_id = "card_night";
 
-    // Default state is strictly OFF!
     let def = load_proactive_state(&store, card_id).unwrap();
     assert!(!def.enabled);
     assert_eq!(
@@ -371,7 +361,6 @@ fn stage1_gate_no_hardcoded_quiet_hours_and_unread_backoff_reset() {
         Stage1Decision::Skip(SkipReason::Disabled)
     );
 
-    // Enable at 02:30 AM -> NO hardcoded quiet-hours cutoff! Must be Eligible when wake is due.
     let late_night = ts_ms(2026, 12, 5, 2, 30);
     let mut state = ProactiveRoleState {
         enabled: true,
@@ -386,7 +375,6 @@ fn stage1_gate_no_hardcoded_quiet_hours_and_unread_backoff_reset() {
         }
     );
 
-    // Consecutive unread backoff: after 2 unanswered proactive sends, gate pauses until user replies.
     state.consecutive_unread = 2;
     save_proactive_state(&store, &state).unwrap();
     assert_eq!(
@@ -398,7 +386,6 @@ fn stage1_gate_no_hardcoded_quiet_hours_and_unread_backoff_reset() {
         None
     );
 
-    // User sends a message -> resets consecutive_unread to 0 and schedules next wake.
     let next_wake =
         record_user_activity_internal(&store, card_id, late_night + 4_000_000, 8 * 60, 10).unwrap();
     assert!(next_wake.is_some());
@@ -406,7 +393,6 @@ fn stage1_gate_no_hardcoded_quiet_hours_and_unread_backoff_reset() {
     assert_eq!(reloaded.consecutive_unread, 0);
     assert!(reloaded.pending_followup);
 
-    // Daily cap check + next-day reset:
     let capped = ProactiveRoleState {
         enabled: true,
         daily_cap: 2,
@@ -437,12 +423,10 @@ fn scheduler_followup_jitter_and_due_commitment_priority() {
         ..ProactiveRoleState::default_for("card_sched")
     };
 
-    // Short follow-up (10..25 min) when low-probability roll hits (< 25).
     let wakeup_followup = compute_next_wake_at_ms(&state, None, false, now, 8 * 60, 5).unwrap();
     let delta_min = (wakeup_followup - now) / 60_000;
     assert!((10..=25).contains(&delta_min), "got {delta_min}m");
 
-    // Due commitment priority trigger overrides future scheduled wake in Stage 1.
     state.pending_followup = false;
     state.next_wake_at_ms = Some(now + 4 * 3600 * 1000);
     assert_eq!(
@@ -459,7 +443,6 @@ fn scheduler_followup_jitter_and_due_commitment_priority() {
     let commit_min = (wakeup_commit - now) / 60_000;
     assert!((4..=15).contains(&commit_min), "got {commit_min}m");
 
-    // Long-silence / slot-transition jitter differs per rng_roll (±20..45 min).
     let w_pos = compute_next_wake_at_ms(&state, None, false, now, 8 * 60, 0).unwrap();
     let w_neg = compute_next_wake_at_ms(&state, None, false, now, 8 * 60, (1 << 24) | (15 << 16)).unwrap();
     assert_ne!(w_pos, w_neg);
@@ -487,7 +470,6 @@ async fn value_gate_skip_and_concurrent_multi_role_independence() {
         ..CharacterCardDto::default()
     };
 
-    // Pre-seed daily plans so Stage 2 runs without external LLM calls for timeline.
     for c in [&card_a, &card_b] {
         let _ = ensure_daily_plan_with_runner(
             &store,
@@ -510,7 +492,6 @@ async fn value_gate_skip_and_concurrent_multi_role_independence() {
     }
 
     seed_checkin(&store, &card_b.id, "event-b", "2026-12-03");
-    // Run role_a (outputs SKIP) and role_b (outputs 2 segmented bubbles) CONCURRENTLY!
     let (res_a, res_b) = tokio::join!(
         execute_proactive_tick_with_runner(&store, &card_a, now, 8 * 60, 10, |system, user| async move {
             assert!(system.contains("严格只输出：SKIP"));
@@ -538,7 +519,6 @@ async fn value_gate_skip_and_concurrent_multi_role_independence() {
     assert_eq!(st_b.sent_today_count, 1);
     assert_eq!(st_b.consecutive_unread, 1);
 
-    // Background inbox contains ONLY role_b's proactive message.
     let pending = list_pending_inbox_events_internal(&store).unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].card_id, "role_b");
@@ -601,7 +581,6 @@ fn seed_checkin(store: &Store, card: &str, note: &str, date: &str) {
 fn checkin_reservations_expire_release_or_commit_once_after_delivery() {
     let fixture = TempFixture::new("checkin");
     let root = &fixture.0;
-    // Construct the actual v6 schema without any of the three new columns.
     let db = Connection::open(root.join("memory.sqlite3")).unwrap();
     db.execute_batch(include_str!("memory/store/history.sql"))
         .unwrap();
@@ -620,7 +599,7 @@ fn checkin_reservations_expire_release_or_commit_once_after_delivery() {
     db.pragma_update(None, "user_version", 6).unwrap();
     drop(db);
     let store = Store::at(root).unwrap();
-    let other = Store::at(root).unwrap(); // Reopening a migrated database is idempotent.
+    let other = Store::at(root).unwrap();
     let day = "2026-12-05";
     let now = ts_ms(2026, 12, 5, 12, 0);
     for (id, date) in [
@@ -758,7 +737,6 @@ fn sqlite_v5_to_v7_smooth_upgrade_and_inbox_merge_consistency() {
         conn.pragma_update(None, "user_version", 5).unwrap();
     }
 
-    // Opening Store::at automatically upgrades v5 -> v6 preserving role_memory!
     let store = Store::at(&fixture.0).unwrap();
     let version: i64 = store
         .read_with(|c| Ok(c.pragma_query_value(None, "user_version", |r| r.get(0))?))
@@ -775,7 +753,6 @@ fn sqlite_v5_to_v7_smooth_upgrade_and_inbox_merge_consistency() {
         .unwrap();
     assert_eq!(imp, "温柔体贴");
 
-    // Inbox insert -> pending_turns -> finalize media -> ack consistency
     let state = set_role_proactive_enabled_internal(
         &store, "luna_default", true, 1_733_324_400_000, 8 * 60, 100,
     ).unwrap();
@@ -801,7 +778,6 @@ fn sqlite_v5_to_v7_smooth_upgrade_and_inbox_merge_consistency() {
     assert!(!turns[0].0);
     assert!(turns[0].1.contains("早呀宝宝"));
 
-    // Finalize media updates path & clears sprite flag
     assert!(finalize_inbox_media_internal(
         &store,
         Some(&fixture.0),
@@ -855,8 +831,6 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
     let fixture = TempFixture::new("jni_headless");
     let data_dir = fixture.0.to_string_lossy().into_owned();
 
-    // Start a tiny local OpenAI-compatible mock HTTP server to verify headless detached job,
-    // proactive tick, and quick reply all the way through real HTTP + SQLite inbox!
     let rt = tokio::runtime::Runtime::new().unwrap();
     let canceled_requests = Arc::new(AtomicUsize::new(0));
     let stalled_requests = canceled_requests.clone();
@@ -948,7 +922,6 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
     .unwrap();
     set_role_proactive_enabled(cid.clone(), true, ts_ms(2026, 12, 5, 10, 0), 8 * 60).unwrap();
 
-    // Clear foreground keys & flag to simulate cold headless JNI execution where keys must be zeroized after use!
     set_runtime_model_keys(false, vec![], vec![], None);
     reset_foreground_keys_flag_for_test();
     assert!(text_request_config(Some(&cid), None).unwrap().1.is_empty());
@@ -963,7 +936,6 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
     })
     .to_string();
 
-    // 1. nativeListProactiveSchedules
     let sched_bytes = jni_list_proactive_schedules(data_dir.as_bytes(), 1_733_370_000_000, 8 * 60);
     let sched_val: serde_json::Value = serde_json::from_slice(&sched_bytes).unwrap();
     assert_eq!(sched_val["ok"], true);
@@ -976,7 +948,6 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
     assert_eq!(role_sched["enabled"], true);
     assert_eq!(role_sched["display_name"], "星星");
 
-    // 2. nativeExecuteDetachedJob
     let job_json = json!({
         "job_id": "job_test_1",
         "kind": "chat_reply",
@@ -1002,10 +973,8 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
     assert_eq!(job_val["status"], "completed");
     assert_eq!(job_val["reply_turn_id"], "turn_test_1");
     assert!(!job_val["bubbles"].as_array().unwrap().is_empty());
-    // Keys must be zeroized & cleared immediately after headless JNI exit!
     assert!(text_request_config(Some(&cid), None).unwrap().1.is_empty());
 
-    // 3. nativeGetDetachedJobStatus
     let st_bytes = jni_get_detached_job_status(data_dir.as_bytes(), b"job_test_1");
     let st_val: serde_json::Value = serde_json::from_slice(&st_bytes).unwrap();
     assert_eq!(st_val["found"], true);
@@ -1043,7 +1012,6 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
     let st = jni_get_detached_job_status(data_dir.as_bytes(), b"job_canceled");
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&st).unwrap()["status"], "canceled");
 
-    // 4. Quick reply uses the same durable job receipt.
     std::fs::write(jobs.join("qr_test_1.json"), json!({
         "kind": "quick_reply", "card_id": cid, "user_text": "晚点回家哦",
         "user_sent_at_ms": ts_ms(2026, 12, 5, 18, 0), "local_offset_minutes": 8 * 60
@@ -1059,7 +1027,6 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
     assert!(!qr_val["bubbles"].as_array().unwrap().is_empty());
     assert!(text_request_config(Some(&cid), None).unwrap().1.is_empty());
 
-    // 5. Verify background_inbox has both events in order and Flutter ack clears them!
     let inbox = list_pending_inbox_events().unwrap();
     assert_eq!(inbox.len(), 2);
     assert_eq!(inbox[0].kind, "detached_reply");
@@ -1070,7 +1037,6 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
     ack_inbox_events(event_ids).unwrap();
     assert!(list_pending_inbox_events().unwrap().is_empty());
 
-    // 6. Test fake JNINativeInterface vtable marshalling directly!
     unsafe {
         std::thread_local! {
             static MOCK_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -1138,8 +1104,6 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
         let parsed: serde_json::Value = serde_json::from_slice(out_vec).unwrap();
         assert_eq!(parsed["ok"], true);
 
-        // A cold worker sees only the card ID. Repeated planning and delivery
-        // must not multiply calls or put a reflection into the user's inbox.
         let store = Store::current().unwrap();
         let at = ts_ms(2026, 12, 5, 2, 0);
         for note in ["喜欢去海边捡贝壳", "每周三练吉他", "最近搬到了杭州"] {
@@ -1165,7 +1129,6 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
         assert!(list_pending_inbox_events().unwrap().is_empty());
     }
 
-    // Drop unused imports cleanly
     let _ = (
         resolve_local_clock,
         ProactiveMemorySummary {
@@ -1318,17 +1281,14 @@ async fn living_timeline_and_proactive_integrate_impression_and_dream_topics() {
         })
         .unwrap();
 
-    // Fast due-commitment check matches true due state.
     assert!(store.has_due_commitment_fast(&card.id, day, now).unwrap());
 
-    // RoleProactiveContext loads L0 impression + compact L1 dream_topics.
     let role_ctx = store
         .role_context_for_proactive(&card.id, day, now, 6)
         .unwrap();
     assert!(role_ctx.impression.contains("加班很累"));
     assert!(!role_ctx.dream_topics.is_empty());
 
-    // Daily plan built with private impression/dream_topics MUST keep group_scene = false!
     let mut captured_prompt = String::new();
     let (plan, _) = ensure_daily_plan_with_runner(
         &store,
@@ -1348,7 +1308,6 @@ async fn living_timeline_and_proactive_integrate_impression_and_dream_topics() {
     assert!(captured_prompt.contains("好好休息"));
     assert!(plan.slots.iter().all(|s| !s.group_scene));
 
-    // Proactive Stage 1 skips immediately when disabled without invoking runner.
     let disabled = execute_proactive_tick_with_runner(&store, &card, now, 480, 1, |_, _| async {
         panic!("disabled role must skip in Stage 1")
     })
@@ -1356,7 +1315,6 @@ async fn living_timeline_and_proactive_integrate_impression_and_dream_topics() {
     assert_eq!(disabled.action, ProactiveTickAction::Skip);
     assert_eq!(disabled.skip_reason, "disabled");
 
-    // Stage 2 prompt includes dream_topics directory.
     let mut state = ProactiveRoleState::default_for(&card.id);
     state.enabled = true;
     save_proactive_state(&store, &state).unwrap();
@@ -1442,23 +1400,19 @@ fn observer_aftereffect_respects_chat_mutation_priority_and_group_isolation() {
     };
     let t0 = ts_ms(2026, 12, 24, 15, 0);
 
-    // Cold role with no live state yet returns Ok(false).
     assert!(!store
         .write_with(|tx| record_observer_aftereffect(tx, &card.id, "有点开心", MoodTone::Excited, t0))
         .unwrap());
 
-    // Seed a normal DailyPlan/StaticRoutine live state.
     let cue = ScheduleMutationCue::from_directive("工作室|画稿|专注|available|normal|neutral").unwrap();
     apply_reactive_replan(&store, &card, t0, 480, Some(&cue), PlanSource::DailyPlan, None)
         .unwrap()
         .unwrap();
 
-    // Blank/control mood ignored.
     assert!(!store
         .write_with(|tx| record_observer_aftereffect(tx, &card.id, "   ", MoodTone::Upset, t0 + 1000))
         .unwrap());
 
-    // Observer aftereffect writes 2h TTL mood without changing activity/location, and stays invisible to group_wake_live.
     let t_obs = t0 + 60_000;
     assert!(store
         .write_with(|tx| record_observer_aftereffect(tx, &card.id, "有点委屈", MoodTone::Upset, t_obs))
@@ -1479,7 +1433,6 @@ fn observer_aftereffect_respects_chat_mutation_priority_and_group_isolation() {
     assert!(!group_live.mood_at(t_obs + 5 * 60_000).contains("有点委屈"));
     assert_eq!(group_live.condition_at(t_obs + 5 * 60_000).tone, MoodTone::Neutral);
 
-    // Older delayed observation cannot overwrite newer observation.
     assert!(!store
         .write_with(|tx| record_observer_aftereffect(tx, &card.id, "旧情绪", MoodTone::Excited, t_obs - 5_000))
         .unwrap());
@@ -1489,7 +1442,6 @@ fn observer_aftereffect_respects_chat_mutation_priority_and_group_isolation() {
         .mood_at(t_obs + 60_000)
         .contains("有点委屈"));
 
-    // Newer explicit ChatMutation overrides and blocks observer aftereffect while active.
     let t_mut = t_obs + 120_000;
     let mut_cue = ScheduleMutationCue::from_directive("书店|挑书|轻松|available|normal|excited").unwrap();
     apply_reactive_replan(&store, &card, t_mut, 480, Some(&mut_cue), PlanSource::ChatMutation, None)
@@ -1507,7 +1459,6 @@ fn observer_aftereffect_respects_chat_mutation_priority_and_group_isolation() {
         .write_with(|tx| record_observer_aftereffect(tx, &card.id, "更早的观察", MoodTone::Upset, t_mut - 10_000))
         .unwrap());
 
-    // After the ChatMutation aftereffect expires (90m for Excited), a fresh observation succeeds.
     let t_later = t_mut + 95 * 60_000;
     assert!(store
         .write_with(|tx| record_observer_aftereffect(tx, &card.id, "平静下来", MoodTone::Reflective, t_later))

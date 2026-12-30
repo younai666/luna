@@ -72,7 +72,6 @@ struct Mention<'a> {
     user: bool,
 }
 
-/// A nickname is atomic for layout and only an unambiguous match can ping someone.
 fn mention_matches<'a>(content: &str, actor: &str, group: &'a GroupDetailsDto) -> Vec<Mention<'a>> {
     let mut markers = content.match_indices(['@', '＠']).peekable();
     if markers.peek().is_none() {
@@ -109,8 +108,6 @@ fn mention_matches<'a>(content: &str, actor: &str, group: &'a GroupDetailsDto) -
         if *card == Some(actor) || !user && card.is_none() {
             continue;
         }
-        // An explicit @你 always addresses the user. A shared exact name is
-        // ambiguous, so avoid pinging the wrong member or haptics by guessing.
         if *name != "你" && people.iter().any(|(other, _, is_user)| other == name && is_user != user) {
             continue;
         }
@@ -139,8 +136,6 @@ fn is_mention_trailing_punct(ch: char) -> bool {
         )
 }
 
-/// Unwraps paired brackets tightly wrapping a valid `@mention` (e.g. `[@林溪]`, `[[@林溪]]`,
-/// `【@林溪】`), restoring a bare `@mention` without touching ordinary prose brackets.
 pub(super) fn unwrap_bracketed_mentions(content: &str, actor: &str, group: &GroupDetailsDto) -> String {
     let matches = mention_matches(content, actor, group);
     if matches.is_empty() {
@@ -267,7 +262,6 @@ pub(super) fn peer_targets<'a>(
 
 pub(crate) fn persona_hash(card: &CharacterCardDto) -> String {
     // Keep the exact 9-field Beta 0.2.1 SHA-256 layout when `relationship_baseline`
-    // is empty so existing cards stay current after upgrading without a migration.
     let bytes = if card.relationship_baseline.trim().is_empty() {
         serde_json::to_vec(&[
             &card.name, &card.remark_name, &card.description, &card.character_setting,

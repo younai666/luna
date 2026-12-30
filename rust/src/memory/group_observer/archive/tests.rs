@@ -185,7 +185,6 @@ fn synopsis_requires_grounded_new_paragraphs_and_rejects_stale_writeback() {
     let threads = plan.validate(SYNOPSIS).unwrap();
     store
         .write_with(|db| {
-            // Clearing the conversation increments this epoch, even if row positions are reused.
             db.execute(
                 "UPDATE chat_groups SET observation_epoch=observation_epoch+1 WHERE group_id=?1",
                 [GROUP],

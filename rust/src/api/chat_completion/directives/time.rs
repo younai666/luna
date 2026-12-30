@@ -6,7 +6,6 @@ pub(super) const LOCAL_TIME_TAG: &str = "LOCAL_TIME";
 
 pub(super) const HISTORY_TIME_TAG: &str = "CHAT_TIME";
 
-// Matches the chat feed's separator for dated, forward-moving messages.
 pub(crate) const CHAT_SEPARATOR_GAP: SignedDuration = SignedDuration::from_mins(20);
 pub(crate) const TIME_GAP_MIN_ELAPSED: SignedDuration = SignedDuration::from_mins(5);
 

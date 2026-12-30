@@ -19,8 +19,6 @@ impl Continuity {
     }
 }
 
-// A later event supersedes prior states, not timeless facts sharing its topic.
-// `before` is a SQL parameter, never user text.
 pub(super) fn current_state(before: &str) -> String {
     format!("((m.kind<>2 AND m.event_on IS NULL AND m.expires_on IS NULL AND NOT EXISTS (
                 SELECT 1 FROM note_context x WHERE x.card_id=m.card_id AND x.note_id=m.note_id
@@ -33,8 +31,6 @@ pub(super) fn current_state(before: &str) -> String {
                      OR (m.kind=1 AND v.phase='boundary'))))")
 }
 
-// One bounded stream per role. The newest grounded state wins; never feed a
-// private life event to the group planner or treat it as the user's commitment.
 pub(super) fn current(
     db: &Connection,
     card: &str,
@@ -136,8 +132,6 @@ fn build_current_sql(current: &str) -> String {
     )
 }
 
-// An old value is never a normal candidate. Traverse only a live, unbroken
-// supersession chain and require every old source to still be present.
 pub(super) fn previous(
     db: &Connection,
     card: &str,

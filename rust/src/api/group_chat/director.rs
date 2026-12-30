@@ -100,8 +100,6 @@ pub(super) fn recent_speech(now: i64, sent: i64) -> bool {
     (0..=3 * 60_000).contains(&now.saturating_sub(sent))
 }
 
-// Only a complete farewell closes a conversation. "晚安？" and quoted or
-// multi-message questions still deserve a reply.
 pub(in crate::api) fn is_farewell(text: &str) -> bool {
     let line = text.trim().trim_end_matches(|ch:char| "！!。.…～~👋😴".contains(ch)).trim_end();
     matches!(line, "晚安" | "晚安啦" | "拜拜" | "再见" | "明天见" | "我先睡了" | "我去睡了" | "先不聊了" | "我先去忙了" | "先这样吧" | "不用回了")
@@ -323,8 +321,6 @@ impl<'a> Preselection<'a> {
         };
         let required_count = candidates.iter().take_while(|item| item.required).count();
         let last_ai_card = last_ai_card.filter(|id| candidates.iter().any(|item| item.member.card_id == *id && item.online()));
-        // One shortlist goes to the model. Larger explicit mentions remain
-        // local and keep every named speaker without increasing that shortlist.
         if context.event.is_none() {
             let limit = CANDIDATES.max(required_count);
             if candidates.len() > limit && limit > required_count {
@@ -590,8 +586,6 @@ impl<'a> Preselection<'a> {
                     && !addressed_indices.contains(&index)
             });
         match topic {
-            // A user can reach one person, not the whole sleeping group. The
-            // shortlist already ranks awake-but-busy ahead of sleeping members.
             Topic::Daily | Topic::Hot | Topic::Everyone if available == 0 => {
                 if !self.candidates.is_empty() {
                     add(&mut choices, 0, false);
@@ -604,8 +598,6 @@ impl<'a> Preselection<'a> {
                     .take_while(|candidate| candidate.required)
                     .count()
                 {
-                    // Several explicit pings still get answers, with at most
-                    // four voices in a hot first wave.
                     add(
                         &mut choices,
                         index,
@@ -750,8 +742,6 @@ impl<'a> Preselection<'a> {
             }
         }
 
-        // A hot @everyone turn can let one already scheduled brief speaker
-        // hang back even when the director leaves the late slot open.
         let late_position = late.and_then(|index| {
             choices.iter().position(|choice| choice.index == index && choice.brief)
         }).or_else(|| {
@@ -763,16 +753,12 @@ impl<'a> Preselection<'a> {
                 choice.brief && candidate.awake && candidate.online()
             })
         });
-        // The lurker comes after the other brief replies as well.
         let late_lurker = late_position.map(|position| {
             let choice = choices.remove(position);
             let index = choice.index;
             choices.push(choice);
             index
         });
-        // Stable-partition First-wave speakers before Later-wave speakers so
-        // Topic::Named addressed/image leads never land after late brief speakers,
-        // while keeping `late_lurker` last within the Later wave.
         let is_later_choice = |choice: &Choice| -> bool {
             let candidate = &self.candidates[choice.index];
             late_lurker == Some(choice.index)
@@ -815,8 +801,6 @@ impl<'a> Preselection<'a> {
         let mut speakers: Vec<GroupSpeakerPlanDto> = Vec::new();
         let mut hops = 0;
         let mut angles = HashSet::new();
-        // Track online wave stagger separately from per-speaker offline/busy floors so
-        // one busy speaker's 27s floor never leaks into a subsequent online speaker.
         let mut first_delay: i64 = 0;
         let mut later_delay: i64 = 0;
         let separate_leads = topic == Topic::Everyone || visual(self.context.user)
@@ -954,8 +938,6 @@ impl<'a> Preselection<'a> {
         let (limit, mut selected) = match event {
             Event::Invite => {
                 let limit = 1 + (self.draw % 3) as usize;
-                // Let an incumbent lead. New members can join after they have
-                // a real greeting to answer.
                 let mut group = awake.iter().copied().filter(|c| !involved(c)).take(limit.min(2)).collect::<Vec<_>>();
                 group.extend(awake.iter().copied().filter(|c| involved(c)));
                 (limit, group)

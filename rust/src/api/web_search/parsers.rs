@@ -78,7 +78,6 @@ fn baidu_organic_card(tag: &str) -> bool {
     if class_is(tag, "result") {
         return true;
     }
-    // A decorated card can be a real single article, e.g. a Baike entry.
     class_is(tag, "result-op")
         && extract_attr(tag, "mu")
             .and_then(|link| public_result_url(&link))
@@ -163,8 +162,6 @@ fn parse_serp_cards(
             if source != "baidu" {
                 return None;
             }
-            // Baidu sometimes prints the date followed by a space, with no
-            // separate metadata element or punctuation before the excerpt.
             let (date, _) = snippet.split_once(char::is_whitespace)?;
             date.ends_with('日').then(|| display_date(date)).flatten()
         });
@@ -249,7 +246,6 @@ fn html_tags(html: &str) -> impl Iterator<Item = (usize, &str)> + '_ {
     })
 }
 
-/// Balance nested result containers so excerpts cannot bleed into adjacent cards.
 pub(super) fn element_content<'a>(
     html: &'a str,
     start: usize,
@@ -362,7 +358,6 @@ pub(super) fn publication_date(card: &str, snippet: &str) -> Option<String> {
                 return date;
             }
         }
-        // Bing puts the date before a middle dot in the paragraph itself.
         let (prefix, _) = snippet.split_once(['·', '—', '–'])?;
         display_date(prefix.trim())
     })
@@ -420,7 +415,6 @@ pub(super) fn parse_ddg_lite_html(html: &str, limit: usize) -> Vec<WebSearchHit>
     hits
 }
 
-// The URL wrappers are decoded locally, so lookup doesn't contact trackers.
 pub(super) fn unwrap_search_link(raw: &str) -> String {
     let raw = raw.trim();
     let url = if raw.starts_with("//") {
@@ -452,8 +446,6 @@ pub(super) fn unwrap_search_link(raw: &str) -> String {
 }
 
 fn attribute_value<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    // Walk complete attribute values so text such as title="href='...'" or
-    // data-href cannot be mistaken for the actual href.
     let mut tail = tag.trim_start();
     if tail.starts_with('<') {
         tail = tail.find(char::is_whitespace).map(|i| &tail[i..])?;
@@ -660,8 +652,6 @@ pub(super) fn article_excerpt_bounded(html: &str, max_chars: usize) -> Option<St
     landing_page_excerpt(html, &trimmed, max_chars)
 }
 
-/// Fallback extractor for homepages and landing pages (e.g. rust-lang.org)
-/// whose hero copy uses meta descriptions, headings, short `<p>`, and `<li>`.
 fn landing_page_excerpt(raw_html: &str, cleaned_body: &str, max_chars: usize) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     fn push_unique(parts: &mut Vec<String>, candidate: String) {
@@ -773,7 +763,6 @@ fn remove_non_content(input: &str) -> String {
             continue;
         }
         // Keep paragraph boundaries and the two known excerpt classes. Baidu
-        // embeds hydration JSON in quoted attributes, including literal tags.
         output.push('<');
         output.push_str(tag);
         for class in ["c-abstract", "cosc-summary"] {

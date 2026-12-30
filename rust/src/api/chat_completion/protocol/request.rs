@@ -36,7 +36,6 @@ pub(super) fn anthropic_chat_payload(
 ) -> Value {
     let mut payload = anthropic_payload(model, system, wire, ANTHROPIC_CHAT_TOKENS);
     if let Some(tail) = tail {
-        // Add the volatile tail after applying the normal history cache breakpoint.
         payload["messages"]
             .as_array_mut()
             .expect("messages array")
@@ -221,8 +220,6 @@ fn encode_text_turn(protocol: ApiProtocol, wire_role: &str, content: &str) -> Va
     }
 }
 
-/// Build provider turns from the canonical bubble IR without copying multi-MB base64
-/// payloads into `Value`. Historical turns NEVER inspect `is_current_turn`.
 #[cfg(test)]
 pub(in crate::api::chat_completion) fn build_provider_turns_borrowed<'a>(
     protocol: ApiProtocol,
@@ -292,8 +289,6 @@ pub(super) fn build_provider_window<'a>(
             encoded.push(json!({"role": role, key: parts}));
             continue;
         }
-        // Multi-bubble turn with images (or single bubble + fallback images):
-        // interleave [text, image, text, image], coalescing adjacent text-only bubbles.
         let needs_boundary = needs_bubble_boundary(turn);
         let mut parts: Vec<Value> = Vec::with_capacity(turn.total_image_count() + 2);
         let mut pending_text = String::new();
@@ -370,8 +365,6 @@ fn carry_group_quote_images<'a>(
     retained: &mut [CanonicalTurn<'a>],
     evicted: &'a [ChatTurnInput],
 ) {
-    // Group formatting puts photos on their original bubbles when possible.
-    // Once that bubble leaves the window, use the existing quoted-photo label.
     for photo in evicted
         .iter()
         .filter(|turn| turn.role == "user")
@@ -439,7 +432,6 @@ pub(in crate::api::chat_completion) fn serialize_payload(
 
 use serde::Serialize;
 
-/// Serializes a JSON object while lazily substituting one key's value without cloning.
 struct PatchedMap<'a, F, T> {
     value: &'a Value,
     target_key: &'static str,

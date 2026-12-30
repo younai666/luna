@@ -6,8 +6,6 @@ import 'package:flutter/rendering.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 
-/// Shared scroll fades for the navigation dock and chat composer. Only solid
-/// Liquid Glass pages use the two-pass blur; wallpapers use an alpha mask.
 class LunaSoftScrollEdges extends StatefulWidget {
   const LunaSoftScrollEdges({
     super.key,
@@ -31,18 +29,12 @@ class LunaSoftScrollEdges extends StatefulWidget {
   final Color? _chatCanvas;
   bool get _isChat => _chatCanvas != null;
 
-  /// Distance below `MediaQuery.paddingOf(context).top` where content becomes
-  /// 100% sharp (e.g. `86.0` for the Luna home header).
   final double topCrispOffset;
 
-  /// Height of the bottom floating bar (e.g. `LunaFloatingNavigationDock.barHeight`).
   final double bottomBarHeight;
 
-  /// Distance from screen bottom to the bottom edge of the floating bar
-  /// (including safe bottom padding).
   final double bottomBarMargin;
 
-  /// True when a custom wallpaper image is active behind the scroll view.
   final bool hasWallpaper;
 
   final Widget child;
@@ -163,7 +155,6 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
     return (pass(_hShader!, 1.0, 0.0), pass(_vShader!, 0.0, 1.0));
   }
 
-  // The composer and floating dock intentionally have different clearances.
   _FadeBounds _fadeBounds(
     double h,
     double safeTop,
@@ -472,8 +463,6 @@ class LunaSoftEdgeLayer extends ImageFilterLayer {
   set filter(ui.ImageFilter value) {
     if (identical(value, _filter)) return;
     _filter = value;
-    // Shader filter equality only compares shader identity. An updated filter
-    // snapshots new uniforms and must produce a fresh engine layer.
     engineLayer = null;
     markNeedsAddToScene();
   }

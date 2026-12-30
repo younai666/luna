@@ -756,8 +756,6 @@ class MemoryHistorySyncDto {
   final PlatformInt64 expectedHistoryVersion;
   final bool reset;
   final List<MemoryHistoryMessageDto> messages;
-
-  /// Local minutes for an already indexed prefix, starting at expected_timed_count.
   final int expectedTimedCount;
   final List<int?> localMinutes;
 

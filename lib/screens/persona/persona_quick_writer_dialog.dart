@@ -12,7 +12,6 @@ import 'package:luna/widgets/luna_page_route.dart';
 import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_text_menu.dart';
 
-/// Structured draft returned by the lightweight one-sentence AI drafter.
 typedef PersonaQuickDraftValues = ({
   String description,
   String characterSetting,
@@ -21,9 +20,6 @@ typedef PersonaQuickDraftValues = ({
   String chatStyle,
 });
 
-/// Cohesive full-width card entry for "AI 一句话起草":
-/// - Create / blank mode: calm two-line card right below the identity card.
-/// - Edit mode: discreet single-row card placed at the bottom below `高级与备注`.
 class PersonaQuickDraftBanner extends StatelessWidget {
   const PersonaQuickDraftBanner({
     super.key,
@@ -137,8 +133,6 @@ class PersonaQuickDraftBanner extends StatelessWidget {
   }
 }
 
-/// Mobile-friendly one-sentence AI character drafter with segmented read-only
-/// preview and one-tap apply (never five giant text fields inside a modal).
 class PersonaQuickWriterDialog extends StatefulWidget {
   const PersonaQuickWriterDialog({
     super.key,

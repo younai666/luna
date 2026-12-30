@@ -16,8 +16,6 @@ typedef LunaStickerImportResult = ({
   bool unreadable,
 });
 
-/// The installation-wide catalogue owns its originals and first frames. A send
-/// archives both in chat media before the catalogue can remove either source.
 class LunaStickerLibrary {
   LunaStickerLibrary._(this.scope);
 
@@ -158,7 +156,6 @@ class LunaStickerLibrary {
         try {
           await File(path).delete();
         } on PathNotFoundException {
-          // Deleting a file that is already gone is complete.
         }
       }
     }
@@ -182,7 +179,6 @@ class LunaStickerLibrary {
     ),
   );
 
-  /// Holds the catalogue source until SQLite has archived it in the group.
   Future<T> withMedia<T>(
     rust.StickerDto item,
     Future<T> Function(rust.StickerMediaDto media) use,

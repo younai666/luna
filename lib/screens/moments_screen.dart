@@ -32,8 +32,6 @@ class MomentsScreen extends StatefulWidget {
   State<MomentsScreen> createState() => _MomentsState();
 }
 
-/// Bounded LRU photo cache preserving stable [MemoryImage] identity across
-/// [ListView] scroll-off/remount cycles without repeating FRB/SQLite reads.
 @visibleForTesting
 class MomentPhotoCache {
   MomentPhotoCache({
@@ -103,7 +101,7 @@ enum _Action { write, photo, invite, mute, delete }
 class _MomentsState extends State<MomentsScreen> {
   final _scroll = ScrollController();
   final _posts = <MomentDto>[];
-  final _pending = <int?, bool>{}; // null = new post, true = optimistic like
+  final _pending = <int?, bool>{};
   late final MomentPhotoCache _photoCache = MomentPhotoCache(
     loader: widget.photoLoader,
   );
@@ -157,14 +155,12 @@ class _MomentsState extends State<MomentsScreen> {
       bool more;
       do {
         final page = await momentsBefore(before: cursor);
-        // An editor may have submitted a newer row while this read was in flight.
         if (!mounted || _refreshPending) return;
         rows.addAll(page);
         more = page.length == 30;
         cursor = page.lastOrNull?.id;
       } while (!append && more && rows.length < _posts.length);
       if (!append && _posts.isEmpty && widget.profileReady != null) {
-        // Read in parallel, but never publish a timeline with a placeholder name.
         if (_failed) {
           await LunaUserProfile.load();
         } else {
@@ -181,7 +177,6 @@ class _MomentsState extends State<MomentsScreen> {
     } catch (_) {
       if (!mounted || _refreshPending) return;
       _failed = true;
-      // Never leave newly hidden posts or comments visible after a failed reload.
       if (_visibilityChanged) {
         _posts.clear();
         _photoCache.clear();
@@ -307,8 +302,6 @@ class _MomentsState extends State<MomentsScreen> {
     var saved = draft ?? const MomentDraftDto(body: '');
     Timer? debounce;
     var pending = Future<void>.value();
-    // Serialize updates, including photo replacements. Publishing waits for
-    // the last write so a delayed save cannot resurrect a published draft.
     void flush() {
       debounce?.cancel();
       final next = MomentDraftDto(body: body, photo: attachment);

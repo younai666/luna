@@ -66,8 +66,6 @@ pub(crate) fn cancelled(id: Option<u32>) -> bool {
 pub(crate) fn commit_if_active<T>(id: Option<u32>, commit: impl FnOnce() -> T) -> Option<T> {
     match id {
         Some(id) => {
-            // A SQLite transaction has already prepared its writes. Order the
-            // durable commit and cancellation under the same request lock.
             let tasks = TASKS.lock().unwrap_or_else(|error| error.into_inner());
             tasks.active.contains_key(&id).then(commit)
         }
@@ -75,7 +73,6 @@ pub(crate) fn commit_if_active<T>(id: Option<u32>, commit: impl FnOnce() -> T) -
     }
 }
 
-/// Dropping the selected operation drops the pending HTTP send/response future.
 pub(crate) async fn run<T>(id: Option<u32>, operation: impl Future<Output = T>) -> Option<T> {
     let Some(id) = id else {
         return Some(operation.await);

@@ -12,8 +12,6 @@ import 'package:luna/widgets/luna_icons.dart';
 part 'controls/luna_prism_switch.dart';
 part 'controls/luna_prism_controls.dart';
 
-/// Resolves the localized close label without asserting when a standalone test
-/// omits [prism.UiLocalizations].
 String lunaCloseLabelOf(BuildContext context) =>
     Localizations.of<prism.UiLocalizations>(
       context,
@@ -21,13 +19,6 @@ String lunaCloseLabelOf(BuildContext context) =>
     )?.close ??
     '关闭';
 
-/// Unified dual-material surface for Luna (U1–U4 foundation).
-///
-/// - In `standard` mode (default): renders a zero-shader Material You tonal
-///   surface with `prism_ui`'s continuous superellipse corners and nested
-///   [prism.SurfaceScope] elevation hierarchy. Over custom wallpapers, applies
-///   a crisp, high-legibility translucent tonal fill.
-/// - In `liquid_glass` mode: delegates to Luna's refractive [LiquidGlassCard].
 class LunaSurface extends StatelessWidget {
   const LunaSurface({
     super.key,
@@ -98,7 +89,6 @@ class LunaSurface extends StatelessWidget {
     );
   }
 
-  /// Standard floating tonal fill shared by docks, top pills, islands, and toasts.
   static Color floatingFillOf(
     BuildContext context, {
     bool? overWallpaper,
@@ -163,7 +153,6 @@ class LunaSurface extends StatelessWidget {
         : scheme.surfaceContainerHigh;
   }
 
-  /// Shared dual-material rounded input decoration (zero-shader in `standard`).
   static InputDecoration inputDecoration(
     BuildContext context, {
     EdgeInsetsGeometry contentPadding = const EdgeInsets.symmetric(
@@ -202,8 +191,6 @@ class LunaSurface extends StatelessWidget {
     );
   }
 
-  /// Shared floating dialog/menu card shell (zero-shader tonal [LunaSurface] in
-  /// `standard` mode, frosted [LiquidGlassCard] in `liquid_glass` mode).
   static Widget floatingPanel(
     BuildContext context, {
     Key? key,
@@ -243,8 +230,6 @@ class LunaSurface extends StatelessWidget {
     );
   }
 
-  /// Subtle hairline border applied on floating surfaces when over wallpapers,
-  /// emphasized, or requested on pure-black OLED surfaces for clean separation.
   static BorderSide floatingBorderSideOf(
     BuildContext context, {
     bool? overWallpaper,
@@ -270,7 +255,6 @@ class LunaSurface extends StatelessWidget {
     );
   }
 
-  /// Crisp elevation shadows for floating pills, islands, and docks in standard mode.
   static List<BoxShadow> floatingShadowsOf(
     BuildContext context, {
     bool prominent = false,

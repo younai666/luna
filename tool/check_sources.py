@@ -55,7 +55,6 @@ def strip_dart_comments(text: str) -> str:
     while i < n:
         ch = text[i]
         nxt = text[i + 1] if i + 1 < n else ''
-        # Raw strings r'...' / r"..." / r'''...''' / r"""..."""
         if ch == 'r' and nxt in ("'", '"') and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == '_')):
             triple = text[i + 1:i + 4] in ("'''", '"""')
             quote = text[i + 1:i + 4] if triple else nxt
@@ -87,13 +86,11 @@ def strip_dart_comments(text: str) -> str:
                 out.append(text[i])
                 i += 1
             continue
-        # Line comment
         if ch == '/' and nxt == '/':
             while i < n and text[i] != '\n':
                 out.append(' ')
                 i += 1
             continue
-        # Block comment (supports nesting)
         if ch == '/' and nxt == '*':
             depth = 1
             out.append('  ')

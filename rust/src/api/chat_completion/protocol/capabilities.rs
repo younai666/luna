@@ -97,7 +97,6 @@ static CONTEXT_CAPS: LazyLock<Mutex<ContextCapCache>> = LazyLock::new(Mutex::def
 
 pub(super) fn key(protocol: ApiProtocol, endpoint: &str, model: &str) -> u64 {
     static HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
-    // Retain no raw endpoint paths, model identifiers, or request credentials.
     HASHER.hash_one((protocol as u8, endpoint, model))
 }
 
@@ -356,12 +355,9 @@ fn names_rejected_field(text: &str, field: &str) -> bool {
     })
 }
 
-/// Classify bounded upstream HTTP 400 bodies locally, before display truncation.
-/// Require a supported diagnostic and a named field present in this request.
 pub(super) fn classify(protocol: ApiProtocol, payload: &Value, raw: &str) -> Option<Rejection> {
     let raw = raw.trim().trim_start_matches('\u{feff}').trim_start();
     let Ok(root) = serde_json::from_str::<Value>(raw) else {
-        // A truncated JSON body can include echoed input without its diagnostic.
         if raw.starts_with(['{', '[', '<']) {
             return None;
         }
@@ -387,7 +383,6 @@ pub(super) fn classify(protocol: ApiProtocol, payload: &Value, raw: &str) -> Opt
     if let Some(rejection) = classify_diagnostic(protocol, payload, message, code, param) {
         return Some(rejection);
     }
-    // FastAPI/Pydantic and Gemini may name the field only in validation details.
     for detail in error["detail"].as_array().into_iter().flatten() {
         let field = detail["loc"]
             .as_array()

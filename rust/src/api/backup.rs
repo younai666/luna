@@ -1,5 +1,3 @@
-//! Android SAF moves only the sealed file. Databases are copied with SQLite, not by
-//! copying a live main file and racing its WAL. Restore never opens the live DBs.
 use super::provider_config::{backup_state, storage_dir_clone};
 use crate::memory::{DbResult, Store, SCHEMA_VERSION};
 use ring::{
@@ -35,8 +33,6 @@ const MEDIA: [&str; 5] = [
 ];
 static TRANSFER: Mutex<()> = Mutex::new(());
 
-// Every record has an authenticated ordinal. A sealed empty terminator makes a
-// truncated file invalid even if it ended exactly on a chunk boundary.
 struct Stream {
     key: aead::LessSafeKey,
     index: u64,
@@ -160,7 +156,6 @@ fn export(root: &Path, cache: &Path, password: &str, config: &[u8]) -> DbResult<
         db.busy_timeout(std::time::Duration::from_millis(5000))?;
         db.execute("VACUUM INTO ?1", [target.to_str().ok_or("路径无效")?])?;
         if name == DB[0].0 {
-            // Discard transient jobs and uncommitted dream drafts from the snapshot, never from the live DB.
             let snapshot = Connection::open(&target)?;
             snapshot.execute_batch("PRAGMA secure_delete=ON; DELETE FROM detached_jobs; DELETE FROM background_inbox WHERE consumed=1;")?;
             let has_staging: bool = snapshot.query_row(
@@ -241,8 +236,6 @@ fn media_path(name: &str) -> bool {
             .split_once('/')
             .is_some_and(|(dir, _)| MEDIA.contains(&dir))
 }
-// VACUUM preserves schema objects. Reject foreign triggers, views and virtual
-// tables before the first write, including otherwise valid, re-sealed archives.
 fn executable_schema(db: &Connection) -> DbResult<Vec<String>> {
     let mut stmt=db.prepare("SELECT sql FROM sqlite_schema WHERE type IN ('trigger','view') OR sql LIKE 'CREATE VIRTUAL TABLE %' ORDER BY type,name")?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
@@ -287,8 +280,6 @@ fn check_with_v27_objects(
 ) -> DbResult<Connection> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let actual = db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
-    // Only additive tables/indexes since v22 (plus v27 chat_raw_fts objects).
-    // Still check every trigger, view and virtual table strictly before migrating.
     let upgrade = matches!((actual, version), (22..=26, SCHEMA_VERSION));
     if actual != version && !upgrade {
         return Err("备份数据库版本不兼容".into());
@@ -312,8 +303,6 @@ fn check_with_v27_objects(
         return Err("备份完整性校验失败".into());
     }
     if upgrade {
-        // Never migrate a live DB or an unchecked snapshot. Re-open and check
-        // the staged copy after running the normal transactional migration.
         drop(db);
         let directory = path.parent().ok_or("备份路径无效")?;
         drop(Store::at(directory)?);
@@ -328,8 +317,6 @@ fn check_with_v27_objects(
     }
     Ok(db)
 }
-// Check references against the staged archive, never the running install.
-// Missing media should not block recovery of the remaining conversation.
 struct RestoreMedia {
     stage: PathBuf,
     from: String,
@@ -373,7 +360,6 @@ impl RestoreMedia {
                 Value::Object(map) => {
                     for (name, v) in map {
                         if name == "voicePath" {
-                            // Unlike photos, clip references are relative to the app root.
                             if let Value::String(path) = v {
                                 media.check(path)?;
                             }
@@ -548,7 +534,6 @@ fn restore(root: &Path, cache: &Path, password: &str) -> DbResult<String> {
         UPDATE stickers SET file_path=relocate_path(file_path),thumb_path=relocate_path(thumb_path);")?;
     drop(memory);
     drop(chat);
-    // Nothing is installed until Android receives a separate confirmation.
     fs::rename(&stage.0, prepared)?;
     let warning = if media.missing.load(Ordering::Relaxed) {
         "\n部分媒体文件缺失，无法随备份恢复。"
@@ -760,7 +745,6 @@ mod tests {
         let db = Connection::open(root.join(DB[0].0))?;
         let (state, _) = backup_state(Some(br#"{"character_cards":[{}]}"#))?;
 
-        // Export strips dream_staging rows from snapshot while leaving live DB untouched.
         db.execute(
             "INSERT INTO dream_staging(run_id,card_id,base_revision,base_epoch,payload_json,created_at_ms)
              VALUES('r1','luna',1,1,'{\"secret\":true}',100)",
@@ -776,7 +760,6 @@ mod tests {
             db.query_row("SELECT count(*) FROM dream_staging", [], |r| r.get(0))?;
         assert_eq!(live_staging, 1);
 
-        // Downgrade DB to exact v26 executable schema and verify backup restore migrates to v27.
         drop_v27_for_test(&db)?;
         db.execute_batch("PRAGMA user_version=26;")?;
         export(&root, &cache, "test password", &state)?;

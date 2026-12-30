@@ -1,7 +1,3 @@
-//! Live trends & hot lists distilled from `muse-xkit`:
-//! - X trends: `trends24.in` -> `tweets24.com` (worldwide, 3h freshness gate) -> `getdaytrends.com`
-//! - Chinese hot lists: `newsnow.busiyi.world` (+ official Bilibili `popular` fallback)
-//! - Tech boards: V2EX `hot.json` and Hacker News `front_page`
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -180,7 +176,6 @@ async fn fetch_x_trends(
     if best.len() >= limit || Instant::now() >= deadline {
         return best;
     }
-    // tweets24.com country pages lag by days; use strictly for worldwide with a 3h freshness gate.
     if region.is_none()
         && let Ok((200, _, html)) =
             fetch_fixed_get("https://tweets24.com/", &headers, deadline, MAX_SEARCH_BODY_BYTES, true).await

@@ -22,8 +22,6 @@ import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_soft_scroll_edges.dart';
 import 'package:luna/widgets/luna_surface.dart';
 
-/// Formats a message timestamp into a concise WeChat-style list label:
-/// `凌晨H:mm` / `HH:mm` for today, `昨天`, `周一`..`周日`, `M月d日`, or `yyyy/M/d`.
 String formatLunaChatListTime(int? sentAtMs, {DateTime? now}) {
   if (sentAtMs == null || sentAtMs <= 0) return '';
   final DateTime time = DateTime.fromMillisecondsSinceEpoch(sentAtMs);
@@ -59,7 +57,6 @@ String formatLunaChatListTime(int? sentAtMs, {DateTime? now}) {
   return '${time.year}/${time.month}/${time.day}';
 }
 
-/// Summary row view-model for a single character on the `Luna` messages tab.
 @immutable
 class LunaRoleListEntry {
   const LunaRoleListEntry({
@@ -100,7 +97,6 @@ typedef _ChatListRow = ({
   void Function(BuildContext context, Offset globalPosition) onLongPress,
 });
 
-/// Tab 1 (`Luna`): chats ordered by pin status, unread status, and recency.
 class LunaChatListScreen extends StatefulWidget {
   const LunaChatListScreen({
     super.key,
@@ -352,7 +348,6 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
     }
 
     groupRows.sort(compare);
-    // Preserve private chat tie-breakers while inserting group threads by age.
     final rows = <_ChatListRow>[];
     var nextGroup = 0;
     for (final role in roleRows) {
@@ -538,8 +533,6 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
             return Stack(
               fit: StackFit.expand,
               children: <Widget>[
-                // Scrollable WeChat-style character message list with
-                // chat-identical GPU progressive top/bottom blur & fade
                 Positioned.fill(
                   child: LunaSoftScrollEdges(
                     topCrispOffset: 108.0,
@@ -610,7 +603,6 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
                   ),
                 ),
 
-                // Top bar: right `+` morphing popup trigger
                 Positioned(
                   right: 16.0 + safe.right,
                   top: safe.top + 10.0,
@@ -658,7 +650,6 @@ class _LunaChatListRow extends StatefulWidget {
   State<_LunaChatListRow> createState() => _LunaChatListRowState();
 }
 
-/// Shared circular top-bar action button matching the home tab `+` trigger.
 class LunaTopBarCircleButton extends StatefulWidget {
   const LunaTopBarCircleButton({
     super.key,

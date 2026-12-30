@@ -1,4 +1,3 @@
-//! Public research indexes. Accept publication identifiers, not arbitrary links.
 use super::{
     clean_snippet, fetch_bounded_text, FailureKind, Instant, SearchEngine, WebSearchHit, APP_UA,
 };
@@ -11,8 +10,6 @@ pub(super) fn life_science_terms(query: &str) -> Option<String> {
     {
         return None;
     }
-    // Do not drop additional Chinese constraints when an English index would
-    // only receive the gene symbol and return unrelated studies.
     if query
         .split_whitespace()
         .filter(|word| {

@@ -1,7 +1,3 @@
--- Schema v27: lossless DM raw FTS5 projection, materialized is_current index
--- (maintained by narrow O(1) triggers scoped to (card_id, topic, subject)),
--- and Dream Wiki / CoW staging tables. ALTER TABLE statements run idempotently
--- in migration.rs so both fresh and upgraded DBs converge to the exact same DDL.
 
 CREATE VIRTUAL TABLE IF NOT EXISTS chat_raw_fts USING fts5(
     raw_terms,

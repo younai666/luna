@@ -1,4 +1,3 @@
-//! Public Luna release discovery and resumable, integrity-checked APK transfer.
 use ring::digest::{Context, Digest, SHA256};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -56,7 +55,6 @@ struct Asset {
     name: String,
     size: u64,
     digest: Option<String>,
-    // Older on-disk metadata predates this field.
     state: Option<String>,
 }
 
@@ -268,16 +266,12 @@ fn refresh_releases(
     freshness: u64,
 ) -> Result<Vec<Release>, &'static str> {
     let mut cache = read_cache(cache_path);
-    // A successful check can return an empty release list. A cooldown recorded
-    // before the first successful check leaves checked_at at zero.
     let has_cached_result = cache.checked_at != 0;
     let age = now.saturating_sub(cache.checked_at);
     if has_cached_result && age < freshness {
         return Ok(cache.releases);
     }
     if cache.retry_at > now {
-        // A known result is acceptable for the automatic freshness window.
-        // Outside that window, do not announce that the user is up to date.
         return if has_cached_result && age < AUTO_FRESHNESS {
             Ok(cache.releases)
         } else {
@@ -361,7 +355,6 @@ fn refresh_releases(
     }
     cache.checked_at = now;
     cache.retry_at = 0;
-    // The fresh response remains usable even if the optional cache cannot be written.
     let _ = write_cache(cache_path, &cache);
     Ok(cache.releases)
 }
@@ -678,7 +671,6 @@ fn download(
     let part = folder.join(format!("{}.part", release.apk_name));
     let ready = folder.join(&release.apk_name);
     // Keep the current partial and verified APK separate. A later version never
-    // replaces the pathname already handed to Android's installer.
     for entry in fs::read_dir(folder).map_err(|_| Storage)? {
         let entry = entry.map_err(|_| Storage)?;
         let path = entry.path();
@@ -725,8 +717,6 @@ fn download_verified(
         fs::remove_file(part).map_err(|_| Storage)?;
         offset = 0;
     }
-    // A bad range or stale prefix can only be recovered with a fresh transfer.
-    // Network failures and explicit pauses keep the partial for the next attempt.
     if let Err(error) = fill_and_verify(http, url, part, offset, size, expected) {
         if !matches!(error, Integrity) {
             return Err(error);

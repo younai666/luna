@@ -1,15 +1,14 @@
 import 'package:flutter/material.dart';
 
-/// Fast check before building rich spans so plain messages stay on raw [Text].
 bool hasLunaMarkdownSyntax(String text) {
   if (text.length < 3) return false;
   bool hasCandidate = false;
   for (int i = 0; i < text.length; i++) {
     final int code = text.codeUnitAt(i);
-    if (code == 0x60 /* ` */ ||
-        code == 0x2A /* * */ ||
-        code == 0x5F /* _ */ ||
-        code == 0x7E /* ~ */) {
+    if (code == 0x60  ||
+        code == 0x2A  ||
+        code == 0x5F  ||
+        code == 0x7E ) {
       hasCandidate = true;
       break;
     }
@@ -18,12 +17,6 @@ bool hasLunaMarkdownSyntax(String text) {
   return _parseMarkdown(text).hasFormatting;
 }
 
-/// Renders lightweight inline chat Markdown (`**bold**`, `__bold__`, `*italic*`,
-/// `~~strike~~`, `` `code` ``, and fenced ```` ```code``` ```` blocks) without
-/// mutating the underlying message text or risking backtracking regexes.
-///
-/// Unclosed delimiters and math expressions such as `2 * 3 = 6` remain literal.
-/// Optional [mentionRanges] highlight group `@mentions` on original offsets.
 List<InlineSpan> buildLunaMarkdownSpans({
   required String text,
   required TextStyle baseStyle,
@@ -171,7 +164,6 @@ _ParsedMarkdown _parseMarkdown(String text) {
   while (i < text.length) {
     final int code = text.codeUnitAt(i);
 
-    // Fenced code block: ```...```
     if (code == 0x60 && text.startsWith('```', i)) {
       final int contentStart = i + 3;
       final int close = text.indexOf('```', contentStart);
@@ -206,7 +198,6 @@ _ParsedMarkdown _parseMarkdown(String text) {
       }
     }
 
-    // Inline code: `...` (single line)
     if (code == 0x60) {
       final int close = text.indexOf('`', i + 1);
       if (close > i + 1) {
@@ -229,7 +220,6 @@ _ParsedMarkdown _parseMarkdown(String text) {
       }
     }
 
-    // Bold: **...** or __...__
     if ((code == 0x2A && text.startsWith('**', i)) ||
         (code == 0x5F && text.startsWith('__', i))) {
       final String marker = text.substring(i, i + 2);
@@ -257,7 +247,6 @@ _ParsedMarkdown _parseMarkdown(String text) {
       }
     }
 
-    // Strikethrough: ~~...~~
     if (code == 0x7E && text.startsWith('~~', i)) {
       final int innerStart = i + 2;
       if (innerStart < text.length && !_isWhitespace(text.codeUnitAt(innerStart))) {
@@ -283,7 +272,6 @@ _ParsedMarkdown _parseMarkdown(String text) {
       }
     }
 
-    // Italic: *...* (avoid math like `2 * 3 = 6`)
     if (code == 0x2A && !text.startsWith('**', i)) {
       final int innerStart = i + 1;
       final bool precededBySpaceOrStart =

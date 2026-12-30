@@ -8,8 +8,6 @@ class _LunaReplySession {
   final LunaTypingRhythm inboxTyping;
   final queue = <_LunaReplyTurn>[];
   final inboxQueue = <_LunaReplyTurn>[];
-  // Reading a merged send may overlap a native notification, but only one
-  // turn may own previews and deliver bubbles for this conversation.
   _LunaReplyTurn? current;
   _LunaReplyTurn? get active => current?.fromInbox == false ? current : null;
   _LunaReplyTurn? get activeInbox =>
@@ -58,7 +56,6 @@ class _LunaReplyTurn {
   String? checkinDelivery;
   bool sustain = false;
   String? systemPromptOverride;
-  // Short followups have no user bubble to own a durable pending reply.
   // Keep their draft here until each bubble is actually delivered.
   List<LunaChatMessage> pendingBubbles = const [];
   bool stopAfterBubble = false;
@@ -164,8 +161,6 @@ extension _LunaReplyQueue on LunaChatEngine {
     String? previousGroup;
     String? feedbackMessageId;
     String? previousAiStickerId;
-    // Only the immediately preceding reply can earn feedback. A later
-    // unrelated conversation about likes or dislikes cannot affect its image.
     for (final message
         in turn.followup == null
             ? history.reversed
@@ -206,8 +201,6 @@ extension _LunaReplyQueue on LunaChatEngine {
         if (message.hasReaction) consecutiveReactions++;
         countReactions = message.hasReaction && consecutiveReactions < 2;
       }
-      // Rust's maximum recall cooldown is 18 user turns. Earlier history
-      // cannot change eligibility, even in a conversation with no recalls.
       if ((lastRecall != null || turnsSinceRecall >= 18) && !countReactions) {
         break;
       }
@@ -326,7 +319,6 @@ extension _LunaReplyQueue on LunaChatEngine {
     final incoming = session.inboxQueue.isNotEmpty;
     if (session.current != null) {
       if (incoming && session.current!.followup != null) {
-        // Finishing the optional continuation re-enters this method.
         _invalidateFollowupView(session.cardId);
       }
       return;
@@ -440,13 +432,11 @@ extension _LunaReplyQueue on LunaChatEngine {
     final completed = <LunaChatMessage>[];
     var delivered = turn.deliveredAny;
     for (final message in current) {
-      // A native result may already have been acknowledged after staging.
       // Keep its schedule intact for recovery rather than exposing or losing it.
       if (message.replyTurnId != turn.id ||
           (failure != null && turn.stagedFromInbox)) {
         completed.add(message);
       } else if (!message.replyDeferred) {
-        // A failed or interrupted turn must never expose an undelivered draft.
         delivered |= !message.isUser;
         completed.add(
           failure != null && message.isUser
@@ -528,8 +518,6 @@ extension _LunaReplyQueue on LunaChatEngine {
         LunaEvent.backgroundFailed,
       );
       if (retainedBubble != null) {
-        // The shortened schedule is already in chat history after this write.
-        // Consuming the old inbox copy prevents worker recovery replaying it.
         runLunaDetached(
           _ackInboxAfterSave([event], saved).then((acked) {
             if (acked) turn.inboxEventId = null;

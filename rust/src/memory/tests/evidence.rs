@@ -113,7 +113,6 @@ fn exact_correction_retires_the_old_name_without_trusting_a_paraphrase() {
     let bad = plan.input().validate(&json!({"entries":[update]}).to_string()).unwrap();
     assert!(bad.notes.is_empty());
     update["new_value"] = json!(change);
-    // The observed provider response omitted phase entirely.
     update.as_object_mut().unwrap().remove("phase");
     let unmarked = plan.input().validate(&json!({"entries":[update]}).to_string()).unwrap();
     assert_eq!(unmarked.notes[0].text, change);
@@ -171,7 +170,6 @@ fn natural_updates_select_old_evidence_beyond_the_recent_window() {
     let input = plan.input();
     let raw = input.call().unwrap().data.to_string();
     assert!(!raw.contains("买张书桌") && raw.contains("大阪"));
-    // Model selected the neighbouring sentence, but quoted the new value correctly.
     let replacement = json!({"kind":"fact","user":"u3.2","text":"搬到大阪做独立开发。","topic":"工作地点","new_value":"大阪","replaces":old,"importance":4});
     batch(&store, &plan, json!([replacement]), json!([]));
     let entries = store.vault(CARD, "月", TODAY).unwrap().entries;
@@ -221,7 +219,6 @@ fn grounded_events_associations_and_implicit_pairs() {
         .iter()
         .any(|v| v.contains("美式") && !v.contains("咖啡因")));
     assert!(first.iter().any(|v| v.contains("手抖")));
-    // Moving briefly to a different subject does not re-enable the first one.
     assert!(store.allow_association(CARD, 0, "见面"));
     assert!(!recall().iter().any(|v| v.contains("手抖")));
     let ctx = store

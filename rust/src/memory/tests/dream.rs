@@ -43,11 +43,8 @@ fn sleep_window_uses_local_card_time_but_does_not_change_presence() {
     assert!(crate::living_timeline::load_live_state(&store, CARD)
         .unwrap()
         .is_none());
-    // Manual impression protects the impression text itself, without deadlocking
-    // consolidation of pending notes/topics under the 24h adaptive throttle.
     store.set_impression(CARD, "手写印象", 300).unwrap();
     assert_eq!(delay("夜班", 0), Some(495 * minute));
-    // Once a dream ran within the last 24h, automatic delay throttles cleanly.
     store
         .write_with(|db| {
             db.execute(

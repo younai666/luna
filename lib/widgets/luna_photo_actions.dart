@@ -81,7 +81,6 @@ class _LunaPhotoActionsState extends State<LunaPhotoActions> {
 
   @override
   void dispose() {
-    // Remove a menu's back entry if a feed item leaves the widget tree.
     final entry = _history;
     if (entry != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => entry.remove());

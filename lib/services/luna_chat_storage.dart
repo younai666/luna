@@ -24,7 +24,6 @@ part 'luna_private_chat_storage.dart';
 
 typedef LunaGroupListPreference = ({bool pinned, String? readThrough});
 
-/// Single-chat metadata and the message lists needed for legacy consolidation.
 @immutable
 class LunaChatHistorySnapshot {
   const LunaChatHistorySnapshot({
@@ -48,8 +47,6 @@ class LunaChatHistorySnapshot {
   bool get isEmpty => conversations.isEmpty && messagesByConversation.isEmpty;
 }
 
-/// Outcome of consolidating legacy multi-conversation snapshots into a single
-/// continuous conversation stream per character card.
 @immutable
 class LunaChatMergeResult {
   const LunaChatMergeResult({
@@ -62,19 +59,10 @@ class LunaChatMergeResult {
   final LunaChatHistorySnapshot snapshot;
   final bool changed;
 
-  /// Maps each newly merged target conversation ID to the legacy conversation
-  /// IDs that were folded into it (oldest to newest).
   final Map<String, List<String>> mergedSourceIdsByTarget;
   final Map<String, Map<String, String>> remappedMessageIdsBySource;
 }
 
-/// Atomic permanent on-disk persistence for Luna's conversation history and
-/// conversation-owned photo/GIF attachments.
-///
-/// - Rust SQLite owns private conversations and messages.
-/// - Group snapshots retain their independent file format.
-/// - Photos/GIFs are copied from Android's evictable cache into per-conversation
-///   storage. Deleting a conversation removes its permanent media directory.
 class LunaChatStorage {
   const LunaChatStorage._();
 
@@ -99,8 +87,6 @@ class LunaChatStorage {
   static Future<void>? _mediaOperations;
   static final _groupOperations = <String, Future<void>>{};
 
-  /// Test-only storage root override so unit/widget tests can verify real
-  /// disk roundtrip persistence & deletion cleanly in a temporary directory.
   @visibleForTesting
   static String? storageDirOverride;
 
@@ -169,8 +155,6 @@ class LunaChatStorage {
   static Directory _avatarsDir(String storageDir) =>
       Directory('$storageDir${Platform.pathSeparator}$_avatarsSubdir');
 
-  /// Persists a user-picked avatar image into app-private permanent storage
-  /// under `<filesDir>/luna_avatars/`.
   static Future<String> persistCharacterAvatar({
     required String cardId,
     required String sourcePath,
@@ -187,8 +171,6 @@ class LunaChatStorage {
     return copy.path;
   });
 
-  /// Safely deletes a previously persisted avatar only if it lives inside
-  /// Luna's private `luna_avatars/` directory.
   static Future<void> deleteCharacterAvatar(String path) {
     final clean = path.trim();
     if (clean.isEmpty) return Future<void>.value();
@@ -208,13 +190,9 @@ class LunaChatStorage {
         await target.delete();
       }
     } on FileSystemException {
-      // Ignore already-evicted or missing files.
     }
   }
 
-  /// Merges legacy multi-conversation histories so every character card owns at
-  /// most one continuous conversation thread, preserving chronological order,
-  /// media references, reply quotes, recall records, reactions, and pins.
   static LunaChatMergeResult consolidateByCharacterCard(
     LunaChatHistorySnapshot snapshot, {
     required String defaultCardId,
@@ -333,7 +311,6 @@ class LunaChatStorage {
         final sa = convOrderSeq(a.conv.id);
         final sb = convOrderSeq(b.conv.id);
         if (sa != sb) return sa.compareTo(sb);
-        // Newer conversations were inserted at index 0, so reverse original order.
         return b.origIndex.compareTo(a.origIndex);
       });
 
@@ -477,8 +454,6 @@ class LunaChatStorage {
     );
   }
 
-  /// Promotes any photo/GIF currently living in volatile cache into permanent
-  /// conversation-scoped storage under `<filesDir>/luna_chat_media/<convId>/`.
   static Future<List<LunaPickedPhoto>> persistConversationPhotos({
     required String conversationId,
     required List<LunaPickedPhoto> photos,
@@ -538,7 +513,6 @@ class LunaChatStorage {
         try {
           await temporary.delete();
         } on PathNotFoundException {
-          // The copy can fail before creating its target.
         }
         rethrow;
       }
@@ -557,7 +531,6 @@ class LunaChatStorage {
       if (identical(_mediaOperations, tail)) _mediaOperations = null;
     }
 
-    // The caller receives the operation's error, and the queue can continue.
     tail = result.then<void>(
       (_) => release(),
       onError: (Object _, StackTrace _) => release(),
@@ -618,7 +591,6 @@ class LunaChatStorage {
         }
       });
 
-  /// Copies local photos into the same group-owned directory as Rust stickers.
   static Future<List<LunaPickedPhoto>> persistGroupPhotos(
     String groupId,
     List<LunaPickedPhoto> photos, {
@@ -651,14 +623,11 @@ class LunaChatStorage {
     return saved;
   }
 
-  /// A commit can survive a process stop before the mirrored feed is written.
   static Future<List<LunaPickedPhoto>> loadGroupPhotos(
     String groupId,
     String messageId,
   ) async {
     _requireGroupId(groupId);
-    // Only G2 clients create message-owned photo directories. Older rows use
-    // the previous snapshot and have no independent photo manifest.
     if (!_groupIdSegment.hasMatch(messageId)) return const [];
     final root = await _resolveStorageDir();
     if (root == null) return const [];
@@ -686,8 +655,6 @@ class LunaChatStorage {
     if (root == null) return {};
     final directory = Directory('$root/$_groupMediaSubdir/$groupId');
     if (!await directory.exists()) return {};
-    // Enumerate the media directory off the UI isolate instead of one
-    // platform round trip for every archived photo or sticker.
     return Isolate.run(() {
       final voices = <String, String>{};
       for (final entry in directory.listSync(followLinks: false)) {
@@ -716,7 +683,6 @@ class LunaChatStorage {
     try {
       await Directory(path).delete(recursive: true);
     } on PathNotFoundException {
-      // The source copy can fail before the directory is created.
     }
   }
 
@@ -793,7 +759,6 @@ class LunaChatStorage {
         try {
           await file.delete();
         } on PathNotFoundException {
-          // A failed copy may leave no file at its destination.
         } on FileSystemException {
           LunaDiagnostics.record(LunaEvent.storageFailed);
         }
@@ -809,14 +774,12 @@ class LunaChatStorage {
         return read();
       }, debugName: debugName);
 
-  /// Loads the local message snapshot for a SQLite-owned group.
   static Future<List<LunaChatMessage>> loadGroupMessages(String groupId) =>
       _withGroupHistory(
         groupId,
         (path) => _runHistoryIo(() => _readGroupMessages(path)),
       );
 
-  /// Replaces a group's local message snapshot in its own commit.
   static Future<void> saveGroupMessages(
     String groupId,
     List<LunaChatMessage> messages,
@@ -828,14 +791,12 @@ class LunaChatStorage {
     );
   }
 
-  /// Clears the Flutter snapshot. Rust owns group metadata and archived media.
   static Future<void> clearGroupMessages(String groupId) =>
       _withGroupHistory(groupId, (path) async {
         for (final file in [File('$path.tmp'), File(path)]) {
           try {
             await file.delete();
           } on PathNotFoundException {
-            // Clearing an already absent snapshot is idempotent.
           }
         }
       });
@@ -911,7 +872,6 @@ class LunaChatStorage {
       try {
         temporary.deleteSync();
       } on PathNotFoundException {
-        // The write can fail before creating its target.
       } on FileSystemException {
         LunaDiagnostics.record(LunaEvent.storageFailed);
       }
@@ -919,7 +879,6 @@ class LunaChatStorage {
     }
   }
 
-  /// History rows eligible for the memory index, in their original order.
   static List<LunaChatMessage> messagesForMemory(
     List<LunaChatMessage> history,
   ) => history
@@ -961,9 +920,6 @@ class LunaChatStorage {
           ? Future.value(true)
           : _writer = LunaPrivateChatStorage._drainCommits());
 
-  /// Completely deletes all persisted media files belonging to a deleted
-  /// conversation (both permanent `luna_chat_media/<convId>/` directory and
-  /// any unpromoted cached attachments explicitly referenced by its messages).
   static Future<void> deleteConversationMedia(
     String conversationId, {
     List<LunaChatMessage> deletedMessages = const <LunaChatMessage>[],
@@ -993,8 +949,6 @@ class LunaChatStorage {
       for (final message in deletedMessages) ...message.photos,
     ]);
 
-    // Also delete any remaining files inside luna_chat_media/ referenced by
-    // deletedMessages (for instance photos retained from earlier migrations).
     final Directory mediaRoot = Directory(
       '$storageDir${Platform.pathSeparator}$_mediaSubdir',
     );
@@ -1021,15 +975,12 @@ class LunaChatStorage {
               await file.delete();
             }
           } on FileSystemException {
-            // Ignore already-deleted files.
           }
         }
       } on FileSystemException {
-        // Ignore if media root cannot be resolved.
       }
     }
 
-    // The Android picker stores its temporary copies directly in cache/picked_photos.
     final String separator = Platform.pathSeparator;
     final Directory cacheDir = Directory(
       '${Directory(storageDir).parent.path}${separator}cache${separator}picked_photos',
@@ -1050,13 +1001,11 @@ class LunaChatStorage {
             await file.delete();
           }
         } on FileSystemException {
-          // A cached photo may already have been evicted by Android.
         }
       }
     }
   }
 
-  // Let the encoder walk the immutable lists and create one record at a time.
   static Object _encodeHistoryValue(Object? value) => switch (value) {
     LunaChatMessage m => {
       'id': m.id,

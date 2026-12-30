@@ -123,7 +123,6 @@ class LunaGroupMentionController extends TextEditingController {
   ) {
     final oldText = before.text;
     final newText = after.text;
-    // Prefer the caret's edit location when an adjacent run has identical text.
     if (before.selection.isValid &&
         after.selection.isValid &&
         after.selection.isCollapsed) {

@@ -1,12 +1,3 @@
-//! Additional randomized property tests completing `BUG-R*` and `INV-R*` coverage:
-//! - `BUG-R04`: Benign JSON lines disjoint from control keys survive `sanitize_assistant_history_content`
-//! - `BUG-R05`: `assistant_recall_history_text` single-line guarantee & display parity
-//! - `BUG-R06`: Fake media placeholders stripped outside fences & preserved inside fences
-//! - `BUG-R09`: Legacy `[[RECALL:...]]` tags completely erased from visible text
-//! - `BUG-R12` / `BUG-R13`: `segmentation::local_bubbles` conservation & code-fence atomicity
-//! - `BUG-R15` / `INV-R08`: `learned_expressions` DM/group scope isolation & `seen_count >= 2` gate
-//! - `BUG-R34` / `INV-R14`: `CHAT_SEPARATOR_GAP == 20 min` exact boundary
-//! - `BUG-R44` / `INV-R28`: `redact_secret` strips all occurrences & `normalize_and_validate_endpoint` idempotence
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,7 +37,6 @@ impl Drop for TempDir {
     }
 }
 
-/// BUG-R04: Valid JSON objects without runtime control keys survive `sanitize_assistant_history_content`.
 #[test]
 fn prop_benign_json_preserved() {
     let keys = ["name", "city", "count", "score", "status", "color", "title"];
@@ -75,8 +65,6 @@ fn prop_benign_json_preserved() {
     );
 }
 
-/// BUG-R05: `assistant_recall_history_text` is always single-line when non-empty,
-/// and `assistant_display_text` equals `clean_assistant_display`.
 #[test]
 fn prop_recall_history_single_line_and_display_parity() {
     check(
@@ -109,8 +97,6 @@ fn prop_recall_history_single_line_and_display_parity() {
     );
 }
 
-/// BUG-R06: Fake media placeholders outside fences are stripped (bare `[图片]`/`【图片】`
-/// on standalone lines; described/phrase placeholders inline); ordinary text remains.
 #[test]
 fn prop_fake_media_placeholders_stripped() {
     let inline_placeholders = [
@@ -153,7 +139,6 @@ fn prop_fake_media_placeholders_stripped() {
                     return fail(format!("standalone fake media placeholder leaked: in={input:?}, out={out:?}"));
                 }
             } else if !out.contains(ph) {
-                // Under Decision #8, mid-sentence bracketed phrases are preserved as normal prose.
                 return fail(format!("mid-sentence bracketed phrase stripped: in={input:?}, out={out:?}"));
             }
             if !out.contains(before) || !out.contains(after) {
@@ -164,7 +149,6 @@ fn prop_fake_media_placeholders_stripped() {
     );
 }
 
-/// BUG-R09: Legacy `[[RECALL:...]]` tags are always completely erased from visible text.
 #[test]
 fn prop_legacy_recall_tags_stripped() {
     let tags = [
@@ -196,8 +180,6 @@ fn prop_legacy_recall_tags_stripped() {
     );
 }
 
-/// BUG-R12 / BUG-R13 / INV-R21: `segmentation::local_bubbles` never emits empty bubbles,
-/// preserves all non-whitespace content characters, and keeps fenced code blocks intact.
 #[test]
 fn prop_local_bubbles_conservation_and_fence_atomicity() {
     let clauses = [
@@ -236,7 +218,6 @@ fn prop_local_bubbles_conservation_and_fence_atomicity() {
                 && !bubbles.iter().any(|b| b.contains("```rust") && b.contains("```")) {
                     return fail(format!("fenced code block split or dropped: {bubbles:?}"));
                 }
-            // Strip whitespace and trailing sentence commas/periods (clean_end trims single trailing `,`/`。`/`.`).
             let norm = |s: &str| -> String {
                 s.chars()
                     .filter(|c| !c.is_whitespace() && !matches!(c, '，' | ',' | '。' | '.'))
@@ -254,8 +235,6 @@ fn prop_local_bubbles_conservation_and_fence_atomicity() {
     );
 }
 
-/// BUG-R15 / INV-R08: `learned_expressions` isolates `dm` vs `group` scopes strictly
-/// and requires `seen_count >= 2` before surfacing.
 #[test]
 fn prop_learned_expressions_scope_and_activation_gate() {
     let dir = TempDir::new("expr-iso");
@@ -315,13 +294,11 @@ fn prop_learned_expressions_scope_and_activation_gate() {
     );
 }
 
-/// BUG-R34 / INV-R14: `CHAT_SEPARATOR_GAP` is pinned to exactly 20 minutes.
 #[test]
 fn prop_chat_separator_gap_exact() {
     assert_eq!(CHAT_SEPARATOR_GAP.as_secs(), 20 * 60);
 }
 
-/// BUG-R44 / INV-R28: `redact_secret` eliminates every occurrence of any non-empty secret.
 #[test]
 fn prop_redact_secret_total_removal() {
     check(
@@ -345,7 +322,6 @@ fn prop_redact_secret_total_removal() {
     );
 }
 
-/// BUG-R39 / INV-R26: `normalize_and_validate_endpoint` is idempotent on valid normalized base URLs.
 #[test]
 fn prop_endpoint_normalization_idempotent() {
     let hosts = [

@@ -42,7 +42,6 @@ fn canonical(ch: char) -> char {
 }
 
 fn safe_boundary(left: char, right: char) -> bool {
-    // Protect words, decimals, combining marks, and common multi-scalar emoji.
     let joins_word = left.is_ascii_alphanumeric() && right.is_ascii_alphanumeric();
     let joins_marks = matches!(
         right as u32,
@@ -61,8 +60,6 @@ fn safe_boundary(left: char, right: char) -> bool {
         )
 }
 
-/// Reconstruct the output from the original UTF-8 slices. No proposed cut
-/// is a successful empty edit, distinct from an invalid or missing response.
 fn map_parts(sources: &[&str], raw: &str) -> Option<Vec<Vec<String>>> {
     let raw = strip_thinking_blocks(raw);
     let text = raw.trim();
@@ -172,7 +169,6 @@ impl ReplyPlan {
             }
         }
         // Keep the author's rhythm when the reply already has several
-        // bubbles and none of them reaches the long-bubble threshold.
         let groups = [&self.before, &self.after];
         let already_paced = !self.has_image && self.before.len() > 1;
         let mut remaining = MAX_INPUT_CHARS;
@@ -212,7 +208,6 @@ impl ReplyPlan {
             return;
         };
 
-        // Replace from the end so candidate locations refer to the original list throughout.
         for ((group, i), parts) in indices.into_iter().zip(parts).rev() {
             let segments = if group == 0 {
                 &mut self.before

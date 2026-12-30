@@ -1,13 +1,3 @@
-// Submodule index for live chat completion (private DM & shared wire layer):
-// - dm_reply: DM reply orchestration (`complete_chat_internal`, `private_timeline`)
-// - group: group chat provider queue, directive drafts, and pacing
-// - call: voice-call chat bridge and streaming flag
-// - routing: native tool loop, `<tool_call>` recovery, and legacy text fallback
-// - protocol: OpenAI / Anthropic / Gemini wire clients, caching, and capability downgrades
-// - search_grounding: explicit search planning, directive parsing, and tool privacy auth
-// - message_flow: canonical bubble IR normalization and mixed-tail detection
-// - directives / turn_context / window: silent tags, Depth-0 context JSON, token window
-// - segmentation / openai_stream / recall / ai_reply_quote / reply_quote / typo
 use std::future::Future;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
@@ -56,7 +46,6 @@ mod protocol;
 mod recall;
 mod reply_quote;
 mod search_grounding;
-// Internal delivery types are outside the public Flutter bridge.
 #[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
 pub(crate) mod segmentation;
 mod window;
@@ -82,7 +71,6 @@ pub(crate) fn sanitize_assistant_history_content(raw: &str) -> String {
     directives::sanitize_assistant_history_content(raw)
 }
 
-/// Cleans AI text read from a pre-existing local conversation snapshot.
 #[flutter_rust_bridge::frb(sync)]
 pub fn assistant_display_text(raw: String) -> String {
     clean_assistant_display(&raw)
@@ -92,7 +80,6 @@ pub(crate) fn clean_assistant_display(raw: &str) -> String {
     parse_model_reply(raw).transcript()
 }
 
-/// Formats a previously retracted assistant bubble for the model's history.
 #[cfg(test)]
 pub(crate) fn assistant_recall_history_text(raw: String) -> String {
     let clean = clean_assistant_display(&raw);
@@ -111,9 +98,7 @@ pub(crate) use routing::{GROUP_WEB_SEARCH_GUIDANCE, WEB_SEARCH_GUIDANCE};
 use protocol::ChatModel;
 use search_grounding::{Lookup, SearchTarget};
 
-/// Maximum base64 characters accepted per image attachment (~9 MB decoded).
 pub(crate) const MAX_IMAGE_BASE64_CHARS: usize = 12 * 1024 * 1024;
-/// Maximum image attachments per single turn.
 const MAX_IMAGES_PER_TURN: usize = 6;
 pub(crate) const MAX_REQUEST_BASE64_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const MEMORY_READ_BUDGET: Duration = Duration::from_millis(250);
@@ -174,25 +159,19 @@ fn within_image_budget(messages: &[ChatTurnInput]) -> bool {
     true
 }
 
-/// Single base64-encoded image attachment forwarded into multimodal LLM chat.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct ChatImageInput {
-    /// Standard MIME type (`image/jpeg`, `image/png`, `image/webp`, `image/gif`).
     pub mime_type: String,
-    /// Raw base64 payload (without `data:...;base64,` prefix).
     #[serde(default)]
     pub base64_data: String,
-    /// Prepared image in the private spool for a detached job.
     #[serde(default)]
     pub file_path: Option<String>,
     #[serde(default)]
     pub is_sticker: Option<bool>,
-    /// Original message ID that owns this image (used for group photo attribution & fallbacks).
     #[serde(default)]
     pub source_message_id: Option<String>,
 }
 
-/// Semantic kind of a single chat bubble, separating decorators from pure authored text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(from = "String")]
 pub enum ChatBubbleKind {
@@ -218,44 +197,29 @@ impl From<String> for ChatBubbleKind {
     }
 }
 
-/// Single structured dialogue bubble with pure authored text and separated metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(default)]
 pub struct ChatBubbleInput {
-    /// Pure authored text (no `[语音]`, `[通话]`, `[表情包]`, `[附图#N]`, or `[聊天截图]`).
     pub text: String,
     pub message_id: Option<String>,
-    /// RFC 3339 local send time. Legacy or synthetic bubbles may be undated.
     pub sent_at: Option<String>,
     pub kind: ChatBubbleKind,
-    /// Sender batch identifier (DM `replyTurnId`) to detect cross-batch mixed tails.
     pub batch_id: Option<String>,
-    /// True only for bubbles in the active user send batch (NEVER read when rendering history).
     pub is_current_turn: bool,
     pub images: Vec<ChatImageInput>,
     pub reply_quote: Option<ReplyQuoteInput>,
-    /// Sticker description/caption stored separately from `text`.
     pub sticker_caption: Option<String>,
-    /// Optional photo description/caption stored separately from `text` (used by group chat).
     pub photo_caption: Option<String>,
     pub has_snapshot: bool,
-    /// True for a photo-only bubble whose pixels were evicted by the 6-image / 16 MiB budget.
     pub has_unencoded_photo: bool,
-    /// Group speaker display name (`None` in DM).
     pub sender_name: Option<String>,
-    /// True for group messages authored by another AI member (`wire_role == "user"`, not human).
     pub is_peer: Option<bool>,
-    /// Group display names explicitly addressed (`@who`) in this bubble.
     pub addressed_names: Option<Vec<String>>,
-    /// True when this group bubble mentions `@所有人`.
     pub is_mention_all: bool,
-    /// Optional pre-formatted local date (`YYYY-MM-DD`) for group bubbles.
     pub local_date: Option<String>,
-    /// Optional pre-formatted local clock (`HH:MM`) for group bubbles.
     pub local_hhmm: Option<String>,
 }
 
-/// Single dialogue turn forwarded into live LLM completion.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct ChatTurnInput {
     pub role: String,
@@ -265,18 +229,14 @@ pub struct ChatTurnInput {
     pub images: Vec<ChatImageInput>,
     pub reply_quotes: Option<Vec<ReplyQuoteInput>>,
     pub reply_targets: Option<Vec<ReplyTargetInput>>,
-    /// Bubble times in conversation order, including the first and last coalesced bubbles.
     pub message_times: Option<Vec<ChatMessageTimeInput>>,
-    /// Structured bubbles. When `None`, the canonical IR normalizes legacy `content`/offset fields.
     #[serde(default)]
     pub bubbles: Option<Vec<ChatBubbleInput>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct ChatMessageTimeInput {
-    /// UTF-8 byte offset after this bubble's text in the coalesced turn.
     pub after_bytes: u32,
-    /// RFC 3339 local send time. Legacy bubbles can be undated.
     pub sent_at: Option<String>,
 }
 
@@ -370,9 +330,7 @@ fn recent_memory_messages(turns: &[ChatTurnInput]) -> Vec<(&str, Option<MessageT
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct ReplyTargetInput {
     pub message_id: String,
-    /// UTF-8 byte offset after the source bubble in the coalesced user turn.
     pub after_bytes: u32,
-    /// One-based position of the first image, for a photo-only bubble.
     pub photo_index: Option<u32>,
 }
 
@@ -387,23 +345,18 @@ pub enum ReplyQuoteSource {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct ReplyQuoteInput {
-    /// UTF-8 byte offset just after the user bubble in the coalesced turn.
     #[serde(default)]
     pub after_bytes: u32,
     pub source: ReplyQuoteSource,
     pub text: String,
     #[serde(default)]
     pub image_count: u32,
-    /// Original message ID referenced by this reply quote (used for vision retention & group attribution).
     #[serde(default)]
     pub target_message_id: Option<String>,
-    /// Optional quoted speaker display name for group chat (used for off-window quotes).
     #[serde(default)]
     pub speaker_name: Option<String>,
 }
 
-/// Silent autonomous image / img2img / animated GIF directive extracted from
-/// the text model's hidden response tags (never shown to the user).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageGenDirectiveDto {
     pub prompt: String,
@@ -411,7 +364,6 @@ pub struct ImageGenDirectiveDto {
     pub use_img2img: bool,
 }
 
-/// Private timing choice for the pending chat reply indicator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplyTypingRhythm {
     Steady,
@@ -427,15 +379,11 @@ pub struct ShortFollowupDto {
     pub wrap_up: bool,
 }
 
-/// The current send batch and the message immediately before it, taken from
-/// the conversation before request history is coalesced or truncated.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, Default)]
 #[serde(default)]
 pub struct ChatTimeContextDto {
     pub is_first_turn: bool,
-    /// RFC 3339 local time of the first bubble in the current send batch.
     pub current_message_at: Option<String>,
-    /// RFC 3339 local time of the preceding visible bubble, if dated.
     pub previous_message_at: Option<String>,
     pub current_user_text: String,
 }
@@ -452,20 +400,14 @@ pub struct ChatRecentReactionDto {
 #[serde(default)]
 pub struct ChatInteractionContextDto {
     pub short_followup: Option<ShortFollowupDto>,
-    /// The sole bubble of the current send, when it contains just one bubble.
     pub single_user_message_id: Option<String>,
     pub consecutive_reactions: u32,
     pub last_recall_at_ms: Option<i64>,
-    /// Includes the current turn. Absent when the current turn contains photos.
     pub user_turns_since_recall: Option<u32>,
-    /// Stickers actually sent in this batch, with history-owned paths.
     pub current_stickers: Option<Vec<StickerMediaDto>>,
-    /// The sticker in the immediately preceding delivered assistant turn.
     pub previous_ai_sticker_id: Option<String>,
     pub sticker_feedback_message_id: Option<String>,
-    /// Optional group-level collision filter, unused by private chats.
     pub excluded_sticker_ids: Option<Vec<String>>,
-    /// Recent emoji reactions on private chat messages, surfaced only in Depth-0 LUNA_CONTEXT.
     pub recent_reactions: Option<Vec<ChatRecentReactionDto>>,
 }
 
@@ -475,20 +417,16 @@ pub struct RecallDirectiveDto {
     pub preceding_segments: u32,
 }
 
-/// Quote bound to a delivered text segment (pre-image then post-image).
-/// A missing segment index refers to the image itself.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct ReplySegmentQuoteDto {
     pub segment_index: Option<u32>,
     pub message_id: String,
 }
 
-/// Live chat completion result returned to Flutter UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatReplyResultDto {
     pub snapshot_requested: Option<bool>,
     pub voice_requested: Option<bool>,
-    /// Exact visible bubble reserved for delivery-time event acknowledgement.
     pub checkin_delivery: Option<String>,
     pub followup_delay_sec: Option<u32>,
     pub followup_sustain: Option<bool>,
@@ -496,19 +434,13 @@ pub struct ChatReplyResultDto {
     pub status_code: u16,
     pub latency_ms: u32,
     pub reply_text: String,
-    /// Chat bubbles in delivery order before any generated image.
     pub segments: Vec<String>,
-    /// Optional follow-up segments to deliver naturally *after* the generated image/GIF lands.
     pub post_image_segments: Vec<String>,
-    /// Optional single Unicode emoji reaction for the current user bubble.
     pub reaction_emoji: Option<String>,
-    /// The model sent only a reaction that the local policy chose to suppress.
     pub silent_completion: bool,
-    /// Optional silent autonomous photo / img2img / GIF request optimized by the text LLM.
     pub image_gen_request: Option<ImageGenDirectiveDto>,
     pub sticker: Option<StickerMediaDto>,
     pub recall_directive: Option<RecallDirectiveDto>,
-    /// First-bubble compatibility for older callers.
     pub reply_to_message_id: Option<String>,
     pub segment_quotes: Option<Vec<ReplySegmentQuoteDto>>,
     pub typing_rhythm: ReplyTypingRhythm,
@@ -520,10 +452,6 @@ pub struct ChatReplyResultDto {
     pub total_input_tokens: Option<u32>,
 }
 
-/// Sends a real chat completion request to the configured provider using the active
-/// Character Card persona, optional silent compacted memory state, global ReasoningEffort,
-/// and chat bubble segmentation.
-/// `local_time` is an optional RFC 3339 device snapshot for this dispatch.
 #[allow(clippy::too_many_arguments, reason = "preserve the generated Flutter bridge signature")]
 pub async fn send_chat_completion(
     messages: Vec<ChatTurnInput>,
@@ -610,7 +538,6 @@ fn should_inject_sticker_labels(
     if has_images || context.previous_ai_sticker_id.is_some() {
         return false;
     }
-    // Offer a choice, never schedule a delivery. Mixed signals favor restraint.
     let openness = if super::group_chat::is_serious_or_sad(query) {
         0.08
     } else if ["哈哈", "笑死", "逗你", "贴贴", "撒娇", "亲亲", "😂", "🤣", "🥰"]
@@ -997,7 +924,6 @@ fn sanitize_image_input(mut img: ChatImageInput) -> Option<ChatImageInput> {
         hydrate_vision_spool_image(&mut img, MAX_IMAGE_BASE64_CHARS / 4 * 3).ok()?;
     }
     let mut b64 = img.base64_data;
-    // Canonical payloads from Android have no whitespace. Keep their allocation.
     if b64.chars().any(char::is_whitespace) {
         b64.retain(|c| !c.is_whitespace());
     }
@@ -1030,7 +956,6 @@ fn sanitize_chat_turn(turn: ChatTurnInput) -> ChatTurnInput {
     let is_user = turn.role == "user";
     let (content, message_times, reply_quotes) = if is_assistant {
         let content = sanitize_assistant_history_content(&turn.content);
-        // Offsets from a legacy or malformed assistant bubble can no longer locate its text.
         let unchanged = content == turn.content;
         (
             content,

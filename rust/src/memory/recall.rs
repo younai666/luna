@@ -32,8 +32,6 @@ pub(super) use social::search_moments;
 use group::recent_group_updates;
 pub(crate) use group::{group_dialogue_context, GroupDialogueContext};
 
-// Saved notes survive a history clear. A matching, explicitly recalled source
-// withdraws a group note. Join on both scope and message ID.
 const UNWITHDRAWN_GROUP_NOTE: &str = "(m.source_scope='dm' OR NOT EXISTS(
     SELECT 1 FROM memory_evidence e JOIN group_messages s
         ON s.group_id=e.conversation_id AND s.message_id=e.message_id
@@ -71,11 +69,9 @@ pub(crate) struct DialogueContext {
 
 impl DialogueContext {
     // Keep the dated, attributed version when a note has also matched FTS.
-    // Never collapse similar wording, quoted evidence or different speakers.
     pub(crate) fn compact(&mut self) {
         let mut seen = BTreeSet::new();
         self.recent_background.retain(|line| seen.insert(line.clone()));
-        // An impression is revisable, not a replacement for its evidence.
         for line in &self.recent_background {
             if let Some(("相处边界" | "相处片段" | "共同经历" | "过往共同经历" | "已结束，勿追问" | "尚未结束，结果未知" | "你的近况" | "你的近况，已结束" | "你的近况，上次仍在进行", text)) =
                 line.split_once(" · ").and_then(|(_, entry)| entry.split_once('：'))
@@ -212,8 +208,6 @@ impl Store {
         Ok(output)
     }
 
-    /// Runs DM recall and an optional caller read inside a single SQLite
-    /// connection lease and consistent read snapshot transaction.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn recall_with_snapshot<T>(
         &self,
@@ -648,9 +642,6 @@ fn associated(
     Ok(None)
 }
 
-// Retrieval is read-only. Only a distinctive match in a delivered bubble counts
-// as access, never as a new user confirmation. Replays pre-dating the note cannot
-// revive it. This runs in the same transaction as the incremental message index.
 pub(super) fn delivered_access(
     db: &Connection,
     card: &str,
@@ -794,8 +785,6 @@ fn search_history(
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
     )? {
         let (searchable, original) = row?;
-        // A short message may name the object in one sentence and explain it
-        // in the next. Never reconstruct a quote across filtered-out text.
         let whole = searchable.contains('\n') && original.chars().count() <= 180
             && searchable.split_whitespace().eq(original.split_whitespace());
         for line in searchable.lines() {

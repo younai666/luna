@@ -106,7 +106,6 @@ class _TypingHighlightPainter extends CustomPainter {
       double glow = 0.30;
       if (progress != null) {
         final double local = (progress - index * stagger) % 1.0;
-        // Each highlight fades all the way back to its base before the loop.
         glow = local < sweep
             ? 0.5 - 0.5 * math.cos(2 * math.pi * local / sweep)
             : 0.0;

@@ -14,14 +14,9 @@ import 'stickers.dart';
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `StickerVisionProvider`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
-/// Cleans AI text read from a pre-existing local conversation snapshot.
 String assistantDisplayText({required String raw}) =>
     RustLib.instance.api.crateApiChatCompletionAssistantDisplayText(raw: raw);
 
-/// Sends a real chat completion request to the configured provider using the active
-/// Character Card persona, optional silent compacted memory state, global ReasoningEffort,
-/// and chat bubble segmentation.
-/// `local_time` is an optional RFC 3339 device snapshot for this dispatch.
 Future<ChatReplyResultDto> sendChatCompletion({
   required List<ChatTurnInput> messages,
   String? conversationId,
@@ -46,50 +41,24 @@ Future<ChatReplyResultDto> sendChatCompletion({
   timeContext: timeContext,
 );
 
-/// Single structured dialogue bubble with pure authored text and separated metadata.
 class ChatBubbleInput {
-  /// Pure authored text (no `[语音]`, `[通话]`, `[表情包]`, `[附图#N]`, or `[聊天截图]`).
   final String text;
   final String? messageId;
-
-  /// RFC 3339 local send time. Legacy or synthetic bubbles may be undated.
   final String? sentAt;
   final ChatBubbleKind kind;
-
-  /// Sender batch identifier (DM `replyTurnId`) to detect cross-batch mixed tails.
   final String? batchId;
-
-  /// True only for bubbles in the active user send batch (NEVER read when rendering history).
   final bool isCurrentTurn;
   final List<ChatImageInput> images;
   final ReplyQuoteInput? replyQuote;
-
-  /// Sticker description/caption stored separately from `text`.
   final String? stickerCaption;
-
-  /// Optional photo description/caption stored separately from `text` (used by group chat).
   final String? photoCaption;
   final bool hasSnapshot;
-
-  /// True for a photo-only bubble whose pixels were evicted by the 6-image / 16 MiB budget.
   final bool hasUnencodedPhoto;
-
-  /// Group speaker display name (`None` in DM).
   final String? senderName;
-
-  /// True for group messages authored by another AI member (`wire_role == "user"`, not human).
   final bool? isPeer;
-
-  /// Group display names explicitly addressed (`@who`) in this bubble.
   final List<String>? addressedNames;
-
-  /// True when this group bubble mentions `@所有人`.
   final bool isMentionAll;
-
-  /// Optional pre-formatted local date (`YYYY-MM-DD`) for group bubbles.
   final String? localDate;
-
-  /// Optional pre-formatted local clock (`HH:MM`) for group bubbles.
   final String? localHhmm;
 
   const ChatBubbleInput({
@@ -162,7 +131,6 @@ class ChatBubbleInput {
           localHhmm == other.localHhmm;
 }
 
-/// Semantic kind of a single chat bubble, separating decorators from pure authored text.
 enum ChatBubbleKind {
   normal,
   voice,
@@ -175,19 +143,11 @@ enum ChatBubbleKind {
       RustLib.instance.api.crateApiChatCompletionChatBubbleKindDefault();
 }
 
-/// Single base64-encoded image attachment forwarded into multimodal LLM chat.
 class ChatImageInput {
-  /// Standard MIME type (`image/jpeg`, `image/png`, `image/webp`, `image/gif`).
   final String mimeType;
-
-  /// Raw base64 payload (without `data:...;base64,` prefix).
   final String base64Data;
-
-  /// Prepared image in the private spool for a detached job.
   final String? filePath;
   final bool? isSticker;
-
-  /// Original message ID that owns this image (used for group photo attribution & fallbacks).
   final String? sourceMessageId;
 
   const ChatImageInput({
@@ -220,26 +180,14 @@ class ChatImageInput {
 
 class ChatInteractionContextDto {
   final ShortFollowupDto? shortFollowup;
-
-  /// The sole bubble of the current send, when it contains just one bubble.
   final String? singleUserMessageId;
   final int consecutiveReactions;
   final PlatformInt64? lastRecallAtMs;
-
-  /// Includes the current turn. Absent when the current turn contains photos.
   final int? userTurnsSinceRecall;
-
-  /// Stickers actually sent in this batch, with history-owned paths.
   final List<StickerMediaDto>? currentStickers;
-
-  /// The sticker in the immediately preceding delivered assistant turn.
   final String? previousAiStickerId;
   final String? stickerFeedbackMessageId;
-
-  /// Optional group-level collision filter, unused by private chats.
   final List<String>? excludedStickerIds;
-
-  /// Recent emoji reactions on private chat messages, surfaced only in Depth-0 LUNA_CONTEXT.
   final List<ChatRecentReactionDto>? recentReactions;
 
   const ChatInteractionContextDto({
@@ -289,10 +237,7 @@ class ChatInteractionContextDto {
 }
 
 class ChatMessageTimeInput {
-  /// UTF-8 byte offset after this bubble's text in the coalesced turn.
   final int afterBytes;
-
-  /// RFC 3339 local send time. Legacy bubbles can be undated.
   final String? sentAt;
 
   const ChatMessageTimeInput({required this.afterBytes, this.sentAt});
@@ -336,12 +281,9 @@ class ChatRecentReactionDto {
           excerpt == other.excerpt;
 }
 
-/// Live chat completion result returned to Flutter UI.
 class ChatReplyResultDto {
   final bool? snapshotRequested;
   final bool? voiceRequested;
-
-  /// Exact visible bubble reserved for delivery-time event acknowledgement.
   final String? checkinDelivery;
   final int? followupDelaySec;
   final bool? followupSustain;
@@ -349,25 +291,13 @@ class ChatReplyResultDto {
   final int statusCode;
   final int latencyMs;
   final String replyText;
-
-  /// Chat bubbles in delivery order before any generated image.
   final List<String> segments;
-
-  /// Optional follow-up segments to deliver naturally *after* the generated image/GIF lands.
   final List<String> postImageSegments;
-
-  /// Optional single Unicode emoji reaction for the current user bubble.
   final String? reactionEmoji;
-
-  /// The model sent only a reaction that the local policy chose to suppress.
   final bool silentCompletion;
-
-  /// Optional silent autonomous photo / img2img / GIF request optimized by the text LLM.
   final ImageGenDirectiveDto? imageGenRequest;
   final StickerMediaDto? sticker;
   final RecallDirectiveDto? recallDirective;
-
-  /// First-bubble compatibility for older callers.
   final String? replyToMessageId;
   final List<ReplySegmentQuoteDto>? segmentQuotes;
   final ReplyTypingRhythm typingRhythm;
@@ -466,15 +396,9 @@ class ChatReplyResultDto {
           totalInputTokens == other.totalInputTokens;
 }
 
-/// The current send batch and the message immediately before it, taken from
-/// the conversation before request history is coalesced or truncated.
 class ChatTimeContextDto {
   final bool isFirstTurn;
-
-  /// RFC 3339 local time of the first bubble in the current send batch.
   final String? currentMessageAt;
-
-  /// RFC 3339 local time of the preceding visible bubble, if dated.
   final String? previousMessageAt;
   final String currentUserText;
 
@@ -506,18 +430,13 @@ class ChatTimeContextDto {
           currentUserText == other.currentUserText;
 }
 
-/// Single dialogue turn forwarded into live LLM completion.
 class ChatTurnInput {
   final String role;
   final String content;
   final List<ChatImageInput> images;
   final List<ReplyQuoteInput>? replyQuotes;
   final List<ReplyTargetInput>? replyTargets;
-
-  /// Bubble times in conversation order, including the first and last coalesced bubbles.
   final List<ChatMessageTimeInput>? messageTimes;
-
-  /// Structured bubbles. When `None`, the canonical IR normalizes legacy `content`/offset fields.
   final List<ChatBubbleInput>? bubbles;
 
   const ChatTurnInput({
@@ -554,8 +473,6 @@ class ChatTurnInput {
           bubbles == other.bubbles;
 }
 
-/// Silent autonomous image / img2img / animated GIF directive extracted from
-/// the text model's hidden response tags (never shown to the user).
 class ImageGenDirectiveDto {
   final String prompt;
   final bool isGif;
@@ -602,16 +519,11 @@ class RecallDirectiveDto {
 }
 
 class ReplyQuoteInput {
-  /// UTF-8 byte offset just after the user bubble in the coalesced turn.
   final int afterBytes;
   final ReplyQuoteSource source;
   final String text;
   final int imageCount;
-
-  /// Original message ID referenced by this reply quote (used for vision retention & group attribution).
   final String? targetMessageId;
-
-  /// Optional quoted speaker display name for group chat (used for off-window quotes).
   final String? speakerName;
 
   const ReplyQuoteInput({
@@ -647,8 +559,6 @@ class ReplyQuoteInput {
 
 enum ReplyQuoteSource { user, assistant, recalled, unavailable }
 
-/// Quote bound to a delivered text segment (pre-image then post-image).
-/// A missing segment index refers to the image itself.
 class ReplySegmentQuoteDto {
   final int? segmentIndex;
   final String messageId;
@@ -669,11 +579,7 @@ class ReplySegmentQuoteDto {
 
 class ReplyTargetInput {
   final String messageId;
-
-  /// UTF-8 byte offset after the source bubble in the coalesced user turn.
   final int afterBytes;
-
-  /// One-based position of the first image, for a photo-only bubble.
   final int? photoIndex;
 
   const ReplyTargetInput({
@@ -696,7 +602,6 @@ class ReplyTargetInput {
           photoIndex == other.photoIndex;
 }
 
-/// Private timing choice for the pending chat reply indicator.
 enum ReplyTypingRhythm { steady, singlePause, doublePause }
 
 class ShortFollowupDto {

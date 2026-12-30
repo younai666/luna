@@ -28,7 +28,6 @@ CREATE TABLE memories (
     evidence_on TEXT NOT NULL,
     accessed_at INTEGER NOT NULL DEFAULT 0,
     pending INTEGER NOT NULL DEFAULT 0,
-    -- The role's actual line for a mutually confirmed exchange.
     role_quote TEXT,
     role_first INTEGER NOT NULL DEFAULT 0,
     UNIQUE(card_id, note_id)

@@ -1,12 +1,3 @@
-// Submodule index for zero-key multi-engine web search:
-// - query_cues: news/freshness/meme/niche cues, spelling folding, silent context formatting
-// - weather: city slot extraction, privacy location guards, Open-Meteo / wttr.in forecasts
-// - sources: Brave, Bilibili, Sogou, news RSS, MoeWiki, Wikipedia, registries, Reddit, GDELT
-// - release: first-hand official model/runtime release trackers
-// - research: HuggingFace Papers and Europe PMC academic lookups
-// - article: public HTTPS article fetching and excerpt enrichment
-// - ranking: RRF fusion, URL canonicalization, deduplication, and relevance gates
-// - parsers / result_formats / transport: HTML/XML/JSON parsers and bounded HTTP client
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::{Mutex, OnceLock, Weak};
@@ -88,19 +79,13 @@ pub(crate) use weather::{
 };
 
 const MAX_ARTICLE_CHARS: usize = 1_400;
-/// Maximum formatted context characters injected silently back into the LLM (token-budgeted).
 const MAX_CONTEXT_CHARS: usize = 4_000;
 
-/// Exponential-backoff multi-reason circuit breaker constants (distilled from `free-search-mcp`).
-/// - Hard walls (CAPTCHA, 403/429, consent, region block) bench an engine on strike 1.
-/// - Soft network blips (timeout, 5xx, reset) bench after 2 consecutive strikes.
-/// - Silent empties bench primary SERP engines after 3 consecutive empties.
 const SOFT_FAILURE_THRESHOLD: u8 = 2;
 const SILENT_EMPTY_THRESHOLD: u8 = 3;
 const BASE_COOLDOWN_SECS: u64 = 45;
 const MAX_COOLDOWN_SECS: u64 = 300;
 
-/// Short-TTL in-memory query cache to avoid redundant network hits on follow-up turns.
 const CACHE_TTL: Duration = Duration::from_secs(240);
 const EMPTY_CACHE_TTL: Duration = Duration::from_secs(15);
 const CACHE_MAX_ENTRIES: usize = 64;
@@ -112,14 +97,11 @@ const PARALLEL_SOURCES: usize = 3;
 const CANDIDATES_PER_SOURCE: usize = 18;
 const MAX_RESULTS: usize = 6;
 
-/// Weighted Reciprocal Rank Fusion constants (Cormack et al. 2009 / `free-search-mcp`).
 const RRF_K: f64 = 60.0;
 const WEIGHT_DIRECT_CLAIMANT: f64 = 5.0;
 const WEIGHT_PRIMARY_SERP: f64 = 1.4;
 const WEIGHT_SECONDARY_SERP: f64 = 1.0;
 
-/// Single normalized organic web result returned by Luna's zero-API-key
-/// multi-engine Rust search kernel.
 #[flutter_rust_bridge::frb(ignore)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebSearchHit {
@@ -133,11 +115,8 @@ pub struct WebSearchHit {
 #[flutter_rust_bridge::frb(ignore)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FailureKind {
-    /// Deliberate anti-bot / 403 / 429 / CAPTCHA wall -> immediate bench.
     HardWall,
-    /// Transient timeout / 5xx / connection blip -> bench after 2 strikes.
     SoftError,
-    /// 200 OK with zero parseable hits -> bench after 3 strikes.
     SilentEmpty,
 }
 
@@ -225,7 +204,6 @@ impl EngineHealth {
         };
         self.strikes = self.strikes.saturating_add(1);
         if self.strikes >= threshold {
-            // Exponential backoff: 45s, 90s, 180s, up to 300s.
             let shift = self.trips.min(4);
             let secs = (BASE_COOLDOWN_SECS << shift).min(MAX_COOLDOWN_SECS);
             self.trips = self.trips.saturating_add(1);
@@ -294,7 +272,6 @@ fn current_search_date() -> jiff::civil::Date {
         .unwrap_or_else(|| jiff::civil::date(1970, 1, 1))
 }
 
-/// Each slice is one parallel wave, from first-hand sources to fallbacks.
 fn select_engine_plan(query: &SearchQuery) -> Vec<&'static [SearchEngine]> {
     use SearchEngine::*;
     let keywords = &query.keywords;
@@ -616,7 +593,6 @@ impl SearchQuery {
     }
 }
 
-/// One bounded, cancellable race. Irrelevant results never count as evidence.
 pub(crate) async fn search_web_silently(query: &SearchQuery) -> Vec<WebSearchHit> {
     let cache_key = format!(
         "search|{:?}|{:?}|{:?}|{}",
@@ -758,8 +734,6 @@ fn rank_batches(
     batches: &[(SearchEngine, Vec<WebSearchHit>)],
     signals: &SearchSignals,
 ) -> Vec<WebSearchHit> {
-    // Preserve the verified publisher record before fusion, deduplication and
-    // truncation. A web excerpt must never replace its version, date or scope.
     let mut pinned = Vec::new();
     let mut ranked = Vec::new();
     for (engine, hits) in batches {
@@ -1131,8 +1105,6 @@ async fn resolve_baidu_links(hits: &mut [WebSearchHit], query: &SearchQuery, cut
             hit.url = target.into();
             continue;
         }
-        // Only a fixed-host lookup of an opaque result ID. Read Location
-        // without following it or forwarding the query, referrer or other parameters.
         if jobs.len() >= 2
             || token.is_empty()
             || token.len() > 1024

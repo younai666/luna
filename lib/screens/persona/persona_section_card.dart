@@ -10,7 +10,6 @@ import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_text_menu.dart';
 
-/// Top-bar trailing actions for [PersonaScreen] (optional export + save).
 class PersonaHeaderTrailing extends StatelessWidget {
   const PersonaHeaderTrailing({
     super.key,
@@ -57,7 +56,6 @@ class PersonaHeaderTrailing extends StatelessWidget {
   );
 }
 
-/// Unified minimalist grouped card for a single multiline persona section.
 class PersonaSectionCard extends StatelessWidget {
   const PersonaSectionCard({
     super.key,
@@ -101,7 +99,6 @@ class PersonaSectionCard extends StatelessWidget {
   );
 }
 
-/// Shared section header + borderless multiline input used inside persona cards.
 class PersonaMultilineField extends StatelessWidget {
   const PersonaMultilineField({
     super.key,
@@ -203,7 +200,6 @@ class PersonaMultilineField extends StatelessWidget {
   }
 }
 
-/// Quiet text-level trigger for single-section AI writers inside the spec card.
 class PersonaAiChipButton extends StatelessWidget {
   const PersonaAiChipButton({
     super.key,
@@ -257,7 +253,6 @@ class PersonaAiChipButton extends StatelessWidget {
   }
 }
 
-/// Smoothly collapsible typography-only card used for secondary fields ("高级与备注").
 class PersonaCollapsibleCard extends StatelessWidget {
   const PersonaCollapsibleCard({
     super.key,
@@ -353,7 +348,6 @@ class PersonaCollapsibleCard extends StatelessWidget {
   }
 }
 
-/// Combined collapsible "高级与备注" fields (advanced instructions + local marks).
 class PersonaAdvancedFields extends StatelessWidget {
   const PersonaAdvancedFields({
     super.key,
@@ -395,7 +389,6 @@ class PersonaAdvancedFields extends StatelessWidget {
   );
 }
 
-/// Holds the nine persona text controllers and derived draft checks.
 class PersonaDraftControllers {
   PersonaDraftControllers({
     required CharacterCardDto? active,
@@ -503,7 +496,6 @@ class PersonaDraftControllers {
   }
 }
 
-/// Main calm 3-card layout for the single-page persona editor.
 class PersonaFormCards extends StatelessWidget {
   const PersonaFormCards({
     super.key,
@@ -652,7 +644,6 @@ class PersonaFormCards extends StatelessWidget {
   );
 }
 
-/// Primary bottom CTA used when creating a new character card.
 class PersonaConfirmCreateButton extends StatelessWidget {
   const PersonaConfirmCreateButton({
     super.key,
@@ -698,7 +689,6 @@ class PersonaConfirmCreateButton extends StatelessWidget {
   }
 }
 
-/// Gentle unsaved-draft confirmation dialog shown when backing out with edits.
 Future<bool> showPersonaDiscardDialog(BuildContext context) async {
   final bool? discard = await showLunaGlassPopup<bool>(
     context,

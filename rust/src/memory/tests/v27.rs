@@ -15,12 +15,10 @@ fn contrastive_corrections_are_not_dropped_as_tentative() {
     ] {
         assert_eq!(signal(fact), Some(Signal::Fact), "should keep: {fact}");
     }
-    // True hedges and jokes must remain filtered.
     for hedge in ["也许我以后会喜欢日出", "开玩笑的，逗你玩的", "假设我明天搬家"]
     {
         assert_eq!(signal(hedge), None, "should drop: {hedge}");
     }
-    // Single-char high-signal CJK nouns stay searchable in raw index while generic/sticker terms contracts stay unchanged.
     assert!(index_raw_message("我养了一只橘猫").contains("猫"));
     assert!(crate::memory::terms::raw_query_expression("猫").contains("\"猫\""));
     assert!(terms("吃饭").is_empty());
@@ -39,7 +37,6 @@ fn chat_raw_fts_indexes_assistant_and_questions_and_clears_on_recall() {
     );
     append(&store, CHAT, CARD, pair, 10_000);
 
-    // Search finds both user question and assistant reply via chat_raw_fts (including single-char 猫).
     let hits = store
         .read_with(|c| {
             MemorySearch::from_tool_args(&json!({"keyword": "飘窗"}))
@@ -70,7 +67,6 @@ fn chat_raw_fts_indexes_assistant_and_questions_and_clears_on_recall() {
         .unwrap();
     assert!(assistant_only.is_empty());
 
-    // Recall wipes raw_terms and chat_raw_fts completely.
     let cp = store.checkpoint(CHAT, CARD).unwrap();
     store
         .sync_retractions(CHAT, CARD, &["m1-0".to_owned(), "m1-1".to_owned()], cp.history_version, 20_000)
@@ -140,7 +136,6 @@ fn memory_search_supports_describe_around_ref_and_group_isolation() {
         })
         .unwrap();
 
-    // describe returns timeline span + dream_topics directory
     let described = store
         .read_with(|c| {
             MemorySearch::from_tool_args(&json!({"mode": "describe"}))
@@ -151,7 +146,6 @@ fn memory_search_supports_describe_around_ref_and_group_isolation() {
         .join("\n");
     assert!(described.contains("私聊跨度") && described.contains("[topic:pinecone] 琥珀松果"), "{described}");
 
-    // around_ref expands verbatim L2 window around msg:chat_50:4
     let around = store
         .read_with(|c| {
             MemorySearch::from_tool_args(&json!({"around_ref": "msg:chat_50:4", "window": 2}))
@@ -163,7 +157,6 @@ fn memory_search_supports_describe_around_ref_and_group_isolation() {
     assert!(around.iter().any(|l| l.contains("[ref: msg:chat_50:2]")));
     assert!(around.iter().any(|l| l.contains("[ref: msg:chat_50:6]")));
 
-    // Group-scoped search NEVER leaks DM chat_raw_fts or DM dream_topics
     let group_res = store
         .read_with(|c| {
             MemorySearch::from_tool_args(&json!({"keyword": "琥珀松果"}))
@@ -209,7 +202,6 @@ fn upgrade_from_v26_backfills_raw_fts_and_is_current_and_matches_fresh_schema() 
     append(&legacy_store, CHAT, CARD, pair, 11_000);
     legacy_store
         .write_with(|tx| {
-            // Simulate a v26 DB by dropping v27 objects & columns and setting user_version=26
             tx.execute_batch(
                 "DROP TRIGGER chat_raw_fts_ai;
                  DROP TRIGGER chat_raw_fts_ad;
@@ -308,7 +300,6 @@ fn group_search_enforces_public_dm_fact_guards() {
         })
         .unwrap();
 
-    // Visible when source DM message is live and unhidden.
     let before = store
         .read_with(|c| {
             MemorySearch::from_tool_args(&json!({"keyword": "海边"}))
@@ -319,7 +310,6 @@ fn group_search_enforces_public_dm_fact_guards() {
         .unwrap();
     assert!(before.iter().any(|l| l.contains("周末爱去海边骑行")), "{before:?}");
 
-    // Hidden immediately when source DM message is added to forgotten_chat_sources.
     store
         .write_with(|tx| {
             tx.execute(
@@ -363,7 +353,6 @@ fn around_ref_hides_assistant_reply_after_recalled_user_message() {
     assert!(!around.contains("蓝莓松饼"), "assistant echo must stay hidden: {around}");
     assert!(around.contains("天气不错"), "{around}");
 
-    // Same guard for group around_ref.
     store
         .write_with(|tx| {
             tx.execute(
@@ -413,7 +402,6 @@ fn forget_clears_chat_raw_fts_and_delete_trigger_restores_is_current() {
                 "INSERT INTO memory_evidence(card_id,note_id,conversation_id,message_id) VALUES(?1,'n_amethyst',?2,'m1-0')",
                 params![CARD, CHAT],
             )?;
-            // Also verify delete trigger restores is_current=1 on superseded older row.
             tx.execute(
                 "INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,importance,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on)
                  VALUES(?1,'old_sc',2,0,'围巾','__self__','在织围巾','old','',4,1,1,1,?2,?2),
@@ -428,7 +416,6 @@ fn forget_clears_chat_raw_fts_and_delete_trigger_restores_is_current() {
         })
         .unwrap();
 
-    // Confirm forget wipes raw_terms and chat_raw_fts immediately.
     let target = ForgetTarget::selector("紫晶胸针").unwrap();
     assert!(store.forget(CARD, &target, TODAY, 20_000, None).unwrap());
     store
@@ -446,7 +433,6 @@ fn forget_clears_chat_raw_fts_and_delete_trigger_restores_is_current() {
             assert_eq!(fts_left, 0);
             assert!(raw_left.is_empty());
 
-            // Deleting new_sc restores old_sc.is_current = 1 via memories_is_current_ad.
             let before_del: i64 = c.query_row(
                 "SELECT is_current FROM memories WHERE note_id='old_sc'",
                 [],
@@ -612,7 +598,6 @@ fn concurrent_first_open_with_short_deadline_upgrades_v26_without_busy_or_interr
             std::thread::spawn(move || {
                 barrier.wait();
                 if idx % 2 == 0 {
-                    // Intentionally tiny deadline must NOT abort the one-time v26 -> v27 migration.
                     Store::current_with_deadline(Some(Instant::now() + Duration::from_millis(1)))
                         .map(|_| ())
                         .map_err(|e| e.to_string())
@@ -627,7 +612,6 @@ fn concurrent_first_open_with_short_deadline_upgrades_v26_without_busy_or_interr
         assert!(res.is_ok(), "concurrent cold open failed: {res:?}");
     }
 
-    // Subsequent expired read fails closed on the leased connection without rolling back v27.
     let expired_res = Store::read_current_with_deadline(
         Instant::now() - Duration::from_millis(1),
         |c| Ok(c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?),
@@ -656,7 +640,6 @@ fn concurrent_first_open_with_short_deadline_upgrades_v26_without_busy_or_interr
 fn sql_filter_pushdown_finds_older_moments_and_group_lore_past_limit() {
     let fixture = Fixture::new();
     let store = fixture.open();
-    // Day 1 (2026-01-05 UTC): 1767571200000 ms; Day 2 (2026-03-01 UTC): 1772323200000 ms
     let old_ms: i64 = 1_767_571_200_000;
     let newer_base: i64 = 1_772_323_200_000;
     store
@@ -665,7 +648,6 @@ fn sql_filter_pushdown_finds_older_moments_and_group_lore_past_limit() {
                 "INSERT INTO role_memory(card_id,cleared_at_ms,deleted) VALUES(?1,0,0)",
                 [CARD],
             )?;
-            // Insert one older user-authored Moment commented on by the role.
             tx.execute(
                 "INSERT INTO moments(id,author,body,created_ms) VALUES(1,'','我在冬夜里煮了热红酒',?1)",
                 [old_ms],
@@ -674,14 +656,12 @@ fn sql_filter_pushdown_finds_older_moments_and_group_lore_past_limit() {
                 "INSERT INTO moment_comments(post,author,body,created_ms) VALUES(1,?1,'真香',?2)",
                 params![CARD, old_ms + 1000],
             )?;
-            // Insert 70 newer role-authored Moments that would crowd out LIMIT 64 without SQL pushdown.
             for i in 2..=72_i64 {
                 tx.execute(
                     "INSERT INTO moments(id,author,body,created_ms) VALUES(?1,?2,'今天天气普通',?3)",
                     params![i, CARD, newer_base + i * 1000],
                 )?;
             }
-            // Insert group + 30 newer non-matching group_lore + 1 older matching group_lore.
             tx.execute(
                 "INSERT INTO chat_groups(group_id,name,created_at_ms,updated_at_ms) VALUES('g_push','推动群',1,1)",
                 [],
@@ -704,7 +684,6 @@ fn sql_filter_pushdown_finds_older_moments_and_group_lore_past_limit() {
         })
         .unwrap();
 
-    // 1. Filtering Moments by speaker=user finds the older post past 70 newer role posts.
     let user_hits = store
         .read_with(|c| {
             MemorySearch::from_tool_args(&json!({"keyword": "热红酒", "speaker": "user"}))
@@ -717,7 +696,6 @@ fn sql_filter_pushdown_finds_older_moments_and_group_lore_past_limit() {
         "expected older user moment past 70 newer card moments: {user_hits:?}"
     );
 
-    // 2. Filtering Moments by date window [2026-01-01, 2026-01-10] finds the older post past 70 newer posts.
     let date_hits = store
         .read_with(|c| {
             MemorySearch::from_tool_args(&json!({"from_date": "2026-01-01", "to_date": "2026-01-10"}))
@@ -730,7 +708,6 @@ fn sql_filter_pushdown_finds_older_moments_and_group_lore_past_limit() {
         "expected date-filtered moment past 70 newer moments: {date_hits:?}"
     );
 
-    // 3. Keyword group_lore lookup finds older matching lore past 30 newer non-matching entries.
     let lore_hits = store
         .read_with(|c| {
             MemorySearch::from_tool_args(&json!({"keyword": "北海道"}))

@@ -29,7 +29,6 @@ class _InputRepaintNotifier extends ChangeNotifier {
   void tick() => notifyListeners();
 }
 
-/// A four-slot composer whose surrounding screen owns the keyboard and drawers.
 class LiquidGlassInputBar extends StatefulWidget {
   const LiquidGlassInputBar({
     super.key,
@@ -59,7 +58,6 @@ class LiquidGlassInputBar extends StatefulWidget {
   final ValueChanged<String>? onChanged;
   final ValueChanged<LunaOutgoingMessage>? onSend;
 
-  /// Managed composer submission. The owner clears its draft on acceptance.
   final FutureOr<bool> Function(LunaOutgoingMessage)? onSubmit;
   final List<TextInputFormatter>? inputFormatters;
   final List<LunaPickedPhoto> photos;
@@ -75,7 +73,6 @@ class LiquidGlassInputBar extends StatefulWidget {
   final LunaChatMessage? replySource;
   final VoidCallback? onCancelReply;
 
-  /// Reports the animated height of the composer, including its previews.
   final ValueChanged<double>? onVisibleHeightChanged;
 
   static const Key plusButtonKey = Key('luna_plus_button');
@@ -108,17 +105,11 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   final GlobalKey _composerBodyKey = GlobalKey();
   double _lastReportedBarHeight = _minBarHeight;
 
-  // Event-driven optical sheen glide: wakes on interaction/focus/morph and
-  // settles smoothly to 0% idle GPU/CPU burn when resting.
   late final AnimationController _sheenController;
   double _sheenBasePhase = 0.0;
-  // Tactile touch sheen & lens indentation impulse.
   late final AnimationController _pressController;
-  // Smooth focus rim elevation transition.
   late final AnimationController _focusController;
-  // Upward launch coupled to the composer glass.
   late final AnimationController _sendLaunchController;
-  // Decaying capillary surface ripple on tap/toggle/send impulses.
   AnimationController? _rippleController;
   final _InputRepaintNotifier _transientRepaint = _InputRepaintNotifier();
   final ValueNotifier<Offset?> _touchNotifier = ValueNotifier<Offset?>(null);
@@ -607,8 +598,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
       builder: (BuildContext context, Widget? child) {
         final double t = _sendLaunchController.value;
         final double wave = 2 * math.sin(t * math.pi) * (1 - t) * (1 - t);
-        // When collapsing from multiline, avoid vertical scaleY stretch fighting
-        // AnimatedSize's downward exhale; keep a gentle release lift & horizontal breath.
         final double liftY = (_ejectWasMultiline ? -1.5 : -3.5) * wave;
         final double sy = _ejectWasMultiline ? 1.0 : (1.0 + 0.02 * wave);
         final double sx = _ejectWasMultiline
@@ -625,8 +614,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
       child: Stack(
         alignment: Alignment.bottomCenter,
         children: <Widget>[
-          // Dual-material composer backdrop: zero-shader Material You superellipse
-          // tonal capsule in standard mode; refractive Liquid Glass in opt-in mode.
           Positioned.fill(
             child: IgnorePointer(
               child: isLiquid
@@ -709,8 +696,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
                       duration: MediaQuery.disableAnimationsOf(context)
                           ? Duration.zero
                           : const Duration(milliseconds: 300),
-                      // Critically-damped liquid exhale: instant zero-delay
-                      // start coupled with message launch, silky tail settle.
                       curve: const Cubic(0.18, 0.96, 0.28, 1.0),
                       alignment: Alignment.bottomCenter,
                       clipBehavior: Clip.hardEdge,
@@ -960,8 +945,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
               ),
             ),
             Expanded(
-              // The outer composer owns the height animation. Keep one mounted
-              // editor so rapid reversals preserve focus, selection and draft.
               child: Stack(
                 alignment: Alignment.center,
                 children: [
@@ -1107,7 +1090,6 @@ class _ComposerButton extends StatelessWidget {
   }
 }
 
-/// Shared send-button visuals for the composer and the appearance preview.
 class LunaSendButtonFace extends StatelessWidget {
   const LunaSendButtonFace({
     super.key,
@@ -1274,8 +1256,6 @@ class _AttachedPhotoCard extends StatelessWidget {
               else
                 fallback,
 
-              // Subtle circular dark translucent `×` dismiss button tucked
-              // cleanly inside the top-right corner of the photo card.
               Positioned(
                 top: 6.0,
                 right: 6.0,

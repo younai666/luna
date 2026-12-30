@@ -6,7 +6,6 @@ import androidx.work.*
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** One deferred automatic reflection, not a periodic scan or a new model budget. */
 internal class LunaDreamWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     companion object {
         private const val TAG = "LunaDream"
@@ -22,7 +21,6 @@ internal class LunaDreamWorker(context: Context, params: WorkerParameters) : Wor
 
         fun schedule(context: Context, cardId: String): Boolean {
             val plan = LunaNativeBridge.dream(context, cardId, execute = false)
-            // No qualifying notes: nothing to wake up for. Local cleanup stays in Flutter.
             if (plan.isNull("delay_ms")) return true
             val delay = plan.getLong("delay_ms")
             if (delay == 0L || !enabled(context)) return false
@@ -54,7 +52,6 @@ internal class LunaDreamWorker(context: Context, params: WorkerParameters) : Wor
         } catch (_: LunaVaultLockedException) {
             Result.retry()
         } catch (error: Exception) {
-            // Do not replay an ambiguous, potentially billed provider failure or log raw payloads.
             Log.w(TAG, "Deferred consolidation failed: ${error.javaClass.simpleName}")
             Result.failure()
         } finally {

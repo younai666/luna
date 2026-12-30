@@ -1,6 +1,3 @@
-// Opt-in host widget-tree timing harness (NOT a device/GPU frame benchmark).
-// Run manually:
-//   flutter test --no-pub tool/benchmark_flutter_ui_test.dart --reporter expanded
 
 import 'dart:convert';
 import 'dart:io';

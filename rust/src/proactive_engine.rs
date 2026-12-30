@@ -55,7 +55,7 @@ impl ProactiveRoleState {
     pub(crate) fn default_for(card_id: &str) -> Self {
         Self {
             card_id: card_id.to_owned(),
-            enabled: false, // Strictly OFF by default
+            enabled: false,
             daily_cap: 2,
             unread_backoff_limit: 2,
             consecutive_unread: 0,
@@ -131,9 +131,6 @@ pub(crate) enum Stage1Decision {
     Skip(SkipReason),
 }
 
-/// Pure 0-Token Stage 1 Gate.
-/// Note: Intentionally contains NO hardcoded quiet-hours / sleep cutoff;
-/// OS DND handles muting and role activity naturally follows persona + scene + daily timeline.
 pub(crate) fn evaluate_stage1_gate(
     state: &ProactiveRoleState,
     has_due_commitment: bool,
@@ -165,10 +162,6 @@ pub(crate) fn evaluate_stage1_gate(
     }
 }
 
-/// Computes the next independent wake timestamp for `state` using multi-rhythm rules:
-/// 1. Due commitment priority trigger
-/// 2. Low-probability 10–25 min post-chat follow-up check
-/// 3. Natural alignment with timeline slot transitions + per-role ±20–45 min random jitter.
 pub(crate) fn compute_next_wake_at_ms(
     state: &ProactiveRoleState,
     plan: Option<&DailyPlan>,
@@ -202,27 +195,23 @@ fn next_candidate(
     let clock = resolve_local_clock(now_ms, offset_minutes);
     let sent_today = state.sent_count_for_day(&clock.local_date);
 
-    // If daily cap reached, schedule for tomorrow's morning active window + jitter.
     if sent_today >= state.daily_cap.max(1) {
         let minutes_left_today = (1440 - i64::from(clock.minute_of_day)).max(1);
-        let morning_minute = 8 * 60 + 30 + ((rng_roll % 46) as i64); // 08:30..09:15
+        let morning_minute = 8 * 60 + 30 + ((rng_roll % 46) as i64);
         return Some(now_ms + (minutes_left_today + morning_minute) * 60_000);
     }
 
-    // Priority 1: Due commitment trigger (within 5-15 min if not sent very recently).
     if has_due_commitment && now_ms.saturating_sub(state.last_proactive_at_ms) >= 20 * 60_000 {
-        let delay_min = 4 + ((rng_roll % 11) as i64); // 4..14 min
+        let delay_min = 4 + ((rng_roll % 11) as i64);
         return Some(now_ms + delay_min * 60_000);
     }
 
-    // Priority 2: Low-probability (~25%) post-chat follow-up check (10..25 min).
     if state.pending_followup && (rng_roll % 100) < 25 {
-        let delay_min = 10 + (((rng_roll >> 8) % 16) as i64); // 10..25 min
+        let delay_min = 10 + (((rng_roll >> 8) % 16) as i64);
         return Some(now_ms + delay_min * 60_000);
     }
 
-    // Priority 3: Natural timeline slot transition + signed jitter ±(20..=45) min.
-    let jitter_mag = 20 + (((rng_roll >> 16) % 26) as i64); // 20..=45
+    let jitter_mag = 20 + (((rng_roll >> 16) % 26) as i64);
     let jitter_signed = if ((rng_roll >> 24) & 1) == 0 {
         jitter_mag
     } else {
@@ -239,13 +228,11 @@ fn next_candidate(
         match next_slot_start {
             Some(start) => (start - current_min + jitter_signed).max(30),
             None => {
-                // Near end of day -> next daytime slot tomorrow morning + jitter.
                 let minutes_left_today = (1440 - current_min).max(1);
                 (minutes_left_today + 9 * 60 + jitter_signed).max(60)
             }
         }
     } else {
-        // Fallback 2-3 hour natural interval + jitter.
         (150 + jitter_signed).max(35)
     };
 
@@ -348,7 +335,6 @@ pub(crate) enum TickCommit<T> {
     Skipped(SkipReason, Option<i64>),
 }
 
-// Both the activity check and the inbox write hold the same SQLite write lock.
 pub(crate) fn commit_tick<T>(
     store: &Store,
     state: &ProactiveRoleState,
@@ -459,8 +445,6 @@ pub(crate) fn set_role_proactive_enabled_internal(
         .map_err(|e| e.to_string())
 }
 
-/// Marks a user send immediately and resets unread backoff.
-/// Only the newest send can change the clock, including when a job retries.
 pub(crate) fn record_user_activity_internal(
     store: &Store,
     card_id: &str,
@@ -622,8 +606,6 @@ where
             outcome.accept_commit(&state, commit_tick(store, &state, |_| Ok(()))?);
             return Ok(());
         }
-        // Stage 1 fast path: skip memory scans entirely when disabled, capped,
-        // or paused for unread backoff.
         if !state.enabled
             || state.sent_count_for_day(&clock.local_date) >= state.daily_cap.max(1)
             || state.is_paused_for_unread()

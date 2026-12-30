@@ -13,8 +13,6 @@ import 'package:luna/widgets/luna_surface.dart';
 
 part 'liquid_glass_controls.dart';
 
-/// Shared loader/cache for Luna's Impeller optical shaders (`liquid_glass.frag`
-/// and `soft_scroll_edge.frag`) so all controls reuse compiled GPU programs.
 class LiquidGlassShaderCache {
   const LiquidGlassShaderCache._();
 
@@ -75,9 +73,6 @@ class LiquidGlassShaderCache {
   }
 }
 
-/// Owns the per-widget shader instance while sharing the compiled program.
-/// In `standard` (Material You) surface mode, skips shader allocation entirely
-/// to guarantee zero shader overhead.
 mixin LiquidGlassShaderState<T extends StatefulWidget> on State<T> {
   ui.FragmentShader? _glassShader;
   bool _shaderEnabled = false;
@@ -120,20 +115,14 @@ mixin LiquidGlassShaderState<T extends StatefulWidget> on State<T> {
   }
 }
 
-/// Distinct tactile liquid micro-motion personalities for circular glass buttons.
 enum LiquidButtonMotion {
-  /// Gentle viscoelastic droplet squish & elastic release (sidebar trigger).
   dropletSquish,
 
-  /// Playful anisotropic jelly squish + brief pen-dip tilt (new chat).
   composeJelly,
 }
 
 enum LiquidGlassOverlayStyle { none, frosted, clear }
 
-/// Per-frame local logical geometry & optical state fed into
-/// [LiquidGlassBackdrop] and transformed into exact physical backdrop space
-/// during [RenderObject.paint] with zero 1-frame lag.
 @immutable
 class LiquidGlassGeometry {
   const LiquidGlassGeometry({
@@ -225,12 +214,6 @@ class _LunaLayoutShiftNotifier extends ChangeNotifier {
   void trigger() => notifyListeners();
 }
 
-/// Global reference-counted fast-motion gate used during fluid droplet
-/// expansion/retraction or heavy layout shifts so stacked Liquid Glass cards
-/// temporarily drop from 11-tap blur sampling to 1-tap crystal sampling for
-/// locked 120Hz frame pacing, restoring full multi-tap frost the instant
-/// motion settles. Also broadcasts [layoutListenable] whenever an ancestor or
-/// sibling changes height so every [RenderLiquidGlassBackdrop] stays pixel-locked.
 class LiquidGlassFastMotion {
   const LiquidGlassFastMotion._();
 
@@ -256,8 +239,6 @@ class LiquidGlassFastMotion {
     _layoutShift.trigger();
   }
 
-  /// Keeps a widget's fast-motion refcount balanced with its current surface
-  /// style and notifies layout-shift listeners while in `liquidGlass` mode.
   static bool sync(
     BuildContext? context, {
     required bool current,
@@ -278,11 +259,6 @@ class LiquidGlassFastMotion {
   }
 }
 
-/// Propagates ancestor transform/scroll animations (such as route slide
-/// transitions, sidebar parallax shifts, AND inner scroll controllers) down to
-/// nested [LiquidGlassBackdrop] widgets so every optical SDF stays pixel-locked.
-///
-/// Nested scopes automatically compose with outer scopes instead of shadowing them.
 class LiquidGlassTransformScope extends InheritedWidget {
   const LiquidGlassTransformScope({
     super.key,
@@ -293,14 +269,8 @@ class LiquidGlassTransformScope extends InheritedWidget {
 
   final Listenable repaint;
 
-  /// Optional predicate returning `true` while an enclosing fullscreen route
-  /// transition is actively sliding, allowing nested glass surfaces to drop
-  /// from 11-tap to 1-tap backdrop sampling for silky 120Hz frame pacing.
   final bool Function()? isFastTransition;
 
-  /// Collects every enclosing [LiquidGlassTransformScope.repaint] so nested
-  /// scopes (e.g. page route transition + inner ScrollController) both drive
-  /// repaints without shadowing one another.
   static List<Listenable> allOf(BuildContext context) {
     context.dependOnInheritedWidgetOfExactType<LiquidGlassTransformScope>();
     final List<Listenable> collected = <Listenable>[];
@@ -315,7 +285,6 @@ class LiquidGlassTransformScope extends InheritedWidget {
     return collected;
   }
 
-  /// Collects any enclosing fast-transition predicates.
   static List<bool Function()> fastPredicatesOf(BuildContext context) {
     final List<bool Function()> predicates = <bool Function()>[];
     context.visitAncestorElements((Element element) {
@@ -336,14 +305,6 @@ class LiquidGlassTransformScope extends InheritedWidget {
   }
 }
 
-/// Precision RenderBox host that applies `shaders/liquid_glass.frag` directly
-/// through Impeller's `BackdropFilterLayer(ImageFilter.shader)`.
-///
-/// Computes exact physical screen-space coordinates via `getTransformTo(null)`
-/// on every paint frame (zero post-frame callback lag, automatically tracks
-/// keyboard insets, `AnimatedSize`, scroll, and ancestor `Transform`s).
-/// Gracefully falls back to a translucent vector surface when Impeller
-/// shader image filters are unavailable (such as headless Skia widget tests).
 class LiquidGlassBackdrop extends SingleChildRenderObjectWidget {
   const LiquidGlassBackdrop({
     super.key,
@@ -424,8 +385,6 @@ class LiquidGlassBackdrop extends SingleChildRenderObjectWidget {
   }
 }
 
-/// RenderObject backing [LiquidGlassBackdrop] that evaluates the optical
-/// Liquid Glass shader in exact physical screen coordinates during `paint`.
 class RenderLiquidGlassBackdrop extends RenderProxyBox {
   RenderLiquidGlassBackdrop({
     required ui.FragmentShader? shader,
@@ -798,8 +757,6 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
         activeShader,
         g,
       );
-      // Filters backed by the same shader compare equal even when its uniforms
-      // move. A new layer forces the updated uniforms into the scene.
       if (!unchanged || _backdropLayerHandle.layer == null) {
         _backdropLayerHandle.layer = BackdropFilterLayer(
           filter: filter,
@@ -821,7 +778,6 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
       return;
     }
 
-    // Use a translucent vector capsule when shader filters are unavailable.
     _clipLayerHandle.layer = null;
     _backdropLayerHandle.layer = null;
     final Canvas canvas = context.canvas;

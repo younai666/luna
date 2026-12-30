@@ -93,8 +93,6 @@ impl RememberNote {
     pub(crate) fn request_terms(&self, text: &str) -> String {
         let mut tokens = terms(&self.fact);
         tokens.extend(terms(&self.topic));
-        // The fact may be a bare value or use a different language from the
-        // user's attribute name. Keep that name searchable in the same row.
         tokens.extend(terms(
             &text[..text
                 .char_indices()
@@ -184,8 +182,6 @@ pub(crate) fn asks_to_remember(text: &str) -> bool {
     }) {
         return fact.trim().chars().count() >= 2;
     }
-    // A bare clarification is ordinary dialogue. Retain the existing explicit
-    // correction form when it supplies a first-person fact to replace.
     ["更正一下", "纠正一下", "correction:"]
         .iter()
         .find_map(|prefix| request.strip_prefix(prefix))

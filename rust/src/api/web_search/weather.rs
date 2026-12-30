@@ -51,7 +51,6 @@ const MAINLAND_CITIES: &[&str] = &[
     "Shanghai",
 ];
 const CHINA: (&str, &str) = ("CN", "China");
-// Each row ties public names in different languages to one administrative place.
 const OTHER_CITIES: &[(&[&str], (&str, &str))] = &[
     (&["香港", "Hong Kong"], ("HK", "Hong Kong")),
     (&["澳门", "Macao", "Macau"], ("MO", "Macao")),
@@ -498,7 +497,6 @@ pub(crate) fn contains_detailed_location(text: &str) -> bool {
                     {
                         return false;
                     }
-                    // Only public mission names can disambiguate a numbered spacecraft.
                     let name = prefix.trim_end_matches(digit);
                     ch != '号'
                         || prefix[name.len()..].chars().count() > 3
@@ -788,7 +786,7 @@ pub(super) async fn search(location: &Location, search_deadline: Instant) -> Opt
                 }
                 place = Some(resolved);
             }
-            Ok(None) => (), // Not every locality is present in the names database.
+            Ok(None) => (),
             Err(error) => mark_engine_outcome(SearchEngine::OpenMeteo, Err(error), Instant::now()),
         }
     }
@@ -807,7 +805,6 @@ pub(super) async fn search(location: &Location, search_deadline: Instant) -> Opt
 }
 
 fn wttr_deadline(now: Instant, search_deadline: Instant) -> Option<Instant> {
-    // Avoid opening a connection when most of the shared budget is spent.
     (search_deadline.saturating_duration_since(now) >= MIN_WTTR_HEADROOM)
         .then(|| (now + WTTR_REQUEST_BUDGET).min(search_deadline))
 }
@@ -847,8 +844,6 @@ fn parse_open_meteo(body: &str, place: &Place, url: &str) -> Option<WebSearchHit
     let mut snippet = format!("{zone} 当地时间，温度 ℃ / 降水量 mm / 降水概率\n");
     for (index, time) in times.iter().enumerate() {
         let time = parse_local_hour(time.as_str()?)?;
-        // Global locations with a daylight saving transition can repeat or skip
-        // a local hour; the upstream still returns 24 distinct forecast steps.
         use std::fmt::Write as _;
         let temp = hourly["temperature_2m"][index].as_f64()?;
         let rain = hourly["precipitation"][index].as_f64()?;

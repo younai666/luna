@@ -21,7 +21,6 @@ import 'package:luna/widgets/luna_surface.dart';
 
 part 'customize/text_model_config_screen.dart';
 
-/// Opens the text and image model settings for one character card.
 class CustomizeScreen extends StatefulWidget {
   const CustomizeScreen({super.key, this.cardId});
 

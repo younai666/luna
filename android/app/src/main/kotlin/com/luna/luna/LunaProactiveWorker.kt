@@ -105,7 +105,6 @@ internal class LunaProactiveWorker(
             try {
                 if (wakeLock?.isHeld == true) wakeLock.release()
             } catch (_: Throwable) {
-                // Ignore.
             }
         }
     }

@@ -126,7 +126,7 @@ fn local_maintenance_prunes_dead_sources_dedups_and_records_run() {
                 "INSERT INTO portrait_sources VALUES(?1,'missing_note',0)",
                 [CARD],
             )
-            .ok(); // FK may reject missing_note; insert retired note case below instead.
+            .ok();
             Ok(())
         })
         .unwrap();
@@ -276,12 +276,10 @@ fn consolidation_supersessions_retire_ordinary_and_route_protected_to_review() {
     assert_eq!(new_pin_priv, 1);
     assert_eq!(new_pin_phase, "review");
 
-    // `count_entries` excludes retired note `old_ord`.
     let summary = store.count_summary(CARD, TODAY).unwrap();
     assert_eq!(summary.visible_count, 3);
     assert_eq!(summary.pending_review_count, 1);
 
-    // Resolve review with edited content.
     store
         .resolve_review(CARD, "new_pin", true, Some("偶尔喝一杯低因拿铁"), TODAY, 2_500)
         .unwrap();
@@ -370,7 +368,6 @@ fn consolidation_rejects_fabricated_or_recalled_topic_sources() {
     let outcome = store.commit_consolidation(&plan, proposal, 3_100, None).unwrap();
     assert_eq!(outcome.topics_updated, 1);
 
-    // Casual directory omits [ref:...] database coordinates; explicit lookup keeps them.
     let casual_lines = store
         .read_with(|db| load_topic_directory_lines(db, CARD, TODAY, 0, i64::MAX))
         .unwrap();
@@ -384,13 +381,11 @@ fn consolidation_rejects_fabricated_or_recalled_topic_sources() {
     let total_chars: usize = explicit_lines.iter().map(|l| l.chars().count()).sum();
     assert!(total_chars <= 450);
 
-    // Casual DM recall hides [ref:...] in dream_topics and observations.
     let casual_ctx = store.context(CARD, Some(CHAT), 2, TODAY, "京都旅行").unwrap();
     assert!(!casual_ctx.dream_topics.is_empty());
     assert!(casual_ctx.dream_topics.iter().all(|l| !l.contains("[ref:")));
     assert!(casual_ctx.observations.iter().all(|l| !l.contains("[ref:")));
 
-    // Explicit recall keeps [ref: msg:...] on recalled note and dream_topics.
     let explicit_ctx = store
         .context(CARD, Some(CHAT), 2, TODAY, "你还记得京都旅行吗？")
         .unwrap();
@@ -473,7 +468,6 @@ fn portrait_allows_relationship_vibe_but_blocks_ooc_dates_and_bad_refs() {
         })
         .unwrap();
 
-    // Natural relationship-vibe summary succeeds without repeating literal bigrams.
     let ok = validate_impression_fields(
         "感觉我们关系变熟了，聊起来更自在，也有点默契。",
         &["n1".into()],
@@ -482,14 +476,12 @@ fn portrait_allows_relationship_vibe_but_blocks_ooc_dates_and_bad_refs() {
     );
     assert!(ok.is_ok(), "{ok:?}");
 
-    // Auto-generated impression between 301 and 360 chars succeeds; >360 chars fails.
     let long_ok = format!("关系变熟了，也更自在。{}", "聊".repeat(329));
     assert_eq!(long_ok.chars().count(), 340);
     assert!(validate_impression_fields(&long_ok, &["n1".into()], &notes, "").is_ok());
     let too_long = format!("关系变熟了，也更自在。{}", "聊".repeat(355));
     assert!(validate_impression_fields(&too_long, &["n1".into()], &notes, "").is_err());
 
-    // OOC phrasing, fabricated dates/numbers, invalid refs, and borrowed unreferenced details stay blocked.
     assert!(validate_impression_fields(
         "作为模型，根据聊天记录觉得你喜欢喝乌龙茶。",
         &["n1".into()],
@@ -601,7 +593,6 @@ fn dated_note_ref_cannot_poison_portrait_sources_and_lasting_impression_survives
         .unwrap()
         .unwrap();
 
-    // Citing a dated note must be rejected from portrait_sources (isolated, never written).
     let raw_with_dated = json!({
         "merges": [],
         "supersessions": [],
@@ -614,7 +605,6 @@ fn dated_note_ref_cannot_poison_portrait_sources_and_lasting_impression_survives
     assert!(bad.reflection.is_none());
     assert!(bad.impression_error.is_some());
 
-    // Citing a note superseded in the same dream run must also be rejected.
     let raw_with_superseded = json!({
         "merges": [],
         "supersessions": [{"old_id": "s_old", "new_id": "s_new"}],
@@ -628,7 +618,6 @@ fn dated_note_ref_cannot_poison_portrait_sources_and_lasting_impression_survives
     assert!(bad_sup.impression_error.is_some());
     assert_eq!(bad_sup.supersessions.len(), 1);
 
-    // Citing only lasting notes commits cleanly and survives portrait_status() & recall!
     let raw_clean = json!({
         "merges": [],
         "supersessions": [{"old_id": "s_old", "new_id": "s_new"}],
@@ -667,7 +656,6 @@ fn consolidation_aborts_on_epoch_drift_with_zero_staging_residue() {
         .unwrap();
     assert_eq!(staged_before, 1);
 
-    // Concurrent user edit drifts epoch & revision.
     store.save_note(CARD, None, "最近也在学摄影", 5, false, TODAY, 4_050).unwrap();
 
     let raw = json!({
@@ -724,18 +712,15 @@ fn consolidation_supports_12_ref_impression_and_manual_unlock() {
         ids.push(nid);
     }
 
-    // Lock manual impression first.
     store.set_impression(CARD, "手写核心印象", 500).unwrap();
     assert!(store.vault(CARD, "月", TODAY).unwrap().manual_impression);
 
-    // Without overwrite_manual_impression, manual impression stays intact.
     let plan_keep = store
         .stage_consolidation(CARD, TODAY, DreamMode::Manual, false, 600)
         .unwrap()
         .unwrap();
     assert!(!plan_keep.update_impression);
 
-    // With overwrite_manual_impression=true, manual lock clears and 12 refs are allowed.
     let plan_unlock = store
         .stage_consolidation(CARD, TODAY, DreamMode::Manual, true, 700)
         .unwrap()
@@ -758,12 +743,10 @@ fn consolidation_supports_12_ref_impression_and_manual_unlock() {
     assert_eq!(vault.impression_sources.len(), 12);
     assert!(vault.summary.contains("橘猫"));
 
-    // Verify 24h throttle prevents immediate automatic re-run.
     assert!(store
         .stage_consolidation(CARD, TODAY, DreamMode::Sleep, false, 800 + 60_000)
         .unwrap()
         .is_none());
-    // After 24h + revoice_pending=1, even manual impression revoices.
     store.set_impression(CARD, "再次手写", 900).unwrap();
     store
         .write_with(|tx| {
@@ -796,7 +779,6 @@ fn group_memory_and_private_chat_search_enforce_privacy() {
         .unwrap()
         .is_some());
 
-    // Private DM search hits assistant & user messages, excludes recalled & its reply.
     let hits = store
         .search_private_chat(CHAT, CARD, "草莓蛋糕", None, 10)
         .unwrap();
@@ -811,7 +793,6 @@ fn group_memory_and_private_chat_search_enforce_privacy() {
         .unwrap()
         .is_empty());
 
-    // Seed group memory + shared DM fact + recalled-source shared DM fact.
     insert_raw_note(&store, "pub_note", "喜欢草莓蛋糕", "饮食", "用户", 0, false, 100, TODAY);
     store
         .write_with(|tx| {
@@ -848,7 +829,6 @@ fn group_memory_and_private_chat_search_enforce_privacy() {
             Ok(())
         })
         .unwrap();
-    // Point global storage only for direct API tests? Avoid touching global state; test store queries.
     let _ = (load_group_memory, delete_group_lore, delete_group_relation, note_id_by_substr);
     let (lore_n, rel_n, shared_n): (i64, i64, i64) = store
         .read_with(|db| {
@@ -887,14 +867,11 @@ fn forgotten_note_impression_stays_hidden_and_rebuilds_after_run_local_maintenan
         })
         .unwrap();
 
-    // Forget `n_forget`.
     store.remove_note(CARD, "n_forget", 500).unwrap();
     let before_maint = store.vault(CARD, "月", TODAY).unwrap();
     assert!(before_maint.summary.is_empty());
     assert!(before_maint.impression_sources.is_empty());
 
-    // Local maintenance clears stored auto impression, wipes all portrait_sources,
-    // and wakes consolidation via pending=1 on 1 surviving eligible note (never revoice_pending).
     let report = store.run_local_maintenance(CARD, TODAY, 1_000).unwrap();
     assert!(report.changed);
 
@@ -929,7 +906,6 @@ fn forgotten_note_impression_stays_hidden_and_rebuilds_after_run_local_maintenan
     assert_eq!(revoice, 0);
     assert_eq!(keep_pending, 1);
 
-    // Immediately following stage_consolidation must NOT deadlock on stored == "" == status.text.
     let plan = store
         .stage_consolidation(CARD, TODAY, DreamMode::Sleep, false, 1_100)
         .unwrap()
@@ -964,7 +940,6 @@ fn forgotten_note_impression_stays_hidden_and_rebuilds_after_run_local_maintenan
         .unwrap();
     assert_eq!(keep_pending_after, 0);
 
-    // When the last remaining note is forgotten, impression stays hidden with no pending loop.
     store.remove_note(CARD, "n_keep", 1_500).unwrap();
     store.run_local_maintenance(CARD, TODAY, 1_600).unwrap();
     let (final_imp, final_ps): (String, i64) = store
@@ -982,7 +957,6 @@ fn forgotten_note_impression_stays_hidden_and_rebuilds_after_run_local_maintenan
         .unwrap()
         .is_none());
 
-    // Manual impression text is preserved even if a dead portrait_sources link exists.
     insert_raw_note(&store, "n_dead", "临时旧笔记", "杂项", "用户", 0, false, 2_000, TODAY);
     store
         .write_with(|tx| {
@@ -1006,7 +980,6 @@ fn forgotten_note_impression_stays_hidden_and_rebuilds_after_run_local_maintenan
     assert_eq!(manual_vault.summary, "我的手写印象");
     assert!(manual_vault.impression_sources.is_empty());
 
-    // Sibling fix 1: undo_notes clears auto impression + portrait_sources and wakes 1 surviving note.
     insert_raw_note(&store, "n_survive", "喜欢看夜景", "爱好", "用户", 0, false, 2_200, TODAY);
     store
         .write_with(|tx| {
@@ -1147,7 +1120,6 @@ fn dream_topic_multi_source_invalidation_and_all_live_invariant() {
             || desc.iter().any(|l| l.contains(&format!("[topic:{slug}]")))
     };
 
-    // Case 1: remove_note deletes the entire multi-source topic immediately.
     {
         let fixture = Fixture::new();
         let store = fixture.open();
@@ -1159,7 +1131,6 @@ fn dream_topic_multi_source_invalidation_and_all_live_invariant() {
         assert!(!topic_visible_anywhere(&store, "t_rm"));
     }
 
-    // Case 2: set_note_archived(true) deletes topic immediately.
     {
         let fixture = Fixture::new();
         let store = fixture.open();
@@ -1170,7 +1141,6 @@ fn dream_topic_multi_source_invalidation_and_all_live_invariant() {
         assert!(!topic_visible_anywhere(&store, "t_arch"));
     }
 
-    // Case 3: save_note content edit deletes topic immediately.
     {
         let fixture = Fixture::new();
         let store = fixture.open();
@@ -1183,7 +1153,6 @@ fn dream_topic_multi_source_invalidation_and_all_live_invariant() {
         assert!(!topic_visible_anywhere(&store, "t_edit"));
     }
 
-    // Case 4: undo_notes deletes topic referencing undone import note.
     {
         let fixture = Fixture::new();
         let store = fixture.open();
@@ -1221,7 +1190,6 @@ fn dream_topic_multi_source_invalidation_and_all_live_invariant() {
         assert!(!topic_visible_anywhere(&store, "t_undo"));
     }
 
-    // Case 5: sync_retractions deletes topic citing recalled message or its note.
     {
         let fixture = Fixture::new();
         let store = fixture.open();
@@ -1247,7 +1215,6 @@ fn dream_topic_multi_source_invalidation_and_all_live_invariant() {
         assert!(!topic_visible_anywhere(&store, "t_retract"));
     }
 
-    // Case 6: run_local_maintenance deletes entire multi-source topic if one source died in SQL.
     {
         let fixture = Fixture::new();
         let store = fixture.open();
@@ -1260,9 +1227,7 @@ fn dream_topic_multi_source_invalidation_and_all_live_invariant() {
                 Ok(())
             })
             .unwrap();
-        // Hidden immediately even before maintenance runs.
         assert!(!topic_visible_anywhere(&store, "t_maint"));
-        // Maintenance deletes the entire dream_topics row instead of pruning only f2.
         store.run_local_maintenance(CARD, TODAY, 500).unwrap();
         let cnt: i64 = store
             .read_with(|db| {
@@ -1276,7 +1241,6 @@ fn dream_topic_multi_source_invalidation_and_all_live_invariant() {
         assert_eq!(cnt, 0);
     }
 
-    // Case 7: fallback path blocks expired, forgotten, hidden, and post-before_ms notes.
     {
         let fixture = Fixture::new();
         let store = fixture.open();
@@ -1337,7 +1301,6 @@ fn pending_self_event_meta_and_empty_revoice_do_not_spin_consolidation() {
     let store = fixture.open();
     store.ensure_role(CARD).unwrap();
 
-    // (a) kind=2 SelfEvent and meta note with pending=1 must not wake dream_delay or consolidation.
     store
         .write_with(|tx| {
             tx.execute(
@@ -1378,7 +1341,6 @@ fn pending_self_event_meta_and_empty_revoice_do_not_spin_consolidation() {
         .unwrap();
     assert_eq!(self_pending, 0);
 
-    // (b) 0-DM-note role with revoice_pending=1 must not spin dream_delay and clears cleanly.
     let fixture2 = Fixture::new();
     let store2 = fixture2.open();
     store2.ensure_role(CARD).unwrap();

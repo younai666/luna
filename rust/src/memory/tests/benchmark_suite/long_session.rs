@@ -36,7 +36,6 @@ fn archive_three_batches(store: &Store) -> u32 {
     let first = plan();
     assert!(first.input().validate("incomplete").is_err());
     assert_eq!(boundary(), 0);
-    // Sync while the first archive is still in flight.
     append(store, CHAT, CARD, exchange(61, UPDATE, TODAY), AT - 8000);
     batch(
         store,
@@ -90,7 +89,7 @@ fn archived_session_survives_calls_and_both_detached_paths() {
         seed_plan(&store, AT).await;
         let reopened = Store::at(store.data_dir()).unwrap();
         let visible = reopened.role_context_for_proactive(CARD, TODAY, AT, 14).unwrap();
-        assert_eq!(visible.recent_start, 107); // 122 rows, one retracted inside this window.
+        assert_eq!(visible.recent_start, 107);
         let ctx = reopened.context(CARD, Some(CHAT), start, TODAY, "说点别的吧").unwrap();
         assert!(ctx.recent_background.iter().any(|s| s.contains(SUMMARY)), "{ctx:?}");
         let messages = json!([{"role":"user","content":UPDATE},{"role":"assistant","content":"嗯，我在听。"},{"role":"user","content":"说点别的吧"}]);
@@ -269,8 +268,6 @@ fn cancelled_interview_stops_due_gate_and_next_day_checkin_after_reopen() {
             );
         }
     }
-    // Move the entire event out of both the raw prompt window and the
-    // proactive engine's ten most recent rows before checking the next tick.
     let filler = (4..=20).flat_map(|n| exchange(n, "晚安。", TODAY)).collect();
     append(&store, CHAT, CARD, filler, AT);
     let archive = store
@@ -294,7 +291,6 @@ fn cancelled_interview_stops_due_gate_and_next_day_checkin_after_reopen() {
     let (card, _) = crate::api::provider_config::character_reply_context(Some(CARD)).unwrap();
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         seed_plan(&reopened, now).await;
-        // No recent utterance can supply the correction when the call connects.
         let opening = realtime_call_context(
             CARD.into(), Some(CHAT.into()), Vec::new(), start, "2026-12-07T12:00:00+08:00".into(),
         ).await.unwrap();

@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 
-/// Chinese localization strings consumed by `prism_ui` popups, sheets, and controls.
 class LunaPrismLocalizations extends prism.UiLocalizations {
   LunaPrismLocalizations();
 

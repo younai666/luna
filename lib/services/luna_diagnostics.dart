@@ -70,8 +70,6 @@ typedef LunaLogEntry = ({
   String? detail,
 });
 
-/// Bounded, app-private diagnostics. Free-form details are reserved for local
-/// memory history errors. Provider responses are classified by event only.
 class LunaDiagnostics {
   LunaDiagnostics._();
   static const int _limit = 240;
@@ -132,13 +130,11 @@ class LunaDiagnostics {
         }
       }
     } on Exception {
-      // Diagnostic persistence cannot block application startup or chat.
     } finally {
       _scheduleSave();
     }
   }
 
-  // Match fixed transport messages. Provider-supplied text never enters the log.
   static LunaEvent chatFailureFor(int status, String detail) =>
       switch (status) {
         401 || 403 => LunaEvent.chatAuthFailed,
@@ -181,7 +177,6 @@ class LunaDiagnostics {
     message.replaceAll(RegExp(r'[\x00-\x1f\x7f]+'), ' ').runes.take(160),
   );
 
-  // Never include model output, serde excerpts or credentials in diagnostics.
   static String? memoryFailureReason(Object error) {
     final cause = switch (error) {
       String message => message,
@@ -304,7 +299,6 @@ class LunaDiagnostics {
         );
         await temporary.rename(file.path);
       } on FileSystemException {
-        // The current session remains readable if app-private storage is full.
       }
     });
   }

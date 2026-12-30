@@ -1,4 +1,3 @@
-# Preview by default. Close builds first; -Archive is read-only and outside the repo.
 [CmdletBinding()]
 param(
     [switch]$Apply,

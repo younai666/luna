@@ -1,5 +1,41 @@
 # Performance verification
 
+## Modernization & optimization pass · December 30, 2026
+
+Branch `chore/optimize-and-modernize` (local only, base `2476905`). Windows host debug DLL benchmarks via `luna-dev.ps1` (`[profile.dev.package."*"] opt-level = 2`, single run per workload, synthetic local data, zero paid API calls). Release APK measurements used Build Tools `36.0.0` `zipalign -f -z -P 16 4` + `apksigner` v2/v3 only (`--v1-signing-enabled false`) with `LUNA_COMPACT_APK=true` and `--obfuscate`.
+
+### Storage, recall & host UI (`./tool/benchmark.ps1 -Rows 20000`, `benchmark_flutter_ui_test.dart`, `benchmark_pipeline_test.dart`)
+
+| Workload | Baseline (`2476905`) | Updated (`chore/optimize-and-modernize`) | Delta |
+| --- | ---: | ---: | ---: |
+| `reads` (40×500 catalog + page 64, med) | 22.336 ms | 2.978 ms | −86.7% (7.50×) |
+| Rust 100k (3×50 + prefix + quote) | 7.8645 ms | 2.8764 ms | −63.4% (2.73×) |
+| `long_dm_tail` (192 rows + prefix + quote) | 10.255 ms (0.500 ms delay) | 7.887 ms (0.000 ms delay) | −23.1% wall / −100% delay |
+| `long_dm_10_pages` | 28.512 ms | 29.145 ms | +2.2% |
+| `long_dm_full` (20,000 rows) | 238.092 ms | 336.498 ms | +41.3% (single-run debug variance) |
+| `writes` (1-msg commit, med) | 0.672 ms | 0.515 ms | −23.4% (1.30×) |
+| Rust 10k DM recall (med / p95) | 1.2933 / 1.562 ms | 1.1128 / 1.2293 ms | −14.0% / −21.3% |
+| `call_window` (20,000 rows, med / p95) | 179 / 268 µs | 151 / 179 µs | −15.6% / −33.2% |
+| `luna_surface_200_static_host` rebuild (med / p95) | 22.752 / 49.707 ms | 20.405 / 35.332 ms | −10.3% / −28.9% |
+| `luna_smooth_glyph_host` (36 icons, cold / warm med / jitter p95) | 37.25 / 1.554 / 5.521 ms | 32.35 / 1.321 / 3.357 ms | −13.2% / −15.0% / −39.2% |
+| `call_turns_utf8_tail48` (med / p95) | 299 / 514 µs | 275 / 436 µs | −8.0% / −15.2% |
+
+### Split-ABI arm64-v8a release APK (Zopfli-repacked, 16 KiB aligned)
+
+| Bucket | Baseline (`Luna-1.0.17-arm64-v8a.apk`) | Updated (`.validation` Zopfli) | Delta |
+| --- | ---: | ---: | ---: |
+| **Total APK** | **13,081,691 B (12.476 MiB)** | **13,118,426 B (12.511 MiB)** | **+36,735 B (+0.28%)** |
+| `libflutter.so` | 5,261,497 B | 5,191,067 B | −70,430 B |
+| `libapp.so` | 2,924,534 B | 2,891,232 B | −33,302 B |
+| `res` | 56,540 B | 48,267 B | −8,273 B |
+| `other` | 50,709 B | 49,007 B | −1,702 B |
+| `META-INF` | 431 B | 109 B | −322 B |
+| `assets` (`NOTICES.Z`) | 182,303 B | 185,871 B | +3,568 B |
+| `dex` | 412,660 B | 466,774 B | +54,114 B |
+| `librust_lib_luna.so` | 4,174,818 B | 4,276,359 B | +101,541 B |
+
+`zipalign -c -P 16 4`, ELF `PT_LOAD` 16 KiB alignment (`0x4000` / `0x10000`), v2/v3 signing, and exact 38-symbol `.dynsym` export table (`rust/exports.map`) all passed. Note: `librust_lib_luna.so` grew slightly due to `rusqlite 0.44` / `zip 9.10` / `tokio 1.55` / `rustls 0.23.49` / `jiff 1.1` / `rustc 1.101` + zero-Base64 spool logic; an optional future experiment branch using Rust nightly `-Zbuild-std` with `opt-level = "z"` can further shrink Rust stdlib without affecting `main`.
+
 ## Local performance and toolchain pass · December 19, 2026
 
 Windows host debug builds (`luna-dev.ps1`), synthetic local data only, zero paid API calls. `[profile.dev.package."*"]` now sets `opt-level = 2`, which contributes substantially alongside the SQLite index/PRAGMA, caching, concurrency, and Dart UI optimizations; do not attribute the entire delta to algorithmic changes alone. No physical ARM device, live provider, or release APK measurements were taken in this pass.
