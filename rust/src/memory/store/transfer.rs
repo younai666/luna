@@ -91,11 +91,9 @@ impl Store {
                 let key = format!("import:{}", id()?);
                 let date = n.date.as_deref().unwrap_or("");
                 // Unknown chronology sorts before live evidence, never as a new event.
-                let source = day(date).filter(|_| date < today).map_or(0, |d| {
-                    d.and_time(chrono::NaiveTime::MIN)
-                        .and_utc()
-                        .timestamp_millis()
-                });
+                let source = day(date)
+                    .filter(|_| date < today)
+                    .map_or(0, crate::chat_time::date_to_utc_millis);
                 let normalized = normalize(&n.content);
                 let topic = if n.topic.is_empty() {
                     normalized.chars().take(48).collect()

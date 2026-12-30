@@ -507,7 +507,7 @@ async fn wave_deadline_returns_available_evidence_and_cancels_stalls() {
 
 #[test]
 fn ranking_promotes_recent_primary_sources_and_suppresses_link_farms() {
-    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+    let today = jiff::civil::date(2026, 12, 8);
     let query = unscoped("Rust latest release");
     let evidence = |title, url, date: Option<&str>| {
         WebSearchHit {
@@ -561,7 +561,7 @@ fn ranking_promotes_recent_primary_sources_and_suppresses_link_farms() {
 
 #[test]
 fn gating_requires_independent_publishers_with_relevant_informative_content() {
-    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+    let today = jiff::civil::date(2026, 12, 8);
     let query = SearchQuery {
         exact_subject: Some("八股鱼".into()),
         ..unscoped("八股鱼 网络梗 来源")

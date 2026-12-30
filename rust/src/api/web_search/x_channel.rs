@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use chrono::DateTime;
+use crate::chat_time::{parse_datetime_fmt, utc_date_from_timestamp};
 use serde_json::Value;
 use tokio::task::JoinSet;
 use url::{form_urlencoded, Url};
@@ -299,9 +299,8 @@ fn extract_nitter_status_pair(card: &str) -> Option<(String, String)> {
 fn parse_nitter_date(raw: &str) -> Option<String> {
     let cleaned = raw.replace("UTC", "+0000").replace('·', "");
     let compact = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    chrono::NaiveDateTime::parse_from_str(&compact, "%b %e, %Y %l:%M %p %z")
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(&compact, "%b %e, %Y %H:%M %p %z"))
-        .ok()
+    parse_datetime_fmt("%b %e, %Y %l:%M %p %z", &compact)
+        .or_else(|| parse_datetime_fmt("%b %e, %Y %H:%M %p %z", &compact))
         .map(|dt| dt.date().to_string())
         .or_else(|| parsers::display_date(raw))
 }
@@ -408,8 +407,8 @@ pub(super) async fn enrich_x_hits_fxembed(hits: &mut [WebSearchHit], deadline: I
             let retweets = tw["retweets"].as_u64();
             let date = tw["created_timestamp"]
                 .as_i64()
-                .and_then(|ts| DateTime::from_timestamp(ts, 0))
-                .map(|dt| dt.date_naive().to_string());
+                .and_then(utc_date_from_timestamp)
+                .map(|dt| dt.to_string());
             let mut meta = format!("@{author}");
             if let Some(l) = likes {
                 meta.push_str(&format!(" · ♥{l}"));
@@ -620,8 +619,8 @@ pub(super) fn parse_fxembed_status_v1(
         .unwrap_or("x");
     let pub_date = s["created_timestamp"]
         .as_i64()
-        .and_then(|ts| DateTime::from_timestamp(ts, 0))
-        .map(|dt| dt.date_naive().to_string());
+        .and_then(utc_date_from_timestamp)
+        .map(|dt| dt.to_string());
     let mut text = format!("@{author} · ♥{}\n{}", s["likes"].as_u64().unwrap_or(0), s["text"].as_str()?.trim());
     if let Some(q) = s.get("quote").filter(|v| v.is_object()) {
         if let Some(qt) = q["text"].as_str() {

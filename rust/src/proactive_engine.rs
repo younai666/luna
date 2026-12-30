@@ -869,7 +869,7 @@ fn build_stage2_prompt(
         .chain(pending_turns.iter().filter(|(user, _, _)| *user).map(|(_, _, at)| *at))
         .fold(state.last_user_msg_at_ms, i64::max);
     let since_user = if last_user_at > 0 {
-        let delta = chrono::TimeDelta::milliseconds((now_ms - last_user_at).max(0));
+        let delta = crate::chat_time::SignedDuration::from_millis((now_ms - last_user_at).max(0));
         crate::api::chat_completion::format_elapsed(delta)
     } else {
         "尚未记录对方发言".into()

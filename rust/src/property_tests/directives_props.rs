@@ -5,7 +5,7 @@
 //! - `api::chat_completion::group::{group_directive_draft, group_reaction_emoji}`
 //! - `api::voice::strip_history_prefix`
 
-use chrono::TimeDelta;
+use crate::chat_time::{parse_datetime_fmt, parse_time_fmt, SignedDuration};
 
 use crate::api::chat_completion::{
     format_elapsed, group_directive_draft, group_reaction_emoji, is_chat_timestamp,
@@ -244,9 +244,9 @@ fn prop_is_chat_timestamp_soundness() {
         |s| {
             let got = is_chat_timestamp(s);
             let expected = match s.len() {
-                5 => chrono::NaiveTime::parse_from_str(s, "%H:%M").is_ok()
+                5 => parse_time_fmt("%H:%M", s).is_some()
                     && s.as_bytes().iter().enumerate().all(|(i, b)| if i == 2 { *b == b':' } else { b.is_ascii_digit() }),
-                16 => chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").is_ok()
+                16 => parse_datetime_fmt("%Y-%m-%d %H:%M", s).is_some()
                     && s.as_bytes().iter().enumerate().all(|(i, b)| match i {
                         4 | 7 => *b == b'-',
                         10 => *b == b' ',
@@ -303,7 +303,7 @@ fn prop_format_elapsed_total_and_non_empty() {
         |rng: &mut Rng| rng.range_i64(0, 1000 * 86_400),
         |secs| super::harness::shrink_i64(secs),
         |&secs| {
-            let out = format_elapsed(TimeDelta::seconds(secs));
+            let out = format_elapsed(SignedDuration::from_secs(secs));
             if out.is_empty() {
                 return fail(format!("empty output for {secs}s"));
             }

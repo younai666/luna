@@ -289,10 +289,9 @@ pub(crate) fn current_date_ymd() -> String {
     current_search_date().to_string()
 }
 
-fn current_search_date() -> chrono::NaiveDate {
-    chrono::DateTime::from_timestamp(unix_now() as i64 + 8 * 3600, 0)
-        .unwrap_or_default()
-        .date_naive()
+fn current_search_date() -> jiff::civil::Date {
+    crate::chat_time::utc_date_from_timestamp(unix_now() as i64 + 8 * 3600)
+        .unwrap_or_else(|| jiff::civil::date(1970, 1, 1))
 }
 
 /// Each slice is one parallel wave, from first-hand sources to fallbacks.

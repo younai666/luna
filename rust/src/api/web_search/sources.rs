@@ -1,6 +1,6 @@
 use std::{borrow::Cow, ops::Range};
 
-use chrono::{DateTime, NaiveDate};
+use crate::chat_time::{parse_date_fmt, utc_date_from_timestamp, MessageTime};
 use serde_json::Value;
 use url::Url;
 
@@ -439,9 +439,7 @@ fn explicit_bilibili_range(query: &str) -> Option<((u64, u64), Range<usize>)> {
                 return None;
             }
             let value = query.get(start..start + 10)?;
-            NaiveDate::parse_from_str(value, "%Y-%m-%d")
-                .ok()
-                .map(|date| (start, date))
+            parse_date_fmt("%Y-%m-%d", value).map(|date| (start, date))
         });
     let (start, from) = dates.next()?;
     let (end, through) = dates.next()?;
@@ -454,8 +452,8 @@ fn explicit_bilibili_range(query: &str) -> Option<((u64, u64), Range<usize>)> {
     {
         return None;
     }
-    let from = from.and_hms_opt(0, 0, 0)?.and_utc().timestamp() - 8 * 3600;
-    let through = through.and_hms_opt(23, 59, 59)?.and_utc().timestamp() - 8 * 3600;
+    let from = jiff::tz::Offset::UTC.to_timestamp(from.at(0, 0, 0, 0)).ok()?.as_second() - 8 * 3600;
+    let through = jiff::tz::Offset::UTC.to_timestamp(through.at(23, 59, 59, 0)).ok()?.as_second() - 8 * 3600;
     Some((
         (from.try_into().ok()?, through.try_into().ok()?),
         start..end + 10,
@@ -723,7 +721,7 @@ fn parse_registry(body: &str, engine: SearchEngine, name: &str) -> Option<WebSea
 fn parse_fx(body: &str, url: Url, from: &str, to: &str) -> Option<WebSearchHit> {
     let data: Value = serde_json::from_str(body).ok()?;
     let day = data["date"].as_str()?;
-    let date = NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?.to_string();
+    let date = parse_date_fmt("%Y-%m-%d", day)?.to_string();
     let rate = data["rates"][to].as_f64()?;
     if data["base"].as_str()? != from || data["amount"].as_f64()? != 1.0 || !rate.is_finite() || rate <= 0.0 {
         return None;
@@ -737,7 +735,7 @@ fn parse_gdelt(body: &str, limit: usize) -> Vec<WebSearchHit> {
     let data: Value = serde_json::from_str(body).unwrap_or_default();
     data["articles"].as_array().into_iter().flatten().filter_map(|item| {
         let seen = item["seendate"].as_str().and_then(|date| {
-            NaiveDate::parse_from_str(date.get(..8)?, "%Y%m%d").ok().map(|day| day.to_string())
+            parse_date_fmt("%Y%m%d", date.get(..8)?).map(|day| day.to_string())
         });
         let snippet = seen.map_or_else(String::new, |day| format!("GDELT indexed this article on {day}."));
         hit(item["title"].as_str()?, &snippet, item["url"].as_str()?.into(), None, "gdelt")
@@ -755,15 +753,15 @@ fn parse_reddit(body: &str, limit: usize) -> Vec<WebSearchHit> {
         if !link.starts_with("/r/") {
             return None;
         }
-        let date = item["created_utc"].as_f64().and_then(|seconds| DateTime::from_timestamp(seconds as i64, 0))
-            .map(|time| time.date_naive().to_string());
+        let date = item["created_utc"].as_f64().and_then(|seconds| utc_date_from_timestamp(seconds as i64))
+            .map(|time| time.to_string());
         hit(item["title"].as_str()?, item["selftext"].as_str().unwrap_or_default(),
             format!("https://www.reddit.com{link}"), date, "reddit")
     }).take(limit).collect()
 }
 
 fn rfc3339_day(value: &str) -> Option<String> {
-    DateTime::parse_from_rfc3339(value).ok().map(|time| time.date_naive().to_string())
+    MessageTime::parse_from_rfc3339(value).map(|time| time.date_naive().to_string())
 }
 
 fn hit(title: &str, snippet: &str, url: String, pub_date: Option<String>, source: &'static str) -> Option<WebSearchHit> {
@@ -792,7 +790,7 @@ mod tests {
     }
 
     fn timestamp(value: &str) -> u64 {
-        DateTime::parse_from_rfc3339(value).unwrap().timestamp() as u64
+        MessageTime::parse_from_rfc3339(value).unwrap().timestamp() as u64
     }
 
     #[test]

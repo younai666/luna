@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use chrono::DateTime;
+use crate::chat_time::MessageTime;
 use serde_json::{json, Value};
 use url::Url;
 
@@ -512,7 +512,7 @@ fn parse_gql_result(raw: &Value, id_hint: Option<&str>) -> ParsedGql {
     let text = expand_tco_single_pass(&decode_xml_entities(raw_text), &links);
     let created_at = obj["details"]["created_at_ms"]
         .as_i64()
-        .and_then(DateTime::from_timestamp_millis)
+        .and_then(MessageTime::from_timestamp_millis)
         .map(|dt| dt.date_naive().to_string());
     let parent = obj["reply_to_results"]["rest_id"]
         .as_str()

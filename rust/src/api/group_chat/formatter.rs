@@ -142,9 +142,9 @@ fn photo_caption(message: &GroupMessageDto) -> Option<String> {
 }
 
 fn message_rfc3339(message: &GroupMessageDto) -> Option<String> {
-    let utc = chrono::DateTime::from_timestamp_millis(message.sent_at_ms)?;
-    let offset = chrono::FixedOffset::east_opt(message.local_offset_minutes * 60)?;
-    Some(utc.with_timezone(&offset).to_rfc3339())
+    let utc = crate::chat_time::MessageTime::from_timestamp_millis(message.sent_at_ms)?;
+    let offset = crate::chat_time::offset_east_seconds(message.local_offset_minutes * 60)?;
+    Some(utc.with_timezone(offset).to_rfc3339())
 }
 
 pub(super) fn body(message: &GroupMessageDto) -> String {
@@ -787,7 +787,7 @@ pub(super) fn format_with_proactive(
         ),
     };
     if let Some(prev) = prev_msg {
-        let delta = chrono::TimeDelta::milliseconds(current_at_ms.saturating_sub(prev.sent_at_ms));
+        let delta = crate::chat_time::SignedDuration::from_millis(current_at_ms.saturating_sub(prev.sent_at_ms));
         if delta >= crate::api::chat_completion::CHAT_SEPARATOR_GAP {
             let prev_clock = resolve_local_clock(prev.sent_at_ms, prev.local_offset_minutes);
             let curr_clock = resolve_local_clock(current_at_ms, current.local_offset_minutes);
@@ -796,7 +796,7 @@ pub(super) fn format_with_proactive(
                 "current_at": format!("{} {}", curr_clock.local_date, curr_clock.hhmm),
                 "elapsed": crate::api::chat_completion::format_elapsed(delta),
             });
-        } else if delta >= chrono::TimeDelta::minutes(5) {
+        } else if delta >= crate::chat_time::SignedDuration::from_mins(5) {
             status["time_gap"] = json!({"elapsed": crate::api::chat_completion::format_elapsed(delta)});
         }
     }
@@ -820,8 +820,8 @@ pub(super) fn format_with_proactive(
         .max();
     let my_last_spoke_ago = match my_last_spoke_ms {
         Some(ts) => {
-            let delta = chrono::TimeDelta::milliseconds(current.now.saturating_sub(ts));
-            if delta.num_minutes() == 0 {
+            let delta = crate::chat_time::SignedDuration::from_millis(current.now.saturating_sub(ts));
+            if delta.as_mins() == 0 {
                 "刚刚".to_owned()
             } else {
                 format!(

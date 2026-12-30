@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 use std::time::Instant;
 
-use chrono::{FixedOffset, TimeDelta};
+use crate::chat_time::{Offset, SignedDuration};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
@@ -23,7 +23,7 @@ use super::timeline::{
 use super::{now_ms, IMPRESSION_LIMIT, RECENT_QUERY_MESSAGES};
 
 const MAX_RECALL: usize = 5;
-const GAP: TimeDelta = TimeDelta::hours(3);
+const GAP: SignedDuration = SignedDuration::from_hours(3);
 
 mod group;
 mod social;
@@ -105,7 +105,7 @@ pub(crate) struct RecallQuery {
     explicit: bool,
     recent: bool,
     history: Option<HistoryIntent>,
-    local_offset: Option<FixedOffset>,
+    local_offset: Option<Offset>,
     before_ms: i64,
 }
 
@@ -138,7 +138,7 @@ impl RecallQuery {
             explicit,
             history: HistoryIntent::parse(text),
             recent: asks_about_recent_memory(text),
-            local_offset: time.map(|time| *time.offset()),
+            local_offset: time.map(MessageTime::offset),
             before_ms: time.map_or_else(now_ms, |time| time.timestamp_millis()),
         }
     }
@@ -146,7 +146,7 @@ impl RecallQuery {
     pub(crate) fn with_current_text(
         mut self,
         text: &str,
-        offset: Option<FixedOffset>,
+        offset: Option<Offset>,
         before_ms: i64,
     ) -> Self {
         self.raw_text = text.to_owned();

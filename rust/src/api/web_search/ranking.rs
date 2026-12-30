@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
-use chrono::NaiveDate;
+use crate::chat_time::parse_date_fmt;
+use jiff::civil::Date;
 use url::{form_urlencoded, Url};
 
 use crate::provider_endpoint::loopback_or_public;
@@ -543,11 +544,11 @@ pub(super) struct SearchSignals {
     today_only: bool,
     topical: bool,
     meme: bool,
-    today: NaiveDate,
+    today: Date,
 }
 
 impl SearchSignals {
-    pub(super) fn new(query: &SearchQuery, today: NaiveDate) -> Self {
+    pub(super) fn new(query: &SearchQuery, today: Date) -> Self {
         let generic_headlines = sources::chinese_headline_feed(query);
         let core = if super::topical_query(&query.keywords) {
             news_terms(&query.keywords)
@@ -606,8 +607,8 @@ impl SearchSignals {
     }
 
     fn age(&self, hit: &WebSearchHit) -> Option<i64> {
-        let date = NaiveDate::parse_from_str(hit.pub_date.as_deref()?, "%Y-%m-%d").ok()?;
-        let age = (self.today - date).num_days();
+        let date = parse_date_fmt("%Y-%m-%d", hit.pub_date.as_deref()?)?;
+        let age = date.duration_until(self.today).as_hours() / 24;
         (age >= -1).then_some(age.max(0))
     }
 

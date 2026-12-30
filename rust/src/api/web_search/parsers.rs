@@ -4,7 +4,8 @@ use super::{
     clean_snippet, decode_xml_entities, extract_tag_inner_between, extract_xml_tag, is_domain,
     public_result_url, WebSearchHit,
 };
-use chrono::{DateTime, NaiveDate};
+use crate::chat_time::{parse_date_fmt, parse_datetime_fmt, utc_date_from_timestamp, MessageTime};
+use jiff::civil::Date;
 use serde_json::Value;
 use url::Url;
 
@@ -277,14 +278,9 @@ pub(super) fn element_content<'a>(
 
 pub(super) fn display_date(raw: &str) -> Option<String> {
     let raw = raw.trim();
-    let date = DateTime::parse_from_rfc3339(raw)
-        .ok()
+    let date = MessageTime::parse_from_rfc3339(raw)
         .map(|date| date.date_naive())
-        .or_else(|| {
-            DateTime::parse_from_rfc2822(raw)
-                .ok()
-                .map(|date| date.date_naive())
-        })
+        .or_else(|| MessageTime::parse_from_rfc2822(raw).map(|date| date.date_naive()))
         .or_else(|| {
             [
                 "%Y-%m-%d",
@@ -295,19 +291,19 @@ pub(super) fn display_date(raw: &str) -> Option<String> {
                 "%B %d, %Y",
             ]
             .iter()
-            .find_map(|format| NaiveDate::parse_from_str(raw, format).ok())
+            .find_map(|format| parse_date_fmt(format, raw))
         })
         .or_else(|| {
             ["%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%Y年%m月%d日 %H:%M"]
                 .iter()
-                .find_map(|format| chrono::NaiveDateTime::parse_from_str(raw, format).ok())
+                .find_map(|format| parse_datetime_fmt(format, raw))
                 .map(|date| date.date())
         })
         .or_else(|| relative_chinese_date(raw, super::unix_now()));
     date.map(|date| date.to_string())
 }
 
-fn relative_chinese_date(raw: &str, now: u64) -> Option<NaiveDate> {
+fn relative_chinese_date(raw: &str, now: u64) -> Option<Date> {
     let elapsed = match raw {
         "今天" | "刚刚" => 0,
         "昨天" => 86_400,
@@ -324,7 +320,7 @@ fn relative_chinese_date(raw: &str, now: u64) -> Option<NaiveDate> {
             })?,
     };
     let china_time = now.checked_sub(elapsed)?.checked_add(8 * 3600)?;
-    DateTime::from_timestamp(china_time.try_into().ok()?, 0).map(|date| date.date_naive())
+    utc_date_from_timestamp(china_time.try_into().ok()?)
 }
 
 pub(super) fn publication_date(card: &str, snippet: &str) -> Option<String> {
@@ -895,7 +891,7 @@ mod tests {
         let hits = parse_bing_html(html, 10);
         assert_eq!(hits[0].pub_date.as_deref(), Some("2026-09-03"));
         assert!(hits[1].pub_date.is_none());
-        let at = DateTime::parse_from_rfc3339("2026-12-08T00:30:00+08:00")
+        let at = MessageTime::parse_from_rfc3339("2026-12-08T00:30:00+08:00")
             .unwrap()
             .timestamp() as u64;
         assert_eq!(

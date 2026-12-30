@@ -269,7 +269,7 @@ fn normalize_one_turn<'a>(
             let local_hhmm = b
                 .local_hhmm
                 .clone()
-                .or_else(|| sent_at.map(|t| t.format("%H:%M").to_string()));
+                .or_else(|| sent_at.map(MessageTime::format_hhmm));
             let (pure_text, recalled_text) = if kind == BubbleKind::Recalled {
                 let raw = b.text.trim();
                 let cleaned = raw
@@ -452,7 +452,7 @@ fn normalize_legacy_turn<'a>(turn: &'a ChatTurnInput, wire_role: &'static str) -
                 raw_slice
             };
             let sent_at = parse_message_time(time.sent_at.as_deref());
-            let local_hhmm = sent_at.map(|t| t.format("%H:%M").to_string());
+            let local_hhmm = sent_at.map(MessageTime::format_hhmm);
             let quote = valid_quotes.iter().enumerate().find_map(|(qi, q)| {
                 (!used_quotes[qi] && q.after_bytes as usize == end).then(|| {
                     used_quotes[qi] = true;

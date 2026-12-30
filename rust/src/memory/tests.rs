@@ -133,7 +133,7 @@ impl Store {
         self.recall(card, conversation, start, day, query, request, None)
     }
 }
-use chrono::TimeDelta;
+use crate::chat_time::SignedDuration as TimeDelta;
 use rusqlite::{params, Connection};
 
 use super::input::MOMENT_LIFETIME;

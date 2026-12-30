@@ -3,7 +3,7 @@
 //! Reddit JSON + block guard, Tencent stock quotes via UTF-8 smartbox + ASCII qt).
 use std::time::{Duration, Instant};
 
-use chrono::DateTime;
+use crate::chat_time::utc_date_from_timestamp;
 use serde_json::Value;
 use url::{form_urlencoded, Url};
 
@@ -427,8 +427,8 @@ pub(super) fn parse_v2ex_topics(body: &str, limit: usize) -> Vec<WebSearchHit> {
             let content = clean_snippet(t["content"].as_str().unwrap_or_default(), 220);
             let date = t["created"]
                 .as_i64()
-                .and_then(|ts| DateTime::from_timestamp(ts, 0))
-                .map(|dt| dt.date_naive().to_string());
+                .and_then(utc_date_from_timestamp)
+                .map(|dt| dt.to_string());
             let prefix = if node.is_empty() {
                 format!("{replies} 回复")
             } else {
@@ -474,8 +474,8 @@ async fn read_v2ex_topic(
     let total_replies = topic["replies"].as_u64().unwrap_or(0);
     let date = topic["created"]
         .as_i64()
-        .and_then(|ts| DateTime::from_timestamp(ts, 0))
-        .map(|dt| dt.date_naive().to_string());
+        .and_then(utc_date_from_timestamp)
+        .map(|dt| dt.to_string());
     let mut parts = vec![format!(
         "@{author}: {}",
         topic["content"].as_str().unwrap_or_default().trim()
@@ -550,8 +550,8 @@ pub(super) fn parse_bilibili_view(url: &Url, body: &str) -> Option<WebSearchHit>
     let pub_date = d["pubdate"]
         .as_i64()
         .and_then(|ts| ts.checked_add(8 * 3600))
-        .and_then(|ts| DateTime::from_timestamp(ts, 0))
-        .map(|dt| dt.date_naive().to_string());
+        .and_then(utc_date_from_timestamp)
+        .map(|dt| dt.to_string());
     let mut text = format!(
         "UP主 {author} · 分区 {tname} · 时长 {}:{:02} · 播放 {view} · 点赞 {like} · 投币 {coin} · 评论 {reply}",
         duration / 60,
@@ -608,8 +608,8 @@ pub(super) async fn fetch_bilibili_popular(
             let pub_date = v["pubdate"]
                 .as_i64()
                 .and_then(|ts| ts.checked_add(8 * 3600))
-                .and_then(|ts| DateTime::from_timestamp(ts, 0))
-                .map(|dt| dt.date_naive().to_string());
+                .and_then(utc_date_from_timestamp)
+                .map(|dt| dt.to_string());
             let snippet = if desc.is_empty() {
                 format!("UP主 {owner} · 播放 {view}")
             } else {
@@ -655,8 +655,8 @@ pub(super) fn parse_reddit_thread_json(url: &Url, body: &str) -> Option<WebSearc
     let selftext = post["selftext"].as_str().unwrap_or_default().trim();
     let pub_date = post["created_utc"]
         .as_f64()
-        .and_then(|s| DateTime::from_timestamp(s as i64, 0))
-        .map(|dt| dt.date_naive().to_string());
+        .and_then(|s| utc_date_from_timestamp(s as i64))
+        .map(|dt| dt.to_string());
     let mut parts = vec![format!("u/{author} · ▲{score} · {num_comments} 评论")];
     if !selftext.is_empty() {
         parts.push(selftext.to_owned());

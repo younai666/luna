@@ -1,4 +1,5 @@
-use chrono::{FixedOffset, NaiveDate};
+use crate::chat_time::{MessageTime, Offset};
+use jiff::civil::Date;
 use rusqlite::{named_params, Connection, OptionalExtension};
 use serde::Serialize;
 
@@ -10,7 +11,7 @@ pub(super) struct Timeline<'a> {
     pub conversation: &'a str,
     pub today: &'a str,
     pub cutoff: i64,
-    pub offset: Option<FixedOffset>,
+    pub offset: Option<Offset>,
     pub before_ms: i64,
 }
 
@@ -270,7 +271,7 @@ impl HistoryIntent {
         })
     }
 
-    pub(super) fn local_day(self, today: &str) -> Option<NaiveDate> {
+    pub(super) fn local_day(self, today: &str) -> Option<Date> {
         match self.date {
             HistoryDate::Relative(days) => shift(day(today)?, days),
             _ => None,
@@ -348,7 +349,7 @@ pub(super) fn timeline_quotes(
     intent: HistoryIntent,
 ) -> DbResult<Option<DialogueQuotes>> {
     let day = intent.local_day(target.today).map(|day| day.to_string());
-    let seconds = target.offset.map(|offset| offset.local_minus_utc());
+    let seconds = target.offset.map(|offset| offset.seconds());
     let (from, through) = intent.period.unzip();
     let scope = match intent.date {
         HistoryDate::CurrentConversation => ConversationScope::Current,
@@ -497,10 +498,9 @@ pub(super) fn timeline_quotes(
     Ok(None)
 }
 
-fn quote_time(day: &str, minute: Option<u32>, at: i64, offset: Option<FixedOffset>) -> String {
-    use chrono::Timelike;
+fn quote_time(day: &str, minute: Option<u32>, at: i64, offset: Option<Offset>) -> String {
     let estimated = offset.and_then(|offset| {
-        chrono::DateTime::from_timestamp_millis(at).map(|time| time.with_timezone(&offset))
+        MessageTime::from_timestamp_millis(at).map(|time| time.with_timezone(offset))
     });
     if let Some(minute) = minute {
         format!("{day} {:02}:{:02}", minute / 60, minute % 60)

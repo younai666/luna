@@ -317,7 +317,7 @@ fn parse(engine: SearchEngine, url: &str, body: &str) -> Option<WebSearchHit> {
 }
 
 fn stable(name: &str, version: &str, date: &str) -> Option<(String, String, Option<String>)> {
-    let date = chrono::NaiveDate::parse_from_str(date.get(..10)?, "%Y-%m-%d").ok()?;
+    let date = crate::chat_time::parse_date_fmt("%Y-%m-%d", date.get(..10)?)?;
     if !(2..=3).contains(&version.split('.').count())
         || !version.split('.').all(|n| n.parse::<u32>().is_ok())
     {

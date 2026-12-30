@@ -60,10 +60,9 @@ pub(crate) fn parse_rss_items(xml: &str, source: &'static str, limit: usize) -> 
 }
 
 fn compact_rss_date(raw: &str, source: &str) -> Option<String> {
-    let date = chrono::DateTime::parse_from_rfc2822(raw.trim()).ok()?;
+    let date = crate::chat_time::MessageTime::parse_from_rfc2822(raw.trim())?;
     let day = if matches!(source, "bing_news_zh" | "google_news_rss_zh") {
-        date.with_timezone(&chrono::FixedOffset::east_opt(8 * 3600)?)
-            .date_naive()
+        date.with_timezone(jiff::tz::Offset::constant(8)).date_naive()
     } else {
         date.date_naive()
     };
@@ -177,8 +176,8 @@ pub(super) fn parse_bilibili_json(
             let pub_date = published_at
                 .and_then(|date| i64::try_from(date).ok())
                 .and_then(|date| date.checked_add(8 * 3600))
-                .and_then(|date| chrono::DateTime::from_timestamp(date, 0))
-                .map(|date| date.date_naive().to_string());
+                .and_then(crate::chat_time::utc_date_from_timestamp)
+                .map(|date| date.to_string());
             Some(WebSearchHit {
                 title,
                 snippet,
@@ -521,7 +520,7 @@ mod tests {
 
     #[test]
     fn bilibili_json_normalizes_public_video_citations_and_reports_walls() {
-        let t = chrono::DateTime::parse_from_rfc3339("2026-12-07T19:00:00Z")
+        let t = crate::chat_time::MessageTime::parse_from_rfc3339("2026-12-07T19:00:00Z")
             .unwrap()
             .timestamp() as u64;
         let body = serde_json::json!({"code":0,"data":{"result":[

@@ -6,14 +6,15 @@ use crate::api::group_chat::{
 use crate::api::provider_config::ApiProtocol;
 use crate::background_inbox::{ack_inbox_events_internal, list_pending_inbox_events_internal};
 use crate::memory::SCHEMA_VERSION;
-use chrono::{TimeZone, Utc};
+use crate::chat_time::Offset;
 
 const GROUP: &str = "group_test";
 
 fn at(hour: u32, minute: u32) -> i64 {
-    Utc.with_ymd_and_hms(2026, 12, 8, hour, minute, 0)
+    Offset::UTC
+        .to_timestamp(jiff::civil::date(2026, 12, 8).at(hour as i8, minute as i8, 0, 0))
         .unwrap()
-        .timestamp_millis()
+        .as_millisecond()
 }
 
 fn card(id: &str, scene: &str) -> CharacterCardDto {

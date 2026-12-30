@@ -1,4 +1,5 @@
-use chrono::{Datelike, FixedOffset, TimeZone, Timelike, Utc, Weekday};
+use crate::chat_time::{offset_east_seconds, MessageTime};
+use jiff::civil::Weekday;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
@@ -291,30 +292,28 @@ impl LocalClock {
     }
 }
 
-pub(crate) fn local_datetime(now_ms: i64, offset_minutes: i32) -> chrono::DateTime<FixedOffset> {
+pub(crate) fn local_datetime(now_ms: i64, offset_minutes: i32) -> MessageTime {
     let clamped_offset = offset_minutes.clamp(-12 * 60, 14 * 60);
-    let offset = FixedOffset::east_opt(clamped_offset * 60)
-        .unwrap_or_else(|| FixedOffset::east_opt(8 * 3600).unwrap());
-    let utc = Utc
-        .timestamp_millis_opt(now_ms)
-        .single()
-        .or_else(|| Utc.timestamp_millis_opt(crate::memory::now_ms()).single())
+    let offset = offset_east_seconds(clamped_offset * 60)
+        .unwrap_or_else(|| jiff::tz::Offset::constant(8));
+    let utc = MessageTime::from_timestamp_millis(now_ms)
+        .or_else(|| MessageTime::from_timestamp_millis(crate::memory::now_ms()))
         .unwrap_or_default();
-    utc.with_timezone(&offset)
+    utc.with_timezone(offset)
 }
 
 pub(crate) fn resolve_local_clock(now_ms: i64, offset_minutes: i32) -> LocalClock {
     let local = local_datetime(now_ms, offset_minutes);
     let weekday = local.weekday();
-    let is_weekend = matches!(weekday, Weekday::Sat | Weekday::Sun);
+    let is_weekend = matches!(weekday, Weekday::Saturday | Weekday::Sunday);
     let weekday_label = match weekday {
-        Weekday::Mon => "周一",
-        Weekday::Tue => "周二",
-        Weekday::Wed => "周三",
-        Weekday::Thu => "周四",
-        Weekday::Fri => "周五",
-        Weekday::Sat => "周六",
-        Weekday::Sun => "周日",
+        Weekday::Monday => "周一",
+        Weekday::Tuesday => "周二",
+        Weekday::Wednesday => "周三",
+        Weekday::Thursday => "周四",
+        Weekday::Friday => "周五",
+        Weekday::Saturday => "周六",
+        Weekday::Sunday => "周日",
     }
     .to_string();
     LocalClock {
@@ -322,7 +321,7 @@ pub(crate) fn resolve_local_clock(now_ms: i64, offset_minutes: i32) -> LocalCloc
         minute_of_day: (local.hour() * 60 + local.minute()) as u16,
         is_weekend,
         weekday_label,
-        hhmm: local.format("%H:%M").to_string(),
+        hhmm: local.format_hhmm(),
     }
 }
 

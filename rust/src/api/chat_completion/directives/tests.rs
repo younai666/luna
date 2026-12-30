@@ -359,7 +359,7 @@ fn current_gap_uses_the_feed_threshold_and_local_day() {
             assert_eq!(note["current_at"], current[..16].replace('T', " "));
         } else if gap
             .as_ref()
-            .is_some_and(|g| g.is_break(chrono::TimeDelta::minutes(5)))
+            .is_some_and(|g| g.is_break(crate::chat_time::SignedDuration::from_mins(5)))
         {
             assert_eq!(
                 note,

@@ -21,7 +21,7 @@ fn plain_turn(role: impl Into<String>, content: impl Into<String>) -> ChatTurnIn
 #[test]
 fn missing_message_timestamp_uses_the_same_clock_as_recall_and_presence() {
     let at = parse_message_time(Some("2026-11-16T19:00:00+08:00")).unwrap();
-    let later = at + chrono::TimeDelta::minutes(2);
+    let later = at + crate::chat_time::SignedDuration::from_mins(2);
     let a = at.timestamp_millis();
     let b = later.timestamp_millis();
     assert_eq!(turn_times(None, Some(at)), (a, a));

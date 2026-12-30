@@ -961,8 +961,8 @@ fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
     let delay = if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
         Duration::from_secs(value.parse().unwrap_or(u64::MAX))
     } else {
-        let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
-        SystemTime::from(date)
+        let date = crate::chat_time::MessageTime::parse_from_rfc2822(value)?;
+        date.into_system_time()
             .duration_since(now)
             .unwrap_or_default()
     };

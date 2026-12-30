@@ -9,7 +9,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 base64 = "0.22"
-chrono = { version = "0.4.42", default-features = false, features = ["std"] }
+jiff = { version = "1.1", default-features = false, features = ["std", "perf-inline"] }
 flutter_rust_bridge = { version = "=2.13.0", default-features = false, features = ["anyhow", "dart-opaque", "portable-atomic", "rust-async", "thread-pool"] }
 hanconv = { version = "0.6", default-features = false }
 png = "0.18"

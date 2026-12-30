@@ -149,7 +149,7 @@ pub(crate) async fn complete_chat_internal(
     let query = plain_query.trim();
     let history_recall = asks_about_chat(query);
     let prefers_english = query.is_ascii();
-    let local_offset = device_time.as_ref().map(|(_, time)| *time.offset());
+    let local_offset = device_time.as_ref().map(|(_, time)| time.offset());
     let forget_request = ForgetTarget::from_request(query);
     let remember_request = forget_request.is_none() && asks_to_remember(query);
     let current_stickers = interaction_context.current_stickers.as_deref().unwrap_or_default();
@@ -179,7 +179,7 @@ pub(crate) async fn complete_chat_internal(
     let (source_at, timeline_now_ms) = turn_times(source_time, device_time.map(|(_, time)| time));
     let card_id = active_card.id.clone();
     let timeline_card = active_card;
-    let timeline_offset_minutes = local_offset.map_or(8 * 60, |o| o.local_minus_utc() / 60);
+    let timeline_offset_minutes = local_offset.map_or(8 * 60, |o| o.seconds() / 60);
     // Independent reads (stickers, memory recall, timeline/check-in) share one wall-clock budget.
     let deadline = Instant::now() + MEMORY_READ_BUDGET;
     let sticker_input = need_labels.then(|| {
@@ -713,7 +713,7 @@ pub(crate) async fn complete_chat_internal(
                 command.delay_sec.unwrap_or_else(|| {
                     let gap = time_context.and_then(|context| {
                         let previous = parse_message_time(context.previous_message_at.as_deref())?;
-                        Some(source_time?.signed_duration_since(previous).num_milliseconds())
+                        Some(source_time?.signed_duration_since(previous).as_millis() as i64)
                     });
                     state_attention.unwrap_or_default().with_chat_gap(gap).followup_delay_sec()
                 })

@@ -74,13 +74,11 @@ impl Drop for TempFixture {
 }
 
 fn ts_ms(year: i32, month: u32, day: u32, hour: u32, min: u32) -> i64 {
-    use chrono::{FixedOffset, TimeZone};
-    let offset = FixedOffset::east_opt(8 * 3600).unwrap();
+    let offset = jiff::tz::Offset::constant(8);
     offset
-        .with_ymd_and_hms(year, month, day, hour, min, 0)
-        .single()
+        .to_timestamp(jiff::civil::date(year as i16, month as i8, day as i8).at(hour as i8, min as i8, 0, 0))
         .unwrap()
-        .timestamp_millis()
+        .as_millisecond()
 }
 
 #[tokio::test]

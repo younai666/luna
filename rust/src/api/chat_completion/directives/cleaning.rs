@@ -26,11 +26,11 @@ pub(crate) fn status_tag_len(text: &str) -> Option<usize> {
 pub(crate) fn is_chat_timestamp(text: &str) -> bool {
     match text.as_bytes() {
         [h1, h2, b':', m1, m2] => [h1, h2, m1, m2].into_iter().all(u8::is_ascii_digit)
-            && chrono::NaiveTime::parse_from_str(text, "%H:%M").is_ok(),
+            && crate::chat_time::parse_time_fmt("%H:%M", text).is_some(),
         [year @ .., b' ', h1, h2, b':', m1, m2] if year.len() == 10 => {
             [h1, h2, m1, m2].into_iter().all(u8::is_ascii_digit)
                 && year.iter().enumerate().all(|(i, b)| if i == 4 || i == 7 { *b == b'-' } else { b.is_ascii_digit() })
-                && chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M").is_ok()
+                && crate::chat_time::parse_datetime_fmt("%Y-%m-%d %H:%M", text).is_some()
         }
         _ => false,
     }

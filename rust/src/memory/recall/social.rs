@@ -80,15 +80,13 @@ pub(in crate::memory) fn search_moments(
     }
     let min_ms = from
         .and_then(crate::memory::calendar::day)
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .map(|dt| dt.and_utc().timestamp_millis())
+        .map(crate::chat_time::date_to_utc_millis)
         .map(|ms| ms.max(cutoff.saturating_add(1)))
         .unwrap_or_else(|| cutoff.saturating_add(1));
     let max_ms = until
         .and_then(crate::memory::calendar::day)
-        .and_then(|d| d.succ_opt())
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .map(|dt| dt.and_utc().timestamp_millis().min(before_ms))
+        .and_then(|d| d.tomorrow().ok())
+        .map(|d| crate::chat_time::date_to_utc_millis(d).min(before_ms))
         .unwrap_or(before_ms);
     if min_ms >= max_ms {
         return Ok(Vec::new());

@@ -612,7 +612,9 @@ async fn openai_caches_field_rejections_before_the_next_chat() {
 #[test]
 fn retry_after_accepts_seconds_and_http_dates_with_a_cap() {
     let date = "Wed, 21 Oct 2015 07:28:00 GMT";
-    let deadline = SystemTime::from(chrono::DateTime::parse_from_rfc2822(date).unwrap());
+    let deadline = crate::chat_time::MessageTime::parse_from_rfc2822(date)
+        .unwrap()
+        .into_system_time();
     assert_eq!(
         parse_retry_after(date, deadline - Duration::from_millis(800)),
         Some(Duration::from_millis(800))

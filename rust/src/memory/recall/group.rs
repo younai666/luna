@@ -296,7 +296,7 @@ pub(crate) fn group_dialogue_context(
         let hist = super::current_state(":before");
         (make("m.is_current=1"), make(&hist))
     });
-    let after = cutoff.max(before - GAP.num_milliseconds());
+    let after = cutoff.max(before - GAP.as_millis() as i64);
     let mut daily = db.prepare_cached(pick(&DAILY_SQL))?;
     for summary in daily.query_map(
         named_params! {
@@ -356,7 +356,7 @@ pub(super) fn recent_group_updates(
                  WHERE h.card_id=?1 AND h.group_id=u.group_id AND h.message_id=u.message_id)))
          ORDER BY m.sent_at_ms DESC,m.row_id DESC LIMIT 30",
     )?;
-    let after = cutoff.max(before - GAP.num_milliseconds());
+    let after = cutoff.max(before - GAP.as_millis() as i64);
     let rows = statement.query_map(params![card, after, before, cutoff], |r| {
         Ok((
             r.get::<_, String>(0)?,

@@ -2,13 +2,12 @@ use super::*;
 
 #[test]
 fn continuous_chat_dates_and_three_hour_exchange_boundaries() {
-    use chrono::TimeZone;
     let fixture = Fixture::new();
     let store = fixture.open();
-    let base = chrono::Utc
-        .with_ymd_and_hms(2026, 12, 3, 8, 0, 0)
+    let base = jiff::tz::Offset::UTC
+        .to_timestamp(jiff::civil::date(2026, 12, 3).at(8, 0, 0, 0))
         .unwrap()
-        .timestamp_millis();
+        .as_millisecond();
     let hour = 3_600_000;
     let mut messages = vec![];
     for (i, (offset, date, text)) in [

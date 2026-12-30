@@ -67,7 +67,7 @@ pub(super) async fn fetch(
 fn parse(
     engine: SearchEngine,
     data: &serde_json::Value,
-    today: chrono::NaiveDate,
+    today: jiff::civil::Date,
 ) -> Result<Vec<WebSearchHit>, FailureKind> {
     let pmc = engine == SearchEngine::EuropePmc;
     let rows = if pmc {
@@ -117,7 +117,7 @@ fn parse(
             let title = clean_snippet(paper["title"].as_str()?, 180);
             let snippet = clean_snippet(paper[summary].as_str()?, 700);
             let pub_date = paper[date].as_str()?.get(..10)?.to_owned();
-            if chrono::NaiveDate::parse_from_str(&pub_date, "%Y-%m-%d").ok()? > today {
+            if crate::chat_time::parse_date_fmt("%Y-%m-%d", &pub_date)? > today {
                 return None;
             }
             (!title.is_empty() && !snippet.is_empty()).then_some(WebSearchHit {
@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn indexes_only_emit_dated_papers_with_valid_identifiers() {
-        let today = chrono::NaiveDate::from_ymd_opt(2025, 1, 30).unwrap();
+        let today = jiff::civil::date(2025, 1, 30);
         let paper = |id, date| {
             json!({"paper": {
                 "id": id, "title": "Named model", "summary": "A research abstract", "publishedAt": date

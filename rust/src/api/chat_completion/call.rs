@@ -83,7 +83,7 @@ async fn context(
         asks_about_chat(last),
         message_flow::recent_user_messages(&canonical, RECENT_QUERY_MESSAGES).into_iter(),
     )
-    .with_current_text(last, Some(*time.offset()), time.timestamp_millis());
+    .with_current_text(last, Some(time.offset()), time.timestamp_millis());
     let card = card_id.to_owned();
     let day = time.date_naive().to_string();
     let deadline = Instant::now() + MEMORY_READ_BUDGET;
@@ -103,7 +103,7 @@ async fn context(
                         tx,
                         &card,
                         time.timestamp_millis(),
-                        time.offset().local_minus_utc() / 60,
+                        time.offset().seconds() / 60,
                         opening,
                     )
                 },
@@ -290,8 +290,8 @@ mod tests {
         })).unwrap();
         let history = [turn("2026-12-11T03:09:00+09:00"), turn("2026-12-11T03:09:35+09:00")];
         let now = super::parse_message_time(Some("2026-12-11T03:10:00+09:00"));
-        assert_eq!(super::call_gap(&history, now).unwrap().elapsed.num_seconds(), 25);
-        assert_eq!(super::call_gap(&history, None).unwrap().elapsed.num_seconds(), 35);
+        assert_eq!(super::call_gap(&history, now).unwrap().elapsed.as_secs(), 25);
+        assert_eq!(super::call_gap(&history, None).unwrap().elapsed.as_secs(), 35);
         assert!(super::call_gap(&[connected_event()], now).is_none());
     }
 

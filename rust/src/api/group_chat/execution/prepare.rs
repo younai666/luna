@@ -18,7 +18,7 @@ pub(super) fn group_recall_query(
             && !context.merged_ids.contains(&row.message_id)
             && quote.is_none_or(|quote| quote.message_id != row.message_id)
             && context.user.sent_at_ms.saturating_sub(row.sent_at_ms)
-                < crate::api::chat_completion::CHAT_SEPARATOR_GAP.num_milliseconds()
+                < crate::api::chat_completion::CHAT_SEPARATOR_GAP.as_millis() as i64
     });
     let current = [text, context.user.photo_desc.as_deref().unwrap_or_default()].join(" ");
     let fragments = std::iter::once(current)
@@ -26,7 +26,7 @@ pub(super) fn group_recall_query(
         .chain(quote.into_iter().chain(nearby).map(fragment).filter(|text| !text.is_empty()))
         .take(crate::memory::RECENT_QUERY_MESSAGES).collect::<Vec<_>>();
     RecallQuery::new(false, fragments.iter().map(|text| (text.as_str(), None)))
-        .with_current_text(text, chrono::FixedOffset::east_opt(context.user.local_offset_minutes * 60), at)
+        .with_current_text(text, crate::chat_time::offset_east_seconds(context.user.local_offset_minutes * 60), at)
 }
 
 pub(super) async fn prepare_current(

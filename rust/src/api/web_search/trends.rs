@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use chrono::DateTime;
+use crate::chat_time::MessageTime;
 use serde_json::Value;
 
 use super::transport::{fetch_fixed_get, APP_UA, BROWSER_UA, MAX_SEARCH_BODY_BYTES};
@@ -248,7 +248,7 @@ pub(super) fn parse_tweets24_html(html: &str, limit: usize, now_unix: i64) -> Ve
     if let Some(pos) = html.find("<time datetime=\"") {
         let tail = &html[pos + 16..];
         if let Some((raw_dt, _)) = tail.split_once('"') {
-            if let Ok(dt) = DateTime::parse_from_rfc3339(raw_dt) {
+            if let Some(dt) = MessageTime::parse_from_rfc3339(raw_dt) {
                 if now_unix - dt.timestamp() > TWEETS24_MAX_AGE_SECS {
                     return Vec::new();
                 }
@@ -408,12 +408,12 @@ mod tests {
         assert!(hits[0].snippet.contains("12000"));
 
         let stale = r#"<time datetime="2026-12-20T00:00:00Z"></time><a class="trend-card"><strong>OldTopic</strong></a>"#;
-        let now = DateTime::parse_from_rfc3339("2026-12-20T05:00:00Z")
+        let now = MessageTime::parse_from_rfc3339("2026-12-20T05:00:00Z")
             .unwrap()
             .timestamp();
         assert!(parse_tweets24_html(stale, 5, now).is_empty());
         let fresh = now - 600;
-        let fresh_ts = DateTime::from_timestamp(fresh, 0).unwrap().to_rfc3339();
+        let fresh_ts = MessageTime::from_timestamp_millis(fresh * 1000).unwrap().to_rfc3339();
         let fresh_html = format!(
             r#"<time datetime="{fresh_ts}"></time><a class="trend-card"><strong>FreshTopic</strong></a>"#
         );

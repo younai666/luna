@@ -319,7 +319,7 @@ fn prop_learned_expressions_scope_and_activation_gate() {
 /// BUG-R34 / INV-R14: `CHAT_SEPARATOR_GAP` is pinned to exactly 20 minutes.
 #[test]
 fn prop_chat_separator_gap_exact() {
-    assert_eq!(CHAT_SEPARATOR_GAP.num_seconds(), 20 * 60);
+    assert_eq!(CHAT_SEPARATOR_GAP.as_secs(), 20 * 60);
 }
 
 /// BUG-R44 / INV-R28: `redact_secret` eliminates every occurrence of any non-empty secret.

@@ -25,7 +25,7 @@ fn sleep_window_uses_local_card_time_but_does_not_change_presence() {
     let fixture = Fixture::new();
     let store = fixture.open();
     let minute = 60_000;
-    let midnight = chrono::DateTime::parse_from_rfc3339("2026-12-04T00:00:00+09:00")
+    let midnight = crate::chat_time::MessageTime::parse_from_rfc3339("2026-12-04T00:00:00+09:00")
         .unwrap()
         .timestamp_millis();
     let delay = |setting, minutes| {

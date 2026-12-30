@@ -388,12 +388,12 @@ fn recall_walks_one_confirmed_entity_hop_and_reflection_uses_spaced_life() {
         .any(|note| note.topic == "采石地点" && note.state.evidence == 2));
 
     let first = super::super::calendar::day(TODAY).unwrap();
-    let future = first + TimeDelta::days(90);
+    let future = first.checked_add(TimeDelta::from_hours(90 * 24)).unwrap();
     let conn = store.connect(None).unwrap();
     for i in 1..=90 {
         conn.execute(
             "INSERT INTO memory_activity_days VALUES(?1,?2)",
-            params![CARD, (first + TimeDelta::days(i)).to_string()],
+            params![CARD, first.checked_add(TimeDelta::from_hours(i * 24)).unwrap().to_string()],
         )
         .unwrap();
     }
@@ -407,7 +407,7 @@ fn recall_walks_one_confirmed_entity_hop_and_reflection_uses_spaced_life() {
     let query = RecallQuery::new(false, [("赤崖岩礁采集", None)]).with_current_text(
         "赤崖岩礁采集",
         None,
-        now_ms() + TimeDelta::days(90).num_milliseconds(),
+        now_ms() + TimeDelta::from_hours(90 * 24).as_millis() as i64,
     );
     let recalled = store
         .context_for_query(CARD, Some(CHAT), 0, &future, &query, None)

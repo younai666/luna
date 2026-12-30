@@ -1,6 +1,6 @@
 use super::*;
 use crate::api::chat_completion::ChatTurnInput;
-use chrono::{Duration as CalendarDuration, NaiveDate};
+use crate::chat_time::{parse_date_fmt, SignedDuration};
 
 async fn live_lookup(text: &str) -> Vec<WebSearchHit> {
     let start = Instant::now();
@@ -123,7 +123,7 @@ async fn live_free_search_acceptance() {
         assert!(hits.iter().any(|hit| hit.snippet.chars().count() >= 48));
     }
     let news = live_lookup("近期外网 Anthropic AI 热点新闻").await;
-    let today = NaiveDate::parse_from_str(&current_date_ymd(), "%Y-%m-%d").unwrap();
+    let today = parse_date_fmt("%Y-%m-%d", &current_date_ymd()).unwrap();
     let recent: Vec<_> = news
         .iter()
         .filter(|hit| {
@@ -131,9 +131,10 @@ async fn live_free_search_acceptance() {
                 && hit
                     .pub_date
                     .as_deref()
-                    .and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
+                    .and_then(|date| parse_date_fmt("%Y-%m-%d", date))
                     .is_some_and(|date| {
-                        (today - CalendarDuration::days(21)..=today).contains(&date)
+                        let start = today.checked_sub(SignedDuration::from_hours(21 * 24)).unwrap();
+                        (start..=today).contains(&date)
                     })
                 && hit.title.to_ascii_lowercase().contains("anthropic")
         })
