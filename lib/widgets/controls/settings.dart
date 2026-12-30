@@ -313,6 +313,10 @@ class LunaPageBackdrop extends StatelessWidget {
         solidColor: hasImage ? null : baseColor,
         lightWallpaper: light?.light ?? false,
         adaptiveGlass: isChat || adaptiveGlass,
+        wallpaperPath: hasImage ? imagePath : null,
+        wallpaperScrim: hasImage ? light?.scrim : null,
+        wallpaperFallbackColor:
+            hasImage && light == null ? const Color(0x88000000) : null,
         child: AnimatedContainer(
           duration: preview == null && !reduceMotion
               ? const Duration(milliseconds: 320)

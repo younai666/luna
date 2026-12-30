@@ -807,6 +807,9 @@ class LunaBackdropStyle extends InheritedWidget {
     required this.solidColor,
     this.adaptiveGlass = true,
     this.lightWallpaper = false,
+    this.wallpaperPath,
+    this.wallpaperScrim,
+    this.wallpaperFallbackColor,
     required super.child,
   });
 
@@ -814,6 +817,12 @@ class LunaBackdropStyle extends InheritedWidget {
 
   final bool adaptiveGlass;
   final bool lightWallpaper;
+  final String? wallpaperPath;
+  final LinearGradient? wallpaperScrim;
+  final Color? wallpaperFallbackColor;
+
+  static LunaBackdropStyle? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<LunaBackdropStyle>();
 
   static List<Shadow>? wallpaperShadowsOf(BuildContext context) {
     final style = context
@@ -911,7 +920,10 @@ class LunaBackdropStyle extends InheritedWidget {
   bool updateShouldNotify(LunaBackdropStyle oldWidget) =>
       solidColor != oldWidget.solidColor ||
       lightWallpaper != oldWidget.lightWallpaper ||
-      adaptiveGlass != oldWidget.adaptiveGlass;
+      adaptiveGlass != oldWidget.adaptiveGlass ||
+      wallpaperPath != oldWidget.wallpaperPath ||
+      wallpaperScrim != oldWidget.wallpaperScrim ||
+      wallpaperFallbackColor != oldWidget.wallpaperFallbackColor;
 }
 
 const lunaDarkUiOverlayStyle = SystemUiOverlayStyle(

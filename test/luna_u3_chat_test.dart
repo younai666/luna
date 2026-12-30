@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/models/luna_chat_models.dart';
@@ -228,6 +231,95 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(LiquidGlassBackdrop), findsAtLeastNWidgets(4));
+    },
+  );
+
+  testWidgets(
+    'Wallpapered soft scroll edges use zero ShaderMask and repaint cleanly on wallpaper/size change',
+    (WidgetTester tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('luna_wp_edge_');
+      addTearDown(() {
+        PaintingBinding.instance.imageCache.clear();
+        try {
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+        } on FileSystemException {
+          // Windows may briefly retain the decoded file handle across test teardown.
+        }
+      });
+      final pngBytes = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGPQqDjxHxkzkC4AAATHJnG6i6VgAAAAAElFTkSuQmCC',
+      );
+      final wpA = File('${tempDir.path}/a.png')..writeAsBytesSync(pngBytes);
+      final wpB = File('${tempDir.path}/b.png')..writeAsBytesSync(pngBytes);
+
+      final resolved = LunaThemeResolver.resolve(
+        lunaDefaultAppearance.copyWith(
+          surfaceStyle: 'standard',
+          themeMode: 'dark',
+          chatBgImagePath: wpA.path,
+        ),
+        platformBrightness: Brightness.dark,
+      );
+
+      Widget buildFeed(String wallpaperPath, Size size) => MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(size: size, devicePixelRatio: 2.0),
+          child: LunaPrismHost(
+            resolved: resolved,
+            child: Scaffold(
+              body: SizedBox.fromSize(
+                size: size,
+                child: LunaBackdropStyle(
+                  solidColor: null,
+                  adaptiveGlass: true,
+                  wallpaperPath: wallpaperPath,
+                  wallpaperFallbackColor: const Color(0x88000000),
+                  child: LunaSoftScrollEdges.chat(
+                    canvas: Colors.black,
+                    bottomBarHeight: 56,
+                    bottomBarMargin: 12,
+                    hasWallpaper: true,
+                    child: ListView(
+                      children: const [
+                        SizedBox(height: 1200, child: Text('壁纸消息内容')),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(buildFeed(wpA.path, const Size(400, 800)));
+      final overlayPaint = find.descendant(
+        of: find.byType(LunaSoftScrollEdges),
+        matching: find.byType(CustomPaint),
+      );
+      for (int i = 0; i < 20 && overlayPaint.evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      expect(find.byType(ShaderMask), findsNothing);
+      expect(find.byType(LunaSoftEdgePass), findsNothing);
+      expect(find.byType(LunaSoftScrollEdges), findsOneWidget);
+      expect(overlayPaint, findsWidgets);
+
+      await tester.pumpWidget(buildFeed(wpB.path, const Size(360, 740)));
+      for (int i = 0; i < 20 && overlayPaint.evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      expect(find.byType(ShaderMask), findsNothing);
+      expect(overlayPaint, findsWidgets);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     },
   );
 

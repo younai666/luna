@@ -214,6 +214,8 @@ class LiveConversation extends VoiceSocket {
     required this.onFailure,
     required this.onOpeningRejected,
     required this.onPhotoRejected,
+    this.onPhotoCancelled,
+    this.photoTimeout = const Duration(seconds: 60),
   });
   final void Function(String) caption;
   final Future<void> Function(String, bool) save;
@@ -223,10 +225,41 @@ class LiveConversation extends VoiceSocket {
   _SpokenTurn? _turn;
   bool _quiet = true;
   bool _greetingPending = false;
-  bool _speaking = false, _hasAudio = false;
+  bool _speaking = false, _hasAudio = false, _muted = false;
   int _photoSeq = 0;
   String? _photoId;
+  Timer? _photoTimer;
+  final Duration photoTimeout;
+  final void Function()? onPhotoCancelled;
   bool _photoReady = false, _photoResponse = false;
+
+  void setMuted(bool muted) {
+    if (_muted == muted) return;
+    _muted = muted;
+    if (muted && config.provider == VoiceProvider.ali && _photoId != null) {
+      _clearPendingPhoto();
+      onPhotoCancelled?.call();
+    }
+  }
+
+  void _clearPendingPhoto() {
+    _photoTimer?.cancel();
+    _photoTimer = null;
+    _photoId = null;
+    _photoReady = false;
+  }
+
+  void _startPhotoTimer(String id) {
+    _photoTimer?.cancel();
+    _photoTimer = Timer(photoTimeout, () {
+      if (closed || _photoId != id) return;
+      _photoId = null;
+      _photoTimer = null;
+      _photoReady = false;
+      _photoResponse = false;
+      onPhotoRejected();
+    });
+  }
 
   Future<void> sharePhoto(
     LunaEncodedPhoto image,
@@ -234,12 +267,12 @@ class LiveConversation extends VoiceSocket {
   ) async {
     if (closed) return;
     final ali = config.provider == VoiceProvider.ali;
-    if (ali && !_hasAudio) throw '请先打开麦克风';
+    if (ali && (!_hasAudio || _muted)) throw '请先打开麦克风';
     if (_photoId != null) throw '上一张照片还在发送';
     final id = 'luna_photo_${++_photoSeq}';
     // Keep the photo behind any earlier speech still being transcribed.
     final saved = _persist.then((_) async {
-      if (closed) return false;
+      if (closed || (ali && _muted)) return null;
       try {
         await savePhoto();
         return true;
@@ -250,9 +283,12 @@ class LiveConversation extends VoiceSocket {
     _persist = saved.then<void>((_) {});
     final recorded = await saved;
     if (closed) return;
+    if (recorded == null) throw '请先打开麦克风';
     if (!recorded) throw '通话照片未保存';
     _photoId = id;
+    _photoResponse = false;
     _quiet = false;
+    _startPhotoTimer(id);
     if (ali) {
       send({
         'type': 'input_image_buffer.append',
@@ -358,17 +394,30 @@ class LiveConversation extends VoiceSocket {
       case 'conversation.item.created':
         final itemObj = e['item'];
         if (_photoId != null && itemObj is Map<String, Object?> && itemObj['id'] == _photoId) {
-          _photoId = null;
+          _clearPendingPhoto();
           _photoReady = !_speaking;
           _quiet = false;
           _respondToPhoto();
         }
       case 'error':
         final errObj = e['error'];
-        final cause = errObj is Map<String, Object?> ? errObj['event_id'] : null;
+        final cause = (errObj is Map<String, Object?> ? errObj['event_id'] : null) ??
+            e['event_id'];
         if (cause is String && cause.startsWith('luna_photo_')) {
-          if (cause == _photoId) _photoId = null;
+          if (cause == _photoId) _clearPendingPhoto();
           if (cause.startsWith('luna_photo_reply_')) _photoResponse = false;
+          onPhotoRejected();
+          return;
+        }
+        final msg = errObj is Map<String, Object?> ? errObj['message'] : null;
+        final code = errObj is Map<String, Object?> ? errObj['code'] : null;
+        final detail = msg is String ? msg.trim() : '';
+        if (_photoId != null &&
+            config.provider == VoiceProvider.ali &&
+            (detail.toLowerCase().contains('image') ||
+                (code is String && code.toLowerCase().contains('image')))) {
+          _clearPendingPhoto();
+          _photoResponse = false;
           onPhotoRejected();
           return;
         }
@@ -379,8 +428,6 @@ class LiveConversation extends VoiceSocket {
           _respondToPhoto();
           return;
         }
-        final msg = errObj is Map<String, Object?> ? errObj['message'] : null;
-        final detail = msg is String ? msg.trim() : '';
         fail(
           detail.isEmpty
               ? '实时服务拒绝请求，请检查模型、音色与权限'
@@ -396,11 +443,12 @@ class LiveConversation extends VoiceSocket {
       case 'input_audio_buffer.committed':
         _speaking = false;
         if (config.provider == VoiceProvider.ali && _photoId != null) {
-          _photoId = null;
+          _clearPendingPhoto();
           _photoResponse = true;
         }
         _quiet = false;
-        final id = e['item_id'] as String;
+        final id = e['item_id'];
+        if (id is! String || id.isEmpty) return;
         if (_inputs.containsKey(id) || _transcribed.contains(id)) return;
         final input = _inputs[id] = Completer<String>();
         _record(
@@ -536,6 +584,12 @@ class LiveConversation extends VoiceSocket {
 
   @override
   void close() {
+    _clearPendingPhoto();
+    _photoResponse = false;
+    _hasAudio = false;
+    _muted = false;
+    _greetingPending = false;
+    _speaking = false;
     _turn = null;
     for (final item in _inputs.values) {
       item.complete('');

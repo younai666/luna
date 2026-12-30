@@ -47,25 +47,38 @@ class LunaCoverFileImage extends StatelessWidget {
   final bool resizeGif;
   final ImageErrorWidgetBuilder? errorBuilder;
 
+  static FileImage providerFor(
+    String path,
+    Size viewport,
+    double dpr, {
+    bool resizeGif = false,
+  }) {
+    final File file = File(path);
+    if (viewport.width.isFinite &&
+        viewport.width > 0 &&
+        viewport.height.isFinite &&
+        viewport.height > 0) {
+      return _CoverFileImage(
+        file,
+        _bucket(viewport.width * dpr),
+        _bucket(viewport.height * dpr),
+        resizeGif,
+      );
+    }
+    return FileImage(file);
+  }
+
   @override
   Widget build(BuildContext context) {
     final double dpr = MediaQuery.devicePixelRatioOf(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final File file = File(path);
-        final double width = constraints.maxWidth;
-        final double height = constraints.maxHeight;
-        final FileImage provider;
-        if (width.isFinite && width > 0 && height.isFinite && height > 0) {
-          provider = _CoverFileImage(
-            file,
-            _bucket(width * dpr),
-            _bucket(height * dpr),
-            resizeGif,
-          );
-        } else {
-          provider = FileImage(file);
-        }
+        final FileImage provider = providerFor(
+          path,
+          Size(constraints.maxWidth, constraints.maxHeight),
+          dpr,
+          resizeGif: resizeGif,
+        );
         return Image(
           image: provider,
           fit: BoxFit.cover,
