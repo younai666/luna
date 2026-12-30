@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -5,6 +6,7 @@ import 'package:flutter/rendering.dart';
 
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
+import 'package:luna/widgets/luna_cover_file_image.dart';
 
 class LunaSoftScrollEdges extends StatefulWidget {
   const LunaSoftScrollEdges({
@@ -181,51 +183,6 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
     );
   }
 
-  ui.Shader _buildWallpaperDissolveShader({
-    required Rect bounds,
-    required double safeTop,
-    required double topCrisp,
-    required double barTop,
-  }) {
-    final double h = bounds.height;
-    if (h < 25.0) {
-      return const LinearGradient(colors: <Color>[Colors.white, Colors.white])
-          .createShader(bounds);
-    }
-    final fade = _fadeBounds(h, safeTop, topCrisp, barTop);
-    final List<Color> colors = <Color>[];
-    final List<double> stops = <double>[];
-    void addStop(double y, double alpha) {
-      stops.add((y / h).clamp(0.0, 1.0));
-      colors.add(Colors.white.withValues(alpha: alpha));
-    }
-
-    addStop(0.0, 0.0);
-    addStop(fade.topZero, 0.0);
-    for (int i = 1; i < _rampSamples; i++) {
-      final double t = i / _rampSamples;
-      final double eased = t * t * (3.0 - 2.0 * t);
-      addStop(ui.lerpDouble(fade.topZero, fade.topFull, t)!, eased);
-    }
-    addStop(fade.topFull, 1.0);
-    addStop(fade.bottomFull, 1.0);
-    for (int i = 1; i < _rampSamples; i++) {
-      final double t = i / _rampSamples;
-      final double eased = 1.0 - t * t * (3.0 - 2.0 * t);
-      addStop(ui.lerpDouble(fade.bottomFull, fade.bottomZero, t)!, eased);
-    }
-    addStop(fade.bottomZero, 0.0);
-    addStop(h, 0.0);
-
-    return LinearGradient(
-      begin: Alignment.topCenter,
-      end: Alignment.bottomCenter,
-      colors: colors,
-      stops: stops,
-      tileMode: ui.TileMode.clamp,
-    ).createShader(bounds);
-  }
-
   List<Widget> _buildSolidScrims(
     _FadeBounds fade,
     double height,
@@ -380,15 +337,31 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
         }
 
         if (widget.hasWallpaper) {
-          return ShaderMask(
-            blendMode: BlendMode.dstIn,
-            shaderCallback: (bounds) => _buildWallpaperDissolveShader(
-              bounds: bounds,
-              safeTop: safeTop,
-              topCrisp: topCrisp,
-              barTop: barTop,
-            ),
-            child: widget.child,
+          final backdrop = LunaBackdropStyle.maybeOf(context);
+          final wallpaperPath = backdrop?.wallpaperPath;
+          if (wallpaperPath == null || wallpaperPath.isEmpty) {
+            return widget.child;
+          }
+          final fade = _fadeBounds(h, safeTop, topCrisp, barTop);
+          return Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              widget.child,
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: _LunaWallpaperEdgeOverlay(
+                    path: wallpaperPath,
+                    viewport: Size(constraints.maxWidth, h),
+                    dpr: MediaQuery.devicePixelRatioOf(context),
+                    fade: fade,
+                    scrim: backdrop?.wallpaperScrim,
+                    fallbackColor:
+                        backdrop?.wallpaperFallbackColor ??
+                        const Color(0x88000000),
+                  ),
+                ),
+              ),
+            ],
           );
         }
 
@@ -405,6 +378,256 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
       },
     );
   }
+}
+
+class _LunaWallpaperEdgeOverlay extends StatefulWidget {
+  const _LunaWallpaperEdgeOverlay({
+    required this.path,
+    required this.viewport,
+    required this.dpr,
+    required this.fade,
+    required this.scrim,
+    required this.fallbackColor,
+  });
+
+  final String path;
+  final Size viewport;
+  final double dpr;
+  final _FadeBounds fade;
+  final LinearGradient? scrim;
+  final Color fallbackColor;
+
+  @override
+  State<_LunaWallpaperEdgeOverlay> createState() =>
+      _LunaWallpaperEdgeOverlayState();
+}
+
+class _LunaWallpaperEdgeOverlayState extends State<_LunaWallpaperEdgeOverlay> {
+  ImageProvider? _provider;
+  ImageStream? _stream;
+  ImageStreamListener? _listener;
+  ImageInfo? _imageInfo;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolveImage();
+  }
+
+  @override
+  void didUpdateWidget(covariant _LunaWallpaperEdgeOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.path != widget.path ||
+        oldWidget.viewport != widget.viewport ||
+        oldWidget.dpr != widget.dpr) {
+      _resolveImage();
+    }
+  }
+
+  void _detachStream() {
+    final stream = _stream;
+    final listener = _listener;
+    if (stream != null && listener != null) {
+      stream.removeListener(listener);
+    }
+    _stream = null;
+    _listener = null;
+  }
+
+  void _resolveImage() {
+    final nextProvider = LunaCoverFileImage.providerFor(
+      widget.path,
+      widget.viewport,
+      widget.dpr,
+    );
+    if (nextProvider == _provider && _stream != null) return;
+    _detachStream();
+    _provider = nextProvider;
+    final stream = nextProvider.resolve(
+      ImageConfiguration(size: widget.viewport, devicePixelRatio: widget.dpr),
+    );
+    final listener = ImageStreamListener(
+      (ImageInfo info, bool synchronousCall) {
+        if (!mounted || _stream != stream) {
+          info.dispose();
+          return;
+        }
+        final previous = _imageInfo;
+        _imageInfo = info;
+        if (synchronousCall) {
+          previous?.dispose();
+        } else {
+          setState(() {});
+          previous?.dispose();
+        }
+      },
+      onError: (_, _) {
+        if (!mounted || _stream != stream) return;
+        final previous = _imageInfo;
+        _imageInfo = null;
+        previous?.dispose();
+        setState(() {});
+      },
+    );
+    _stream = stream;
+    _listener = listener;
+    stream.addListener(listener);
+  }
+
+  @override
+  void dispose() {
+    _detachStream();
+    _imageInfo?.dispose();
+    _imageInfo = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final image = _imageInfo?.image;
+    if (image == null) return const SizedBox.shrink();
+    return RepaintBoundary(
+      child: CustomPaint(
+        painter: _WallpaperEdgePainter(
+          image: image,
+          dpr: widget.dpr,
+          fade: widget.fade,
+          scrim: widget.scrim,
+          fallbackColor: widget.fallbackColor,
+        ),
+        size: Size.infinite,
+      ),
+    );
+  }
+}
+
+class _WallpaperEdgePainter extends CustomPainter {
+  _WallpaperEdgePainter({
+    required this.image,
+    required this.dpr,
+    required this.fade,
+    required this.scrim,
+    required this.fallbackColor,
+  });
+
+  static const int _stripCount = 24;
+
+  final ui.Image image;
+  final double dpr;
+  final _FadeBounds fade;
+  final LinearGradient? scrim;
+  final Color fallbackColor;
+
+  static Color _sampleGradient(LinearGradient gradient, double t) {
+    final colors = gradient.colors;
+    if (colors.isEmpty) return const Color(0x00000000);
+    if (colors.length == 1) return colors.first;
+    final clamped = t.clamp(0.0, 1.0);
+    final stops = gradient.stops;
+    if (stops == null || stops.length != colors.length) {
+      final scaled = clamped * (colors.length - 1);
+      final i = scaled.floor().clamp(0, colors.length - 2);
+      return Color.lerp(colors[i], colors[i + 1], scaled - i)!;
+    }
+    if (clamped <= stops.first) return colors.first;
+    if (clamped >= stops.last) return colors.last;
+    for (int i = 0; i < stops.length - 1; i++) {
+      final a = stops[i];
+      final b = stops[i + 1];
+      if (clamped >= a && clamped <= b) {
+        final span = b - a;
+        return span <= 1e-6
+            ? colors[i + 1]
+            : Color.lerp(colors[i], colors[i + 1], (clamped - a) / span)!;
+      }
+    }
+    return colors.last;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty || image.width <= 0 || image.height <= 0) return;
+    final safeDpr = math.max(0.5, dpr);
+    double snap(double y) => (y * safeDpr).roundToDouble() / safeDpr;
+
+    final imageSize = Size(image.width.toDouble(), image.height.toDouble());
+    final fitted = applyBoxFit(BoxFit.cover, imageSize, size);
+    final srcFull = Alignment.center.inscribe(
+      fitted.source,
+      Offset.zero & imageSize,
+    );
+    final imagePaint = Paint()..filterQuality = FilterQuality.low;
+    final scrimPaint = Paint()..style = PaintingStyle.fill;
+
+    void paintSlice(double rawY0, double rawY1, double alpha) {
+      final y0 = snap(rawY0).clamp(0.0, size.height);
+      final y1 = snap(rawY1).clamp(0.0, size.height);
+      if (y1 - y0 <= 1e-4 || alpha <= 1e-3) return;
+      final tMid = ((y0 + y1) * 0.5 / size.height).clamp(0.0, 1.0);
+      final rawScrim = scrim == null
+          ? fallbackColor
+          : _sampleGradient(scrim!, tMid);
+      final s = rawScrim.a;
+      // Composite wallpaper + scrim in exact algebraic equivalence to
+      // dstIn masking of (scrim over wallpaper) without any saveLayer.
+      final alphaS = (alpha * s).clamp(0.0, 1.0);
+      final denom = 1.0 - alphaS;
+      final alphaW = denom <= 1e-6
+          ? 0.0
+          : ((alpha * (1.0 - s)) / denom).clamp(0.0, 1.0);
+      final dst = Rect.fromLTRB(0.0, y0, size.width, y1);
+      if (alphaW > 1e-3) {
+        final srcY0 = srcFull.top + (y0 / size.height) * srcFull.height;
+        final srcY1 = srcFull.top + (y1 / size.height) * srcFull.height;
+        imagePaint.color = Color.fromRGBO(255, 255, 255, alphaW);
+        canvas.drawImageRect(
+          image,
+          Rect.fromLTRB(srcFull.left, srcY0, srcFull.right, srcY1),
+          dst,
+          imagePaint,
+        );
+      }
+      if (alphaS > 1e-3) {
+        scrimPaint.color = rawScrim.withValues(alpha: alphaS);
+        canvas.drawRect(dst, scrimPaint);
+      }
+    }
+
+    if (fade.topZero > 0.0) {
+      paintSlice(0.0, fade.topZero, 1.0);
+    }
+    final topSpan = fade.topFull - fade.topZero;
+    if (topSpan > 0.5) {
+      for (int i = 0; i < _stripCount; i++) {
+        final y0 = fade.topZero + topSpan * (i / _stripCount);
+        final y1 = fade.topZero + topSpan * ((i + 1) / _stripCount);
+        final t = (i + 0.5) / _stripCount;
+        final eased = t * t * (3.0 - 2.0 * t);
+        paintSlice(y0, y1, 1.0 - eased);
+      }
+    }
+    final bottomSpan = fade.bottomZero - fade.bottomFull;
+    if (bottomSpan > 0.5) {
+      for (int i = 0; i < _stripCount; i++) {
+        final y0 = fade.bottomFull + bottomSpan * (i / _stripCount);
+        final y1 = fade.bottomFull + bottomSpan * ((i + 1) / _stripCount);
+        final t = (i + 0.5) / _stripCount;
+        final eased = t * t * (3.0 - 2.0 * t);
+        paintSlice(y0, y1, eased);
+      }
+    }
+    if (size.height > fade.bottomZero) {
+      paintSlice(fade.bottomZero, size.height, 1.0);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _WallpaperEdgePainter oldDelegate) =>
+      oldDelegate.image != image ||
+      oldDelegate.dpr != dpr ||
+      oldDelegate.fade != fade ||
+      oldDelegate.scrim != scrim ||
+      oldDelegate.fallbackColor != fallbackColor;
 }
 
 class LunaSoftEdgePass extends SingleChildRenderObjectWidget {
