@@ -143,6 +143,41 @@ abstract final class _LunaMemoryBridge {
     return loadGroupMemory(groupId: groupId);
   }
 
+  static Future<GroupMemoryPageDto> loadGroupMemoryVaultPage(
+    String groupId, {
+    int loreOffset = 0,
+    int loreLimit = 50,
+    int relationsOffset = 0,
+    int relationsLimit = 50,
+    int sharedOffset = 0,
+    int sharedLimit = 50,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    if (!LunaRustBridge.hasMemoryStorage) {
+      return GroupMemoryPageDto(
+        groupId: groupId,
+        lore: const [],
+        loreTotal: 0,
+        loreHasMore: false,
+        relations: const [],
+        relationsTotal: 0,
+        relationsHasMore: false,
+        sharedNotes: const [],
+        sharedNotesTotal: 0,
+        sharedNotesHasMore: false,
+      );
+    }
+    return loadGroupMemoryPage(
+      groupId: groupId,
+      loreOffset: loreOffset,
+      loreLimit: loreLimit,
+      relationsOffset: relationsOffset,
+      relationsLimit: relationsLimit,
+      sharedOffset: sharedOffset,
+      sharedLimit: sharedLimit,
+    );
+  }
+
   static Future<NoteDetailDto> loadMemoryDetail({
     required String cardId,
     required String entryId,
@@ -335,6 +370,93 @@ abstract final class _LunaMemoryBridge {
         ? await loadCharacterMemory(cardId: card.id, today: _today)
         : _fallbackMemoryFor(card.id, card.name);
     return _publishMemory(vault);
+  }
+
+  static Future<CharacterMemoryPageDto> loadMemoryVaultPage({
+    String? cardId,
+    String? query,
+    int offset = 0,
+    int limit = 50,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    final card = cardId == null
+        ? _LunaProfileBridge.activeCharacterCard
+        : _LunaProfileBridge.characterCard(cardId);
+    if (card == null) throw StateError('该角色卡已删除');
+    if (LunaRustBridge.hasMemoryStorage) {
+      final page = await loadCharacterMemoryPage(
+        cardId: card.id,
+        today: _today,
+        query: query?.trim().isEmpty == true ? null : query!.trim(),
+        offset: offset,
+        limit: limit,
+      );
+      if (offset == 0 && (query == null || query.trim().isEmpty)) {
+        final current = activeCharacterMemory.value;
+        if (_LunaProfileBridge.activeCharacterCard.id == page.cardId &&
+            (current.cardId != page.cardId ||
+                current.updatedAtMs < page.updatedAtMs)) {
+          activeCharacterMemory.value = CharacterMemoryVaultDto(
+            cardId: page.cardId,
+            cardName: page.cardName,
+            summary: page.summary,
+            impressionLimit: page.impressionLimit,
+            entries: [...page.pendingReviews, ...page.entries],
+            recentBackground: page.recentBackground,
+            updatedAtMs: page.updatedAtMs,
+            totalTurnsIngested: page.totalTurnsIngested,
+            manualImpression: page.manualImpression,
+            impressionSources: page.impressionSources,
+            dreamTopics: page.dreamTopics,
+            lastDreamAtMs: page.lastDreamAtMs,
+          );
+        }
+      }
+      return page;
+    }
+    final fallback = _fallbackMemoryFor(card.id, card.name);
+    final active = fallback.entries.where((e) => e.active).toList()
+      ..sort((a, b) {
+        if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+        final byTime = b.createdAtMs.compareTo(a.createdAtMs);
+        return byTime != 0 ? byTime : a.id.compareTo(b.id);
+      });
+    final pendingReviews = [
+      for (final e in active)
+        if (e.pendingReview) e,
+    ];
+    final q = query?.trim().toLowerCase() ?? '';
+    final filtered = [
+      for (final e in active)
+        if (!e.pendingReview &&
+            (q.isEmpty ||
+                e.content.toLowerCase().contains(q) ||
+                (e.sourceGroupName?.toLowerCase().contains(q) ?? false)))
+          e,
+    ];
+    final safeLimit = limit.clamp(1, 200);
+    final safeOffset = offset.clamp(0, filtered.length);
+    final slice = filtered.skip(safeOffset).take(safeLimit).toList();
+    final nextOffset = safeOffset + slice.length;
+    return CharacterMemoryPageDto(
+      cardId: fallback.cardId,
+      cardName: fallback.cardName,
+      summary: fallback.summary,
+      impressionLimit: fallback.impressionLimit,
+      pendingReviews: pendingReviews,
+      entries: slice,
+      recentBackground: fallback.recentBackground,
+      updatedAtMs: fallback.updatedAtMs,
+      totalTurnsIngested: fallback.totalTurnsIngested,
+      manualImpression: fallback.manualImpression,
+      impressionSources: fallback.impressionSources,
+      dreamTopics: fallback.dreamTopics,
+      lastDreamAtMs: fallback.lastDreamAtMs,
+      totalEntries: filtered.length,
+      totalAllEntries: fallback.entries.length,
+      hasMore: nextOffset < filtered.length,
+      nextOffset: nextOffset,
+    );
   }
 
   static CharacterMemoryVaultDto _saveFallbackMemory(

@@ -222,6 +222,47 @@ class _MemoryApi extends RustLibApi {
       );
 
   @override
+  Future<GroupMemoryPageDto> crateApiCharacterMemoryLoadGroupMemoryPage({
+    required String groupId,
+    required int loreOffset,
+    required int loreLimit,
+    required int relationsOffset,
+    required int relationsLimit,
+    required int sharedOffset,
+    required int sharedLimit,
+  }) async {
+    final gv =
+        groupVault ??
+        GroupMemoryVaultDto(
+          groupId: groupId,
+          lore: const [],
+          relations: const [],
+          sharedNotes: const [],
+        );
+    final lore = loreLimit == 0
+        ? const <GroupLoreDto>[]
+        : gv.lore.skip(loreOffset).take(loreLimit).toList();
+    final relations = relationsLimit == 0
+        ? const <GroupRelationDto>[]
+        : gv.relations.skip(relationsOffset).take(relationsLimit).toList();
+    final shared = sharedLimit == 0
+        ? const <GroupSharedNoteDto>[]
+        : gv.sharedNotes.skip(sharedOffset).take(sharedLimit).toList();
+    return GroupMemoryPageDto(
+      groupId: gv.groupId,
+      lore: lore,
+      loreTotal: gv.lore.length,
+      loreHasMore: loreOffset + lore.length < gv.lore.length,
+      relations: relations,
+      relationsTotal: gv.relations.length,
+      relationsHasMore: relationsOffset + relations.length < gv.relations.length,
+      sharedNotes: shared,
+      sharedNotesTotal: gv.sharedNotes.length,
+      sharedNotesHasMore: sharedOffset + shared.length < gv.sharedNotes.length,
+    );
+  }
+
+  @override
   Future<void> crateApiCharacterMemoryDeleteGroupLore({
     required String groupId,
     required String loreId,
@@ -304,6 +345,58 @@ class _MemoryApi extends RustLibApi {
     required String cardId,
     required String today,
   }) async => vault;
+
+  @override
+  Future<CharacterMemoryPageDto>
+  crateApiCharacterMemoryLoadCharacterMemoryPage({
+    required String cardId,
+    required String today,
+    String? query,
+    required int offset,
+    required int limit,
+  }) async {
+    final active = vault.entries.where((e) => e.active).toList()
+      ..sort((a, b) {
+        if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+        final byTime = b.createdAtMs.compareTo(a.createdAtMs);
+        return byTime != 0 ? byTime : a.id.compareTo(b.id);
+      });
+    final pendingReviews = [
+      for (final e in active)
+        if (e.pendingReview) e,
+    ];
+    final q = query?.trim().toLowerCase() ?? '';
+    final filtered = [
+      for (final e in active)
+        if (!e.pendingReview &&
+            (q.isEmpty ||
+                e.content.toLowerCase().contains(q) ||
+                (e.sourceGroupName?.toLowerCase().contains(q) ?? false)))
+          e,
+    ];
+    final safeLimit = limit.clamp(1, 200);
+    final slice = filtered.skip(offset).take(safeLimit).toList();
+    final nextOffset = offset + slice.length;
+    return CharacterMemoryPageDto(
+      cardId: vault.cardId,
+      cardName: vault.cardName,
+      summary: vault.summary,
+      impressionLimit: vault.impressionLimit,
+      pendingReviews: pendingReviews,
+      entries: slice,
+      recentBackground: vault.recentBackground,
+      updatedAtMs: vault.updatedAtMs,
+      totalTurnsIngested: vault.totalTurnsIngested,
+      manualImpression: vault.manualImpression,
+      impressionSources: vault.impressionSources,
+      dreamTopics: vault.dreamTopics,
+      lastDreamAtMs: vault.lastDreamAtMs,
+      totalEntries: filtered.length,
+      totalAllEntries: vault.entries.length,
+      hasMore: nextOffset < filtered.length,
+      nextOffset: nextOffset,
+    );
+  }
 
   @override
   int crateApiLunaCoreStartLunaRequest() => ++_request;
@@ -1592,4 +1685,151 @@ void main() {
       expect(find.byKey(MemoryConflictBanner.bannerKey), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'CharacterMemoryScreen paginates entries and searches across unloaded pages',
+    (tester) async {
+      final role = _role('mem_paginated_role', '清茶');
+      await LunaRustBridge.saveCharacterCardEntry(role, setActive: true);
+      final entries = [
+        for (int i = 0; i < 65; i++)
+          MemoryEntryDto(
+            id: 'entry_$i',
+            content: i == 64 ? '只有最后一页才有的青提' : '日常记忆 #$i',
+            editableContent: i == 64 ? '只有最后一页才有的青提' : '日常记忆 #$i',
+            importance: 3,
+            pinned: false,
+            active: true,
+            activation: MemoryActivation.active,
+            pendingReview: false,
+            createdAtMs: 1000 - i,
+            updatedAtMs: 1000 - i,
+            sourceScope: 'dm',
+            origin: 1,
+            evidenceCount: 1,
+            evidenceOn: '2026-12-30',
+            sharedGroupCount: 0,
+          ),
+      ];
+      final api = _MemoryApi(
+        CharacterMemoryVaultDto(
+          cardId: role.id,
+          cardName: role.name,
+          summary: '',
+          impressionLimit: 560,
+          entries: entries,
+          recentBackground: const [],
+          updatedAtMs: 1,
+          totalTurnsIngested: 0,
+          manualImpression: false,
+          impressionSources: const [],
+          dreamTopics: const [],
+          lastDreamAtMs: 0,
+        ),
+      );
+      addTearDown(LunaRustBridge.useMockMemoryApi(api));
+
+      await tester.pumpWidget(const MaterialApp(home: CharacterMemoryScreen()));
+      await tester.pumpAndSettle();
+
+      expect(find.text('日常记忆 #0'), findsOneWidget);
+      expect(find.text('只有最后一页才有的青提'), findsNothing);
+      final scrollable = find.byType(Scrollable).first;
+      await tester.drag(scrollable, const Offset(0, -10000));
+      await tester.pumpAndSettle();
+      // Auto-load on scroll near bottom loads page 2 without duplicates.
+      await tester.scrollUntilVisible(find.text('只有最后一页才有的青提'), 400);
+      expect(find.text('只有最后一页才有的青提'), findsOneWidget);
+      expect(find.byKey(CharacterMemoryScreen.loadMoreKey), findsNothing);
+
+      // Search filters across pages at offset 0.
+      await tester.drag(scrollable, const Offset(0, 10000));
+      await tester.pumpAndSettle();
+      final searchToggle = find.byKey(CharacterMemoryScreen.searchToggleKey);
+      await Scrollable.ensureVisible(
+        tester.element(searchToggle),
+        alignment: 0.5,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(searchToggle);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('luna_memory_search_input')),
+        '青提',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('只有最后一页才有的青提'), findsOneWidget);
+      expect(find.text('日常记忆 #0'), findsNothing);
+    },
+  );
+
+  testWidgets('GroupMemoryScreen paginates lore and relations independently', (
+    tester,
+  ) async {
+    final role = _role('grp_mem_role', '阿满');
+    await LunaRustBridge.saveCharacterCardEntry(role, setActive: true);
+    final api = _MemoryApi(
+      CharacterMemoryVaultDto(
+        cardId: role.id,
+        cardName: role.name,
+        summary: '',
+        impressionLimit: 560,
+        entries: const [],
+        recentBackground: const [],
+        updatedAtMs: 1,
+        totalTurnsIngested: 0,
+        manualImpression: false,
+        impressionSources: const [],
+        dreamTopics: const [],
+        lastDreamAtMs: 0,
+      ),
+    )..groupVault = GroupMemoryVaultDto(
+        groupId: 'grp_page',
+        lore: [
+          for (int i = 0; i < 55; i++)
+            GroupLoreDto(
+              loreId: 'l_$i',
+              content: '群梗 #$i',
+              updatedAtMs: 500 - i,
+            ),
+        ],
+        relations: [
+          for (int i = 0; i < 52; i++)
+            GroupRelationDto(
+              fromCardId: 'a_$i',
+              fromName: '甲$i',
+              toCardId: 'b_$i',
+              toName: '乙$i',
+              impression: '印象 #$i',
+              updatedAtMs: 500 - i,
+            ),
+        ],
+        sharedNotes: const [],
+      );
+    addTearDown(LunaRustBridge.useMockMemoryApi(api));
+
+    await tester.pumpWidget(
+      const MaterialApp(home: GroupMemoryScreen(groupId: 'grp_page')),
+    );
+    await tester.pumpAndSettle();
+
+    final loreMore = find.byKey(GroupMemoryScreen.loreMoreKey);
+    await Scrollable.ensureVisible(tester.element(loreMore), alignment: 0.5);
+    await tester.pumpAndSettle();
+    expect(find.text('加载更多（还有 5 条）'), findsOneWidget);
+    await tester.tap(loreMore);
+    await tester.pumpAndSettle();
+    expect(find.text('群梗 #54'), findsOneWidget);
+    expect(find.byKey(GroupMemoryScreen.loreMoreKey), findsNothing);
+
+    final relMore = find.byKey(GroupMemoryScreen.relationsMoreKey);
+    await tester.scrollUntilVisible(relMore, 400);
+    await Scrollable.ensureVisible(tester.element(relMore), alignment: 0.5);
+    await tester.pumpAndSettle();
+    expect(find.text('加载更多（还有 2 条）'), findsOneWidget);
+    await tester.tap(relMore);
+    await tester.pumpAndSettle();
+    expect(find.text('印象 #51'), findsOneWidget);
+    expect(find.byKey(GroupMemoryScreen.relationsMoreKey), findsNothing);
+  });
 }

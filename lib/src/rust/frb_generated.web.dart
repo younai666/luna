@@ -247,6 +247,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CharacterCardImportDto dco_decode_character_card_import_dto(dynamic raw);
 
   @protected
+  CharacterMemoryPageDto dco_decode_character_memory_page_dto(dynamic raw);
+
+  @protected
   CharacterMemoryVaultDto dco_decode_character_memory_vault_dto(dynamic raw);
 
   @protected
@@ -310,6 +313,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GroupMemberInput dco_decode_group_member_input(dynamic raw);
+
+  @protected
+  GroupMemoryPageDto dco_decode_group_memory_page_dto(dynamic raw);
 
   @protected
   GroupMemoryVaultDto dco_decode_group_memory_vault_dto(dynamic raw);
@@ -1221,6 +1227,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CharacterMemoryPageDto sse_decode_character_memory_page_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   CharacterMemoryVaultDto sse_decode_character_memory_vault_dto(
     SseDeserializer deserializer,
   );
@@ -1304,6 +1315,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GroupMemberInput sse_decode_group_member_input(SseDeserializer deserializer);
+
+  @protected
+  GroupMemoryPageDto sse_decode_group_memory_page_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   GroupMemoryVaultDto sse_decode_group_memory_vault_dto(
@@ -2471,6 +2487,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_character_memory_page_dto(
+    CharacterMemoryPageDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_character_memory_vault_dto(
     CharacterMemoryVaultDto self,
     SseSerializer serializer,
@@ -2581,6 +2603,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_group_member_input(
     GroupMemberInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_memory_page_dto(
+    GroupMemoryPageDto self,
     SseSerializer serializer,
   );
 

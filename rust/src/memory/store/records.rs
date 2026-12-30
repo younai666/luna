@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::api::character_memory::{
-    CharacterMemoryVaultDto, MemoryActivation, MemoryEntryDto, MemoryVaultCountDto,
-    PortraitSourceDto,
+    CharacterMemoryPageDto, CharacterMemoryVaultDto, DreamTopicDto, MemoryActivation,
+    MemoryEntryDto, MemoryVaultCountDto, PortraitSourceDto, RecentMemoryBackgroundDto,
 };
 
 use super::{background, changed, recent_states, valid_day, Activity, DbResult, Store};
@@ -331,6 +331,100 @@ pub(super) fn revisions(conn: &Connection, card: &str, at: i64) -> DbResult<()> 
     changed(conn, card, at)
 }
 
+struct VaultMeta {
+    clock: Activity,
+    summary: String,
+    updated_at_ms: i64,
+    manual_impression: bool,
+    last_dream_at_ms: i64,
+    impression_sources: Vec<PortraitSourceDto>,
+    dream_topics: Vec<DreamTopicDto>,
+    total_turns_ingested: u32,
+    recent_background: Vec<RecentMemoryBackgroundDto>,
+}
+
+const VAULT_ENTRY_SELECT: &str = "SELECT {ROW_FIELDS},
+                    c.phase IS 'review' AS review,
+                    g.name AS source_group_name,
+                    (SELECT count(*) FROM note_sharing p WHERE p.card_id=m.card_id AND p.note_id=m.note_id) AS shared_count,
+                    old.content AS previous_content
+                 FROM memories m
+                 LEFT JOIN note_context c USING(card_id,note_id)
+                 LEFT JOIN chat_groups g
+                    ON m.source_scope='group:'||g.group_id AND g.deleted=0
+                 LEFT JOIN memories old
+                    ON old.card_id=m.card_id AND old.note_id=c.previous_id
+                   AND c.phase='review' AND old.retired=0 AND old.archived=0";
+
+fn map_vault_entry(
+    row: &Row<'_>,
+) -> rusqlite::Result<(Memory, bool, Option<String>, u32, Option<String>)> {
+    Ok((
+        Memory::read(row)?,
+        row.get::<_, bool>("review")?,
+        row.get::<_, Option<String>>("source_group_name")?,
+        row.get::<_, u32>("shared_count")?,
+        row.get::<_, Option<String>>("previous_content")?,
+    ))
+}
+
+fn read_vault_meta(tx: &Connection, card: &str, today: &str) -> DbResult<VaultMeta> {
+    let clock = Activity::read(tx, card, today)?;
+    let summary = impression(tx, card, today, &clock)?;
+    let (updated_at_ms, cutoff, manual_impression, last_dream_at_ms): (i64, i64, bool, i64) = tx
+        .query_row(
+            "SELECT updated_at_ms, cleared_at_ms, manual_impression, last_dream_at_ms
+             FROM role_memory WHERE card_id=?1 AND deleted=0",
+            [card],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+    let impression_sources = if summary.is_empty() {
+        Vec::new()
+    } else {
+        let mut q = tx.prepare_cached(
+            "SELECT m.note_id, m.content, p.faded_at_reflection
+             FROM portrait_sources p
+             JOIN memories m USING(card_id, note_id)
+             WHERE p.card_id=?1 AND m.retired=0 AND m.archived=0
+             ORDER BY m.pinned DESC, m.importance DESC, m.updated_at_ms DESC",
+        )?;
+        let rows = q.query_map([card], |r| {
+            Ok(PortraitSourceDto {
+                note_id: r.get(0)?,
+                content: r.get(1)?,
+                faded: r.get(2)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let dream_topics =
+        crate::memory::consolidation::load_dream_topic_dtos(tx, card, today, cutoff, i64::MAX)?;
+    let total_turns_ingested = tx.query_row(
+        "SELECT count(*) FROM chat_messages m JOIN conversations c USING(conversation_id)
+         WHERE c.card_id=?1 AND c.deleted=0 AND m.starts_turn=1 AND m.recalled=0
+           AND m.position<c.observed_count AND (?2=0 OR m.sent_at_ms>?2)",
+        params![card, cutoff],
+        |row| row.get(0),
+    )?;
+    let mut recent_background = recent_states(tx, card, None, now_ms())?;
+    recent_background.extend(background(tx, card, today, cutoff)?);
+    Ok(VaultMeta {
+        clock,
+        summary,
+        updated_at_ms,
+        manual_impression,
+        last_dream_at_ms,
+        impression_sources,
+        dream_topics,
+        total_turns_ingested,
+        recent_background,
+    })
+}
+
+fn vault_select_sql() -> String {
+    VAULT_ENTRY_SELECT.replace("{ROW_FIELDS}", ROW_FIELDS)
+}
+
 impl Store {
     pub(crate) fn detach_group_evidence(conn: &Connection, group: &str, at: i64) -> DbResult<()> {
         let mut retire = conn.prepare_cached(
@@ -393,95 +487,146 @@ impl Store {
         self.ensure_role(card)?;
         let mut conn = self.connect(None)?;
         let tx = conn.transaction()?;
-        let clock = Activity::read(&tx, card, today)?;
-        let summary = impression(&tx, card, today, &clock)?;
-        let (updated_at_ms, cutoff, manual_impression, last_dream_at_ms): (i64, i64, bool, i64) =
-            tx.query_row(
-                "SELECT updated_at_ms, cleared_at_ms, manual_impression, last_dream_at_ms
-                 FROM role_memory WHERE card_id=?1 AND deleted=0",
-                [card],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )?;
+        let meta = read_vault_meta(&tx, card, today)?;
         let entries = {
-            let mut query = tx.prepare_cached(&format!(
-                "SELECT {ROW_FIELDS},
-                    c.phase IS 'review' AS review,
-                    g.name AS source_group_name,
-                    (SELECT count(*) FROM note_sharing p WHERE p.card_id=m.card_id AND p.note_id=m.note_id) AS shared_count,
-                    old.content AS previous_content
-                 FROM memories m
-                 LEFT JOIN note_context c USING(card_id,note_id)
-                 LEFT JOIN chat_groups g
-                    ON m.source_scope='group:'||g.group_id AND g.deleted=0
-                 LEFT JOIN memories old
-                    ON old.card_id=m.card_id AND old.note_id=c.previous_id
-                   AND c.phase='review' AND old.retired=0 AND old.archived=0
-                 WHERE m.card_id=?1
-                 ORDER BY m.retired,m.pinned DESC,m.created_at_ms DESC,m.row_id DESC"
-            ))?;
-            let rows = query.query_map([card], |r| {
-                Ok((
-                    Memory::read(r)?,
-                    r.get::<_, bool>("review")?,
-                    r.get::<_, Option<String>>("source_group_name")?,
-                    r.get::<_, u32>("shared_count")?,
-                    r.get::<_, Option<String>>("previous_content")?,
-                ))
-            })?;
+            let sql = format!(
+                "{} WHERE m.card_id=?1 ORDER BY m.retired,m.pinned DESC,m.created_at_ms DESC,m.row_id DESC",
+                vault_select_sql()
+            );
+            let mut query = tx.prepare_cached(&sql)?;
+            let rows = query.query_map([card], map_vault_entry)?;
             rows.map(|row| {
                 let (entry, review, group_name, shared_count, prev_content) = row?;
-                Ok(entry.dto(today, &clock, review, group_name, shared_count, prev_content))
+                Ok(entry.dto(
+                    today,
+                    &meta.clock,
+                    review,
+                    group_name,
+                    shared_count,
+                    prev_content,
+                ))
             })
             .collect::<DbResult<_>>()?
         };
-        let impression_sources = if summary.is_empty() {
-            Vec::new()
-        } else {
-            let mut q = tx.prepare_cached(
-                "SELECT m.note_id, m.content, p.faded_at_reflection
-                 FROM portrait_sources p
-                 JOIN memories m USING(card_id, note_id)
-                 WHERE p.card_id=?1 AND m.retired=0 AND m.archived=0
-                 ORDER BY m.pinned DESC, m.importance DESC, m.updated_at_ms DESC",
-            )?;
-            let rows = q.query_map([card], |r| {
-                Ok(PortraitSourceDto {
-                    note_id: r.get(0)?,
-                    content: r.get(1)?,
-                    faded: r.get(2)?,
-                })
-            })?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
-        let dream_topics = crate::memory::consolidation::load_dream_topic_dtos(
-            &tx,
-            card,
-            today,
-            cutoff,
-            i64::MAX,
-        )?;
-        let turns = tx.query_row(
-            "SELECT count(*) FROM chat_messages m JOIN conversations c USING(conversation_id)
-            WHERE c.card_id=?1 AND c.deleted=0 AND m.starts_turn=1 AND m.recalled=0
-              AND m.position<c.observed_count AND (?2=0 OR m.sent_at_ms>?2)",
-            params![card, cutoff],
-            |row| row.get(0),
-        )?;
-        let mut recent_background = recent_states(&tx, card, None, now_ms())?;
-        recent_background.extend(background(&tx, card, today, cutoff)?);
         Ok(CharacterMemoryVaultDto {
             card_id: card.to_owned(),
             card_name: name.to_owned(),
-            summary,
+            summary: meta.summary,
             impression_limit: IMPRESSION_LIMIT as u32,
             entries,
-            recent_background,
-            updated_at_ms,
-            total_turns_ingested: turns,
-            manual_impression,
-            impression_sources,
-            dream_topics,
-            last_dream_at_ms,
+            recent_background: meta.recent_background,
+            updated_at_ms: meta.updated_at_ms,
+            total_turns_ingested: meta.total_turns_ingested,
+            manual_impression: meta.manual_impression,
+            impression_sources: meta.impression_sources,
+            dream_topics: meta.dream_topics,
+            last_dream_at_ms: meta.last_dream_at_ms,
+        })
+    }
+
+    pub(crate) fn vault_page(
+        &self,
+        card: &str,
+        name: &str,
+        today: &str,
+        query_text: Option<&str>,
+        offset: u32,
+        limit: u32,
+    ) -> DbResult<CharacterMemoryPageDto> {
+        valid_day(today)?;
+        self.ensure_role(card)?;
+        let normalized_query = query_text
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .map(str::to_lowercase)
+            .unwrap_or_default();
+        let page_limit = limit.clamp(1, 200);
+        let mut conn = self.connect(None)?;
+        let tx = conn.transaction()?;
+        let meta = read_vault_meta(&tx, card, today)?;
+        let pending_reviews = {
+            let sql = format!(
+                "{} WHERE m.card_id=?1 AND m.retired=0 AND c.phase='review'
+                   AND (m.expires_on IS NULL OR m.expires_on>=?2)
+                 ORDER BY m.created_at_ms DESC,m.row_id DESC",
+                vault_select_sql()
+            );
+            let mut query = tx.prepare_cached(&sql)?;
+            let rows = query.query_map(params![card, today], map_vault_entry)?;
+            rows.map(|row| {
+                let (entry, review, group_name, shared_count, prev_content) = row?;
+                Ok(entry.dto(
+                    today,
+                    &meta.clock,
+                    review,
+                    group_name,
+                    shared_count,
+                    prev_content,
+                ))
+            })
+            .collect::<DbResult<_>>()?
+        };
+        let total_all_entries: u32 = tx
+            .prepare_cached("SELECT count(*) FROM memories WHERE card_id=?1")?
+            .query_row([card], |r| r.get(0))?;
+        let total_entries: u32 = tx
+            .prepare_cached(
+                "SELECT count(*) FROM memories m
+                 LEFT JOIN note_context c USING(card_id,note_id)
+                 LEFT JOIN chat_groups g
+                    ON m.source_scope='group:'||g.group_id AND g.deleted=0
+                 WHERE m.card_id=?1 AND m.retired=0 AND c.phase IS NOT 'review'
+                   AND (m.expires_on IS NULL OR m.expires_on>=?2)
+                   AND (?3='' OR instr(lower(m.content), ?3)>0 OR instr(lower(coalesce(g.name,'')), ?3)>0)",
+            )?
+            .query_row(params![card, today, normalized_query], |r| r.get(0))?;
+        let entries: Vec<MemoryEntryDto> = {
+            let sql = format!(
+                "{} WHERE m.card_id=?1 AND m.retired=0 AND c.phase IS NOT 'review'
+                   AND (m.expires_on IS NULL OR m.expires_on>=?2)
+                   AND (?3='' OR instr(lower(m.content), ?3)>0 OR instr(lower(coalesce(g.name,'')), ?3)>0)
+                 ORDER BY m.pinned DESC,m.created_at_ms DESC,m.row_id DESC
+                 LIMIT ?4 OFFSET ?5",
+                vault_select_sql()
+            );
+            let mut query = tx.prepare_cached(&sql)?;
+            let rows = query.query_map(
+                params![card, today, normalized_query, i64::from(page_limit), i64::from(offset)],
+                map_vault_entry,
+            )?;
+            rows.map(|row| {
+                let (entry, review, group_name, shared_count, prev_content) = row?;
+                Ok(entry.dto(
+                    today,
+                    &meta.clock,
+                    review,
+                    group_name,
+                    shared_count,
+                    prev_content,
+                ))
+            })
+            .collect::<DbResult<Vec<_>>>()?
+        };
+        let next_offset = offset.saturating_add(entries.len() as u32);
+        let has_more = next_offset < total_entries;
+        Ok(CharacterMemoryPageDto {
+            card_id: card.to_owned(),
+            card_name: name.to_owned(),
+            summary: meta.summary,
+            impression_limit: IMPRESSION_LIMIT as u32,
+            pending_reviews,
+            entries,
+            recent_background: meta.recent_background,
+            updated_at_ms: meta.updated_at_ms,
+            total_turns_ingested: meta.total_turns_ingested,
+            manual_impression: meta.manual_impression,
+            impression_sources: meta.impression_sources,
+            dream_topics: meta.dream_topics,
+            last_dream_at_ms: meta.last_dream_at_ms,
+            total_entries,
+            total_all_entries,
+            has_more,
+            next_offset,
         })
     }
 

@@ -7,8 +7,8 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `card_name`, `delete_character_memory_storage`, `detail`, `mutate_vault`, `share`, `storage`, `vault`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `card_name`, `delete_character_memory_storage`, `detail`, `load_group_memory_page_from`, `mutate_vault`, `share`, `storage`, `vault`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<CharacterMemoryVaultDto> loadCharacterMemory({
   required String cardId,
@@ -16,6 +16,20 @@ Future<CharacterMemoryVaultDto> loadCharacterMemory({
 }) => RustLib.instance.api.crateApiCharacterMemoryLoadCharacterMemory(
   cardId: cardId,
   today: today,
+);
+
+Future<CharacterMemoryPageDto> loadCharacterMemoryPage({
+  required String cardId,
+  required String today,
+  String? query,
+  required int offset,
+  required int limit,
+}) => RustLib.instance.api.crateApiCharacterMemoryLoadCharacterMemoryPage(
+  cardId: cardId,
+  today: today,
+  query: query,
+  offset: offset,
+  limit: limit,
 );
 
 Future<int> countCharacterMemoryEntries({required String cardId}) => RustLib
@@ -208,6 +222,24 @@ Future<GroupMemoryVaultDto> loadGroupMemory({required String groupId}) =>
       groupId: groupId,
     );
 
+Future<GroupMemoryPageDto> loadGroupMemoryPage({
+  required String groupId,
+  required int loreOffset,
+  required int loreLimit,
+  required int relationsOffset,
+  required int relationsLimit,
+  required int sharedOffset,
+  required int sharedLimit,
+}) => RustLib.instance.api.crateApiCharacterMemoryLoadGroupMemoryPage(
+  groupId: groupId,
+  loreOffset: loreOffset,
+  loreLimit: loreLimit,
+  relationsOffset: relationsOffset,
+  relationsLimit: relationsLimit,
+  sharedOffset: sharedOffset,
+  sharedLimit: sharedLimit,
+);
+
 Future<void> deleteGroupLore({
   required String groupId,
   required String loreId,
@@ -298,6 +330,89 @@ Future<int> undoMemoryBatch({required String cardId, required String batch}) =>
       cardId: cardId,
       batch: batch,
     );
+
+class CharacterMemoryPageDto {
+  final String cardId;
+  final String cardName;
+  final String summary;
+  final int impressionLimit;
+  final List<MemoryEntryDto> pendingReviews;
+  final List<MemoryEntryDto> entries;
+  final List<RecentMemoryBackgroundDto> recentBackground;
+  final PlatformInt64 updatedAtMs;
+  final int totalTurnsIngested;
+  final bool manualImpression;
+  final List<PortraitSourceDto> impressionSources;
+  final List<DreamTopicDto> dreamTopics;
+  final PlatformInt64 lastDreamAtMs;
+  final int totalEntries;
+  final int totalAllEntries;
+  final bool hasMore;
+  final int nextOffset;
+
+  const CharacterMemoryPageDto({
+    required this.cardId,
+    required this.cardName,
+    required this.summary,
+    required this.impressionLimit,
+    required this.pendingReviews,
+    required this.entries,
+    required this.recentBackground,
+    required this.updatedAtMs,
+    required this.totalTurnsIngested,
+    required this.manualImpression,
+    required this.impressionSources,
+    required this.dreamTopics,
+    required this.lastDreamAtMs,
+    required this.totalEntries,
+    required this.totalAllEntries,
+    required this.hasMore,
+    required this.nextOffset,
+  });
+
+  @override
+  int get hashCode =>
+      cardId.hashCode ^
+      cardName.hashCode ^
+      summary.hashCode ^
+      impressionLimit.hashCode ^
+      pendingReviews.hashCode ^
+      entries.hashCode ^
+      recentBackground.hashCode ^
+      updatedAtMs.hashCode ^
+      totalTurnsIngested.hashCode ^
+      manualImpression.hashCode ^
+      impressionSources.hashCode ^
+      dreamTopics.hashCode ^
+      lastDreamAtMs.hashCode ^
+      totalEntries.hashCode ^
+      totalAllEntries.hashCode ^
+      hasMore.hashCode ^
+      nextOffset.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CharacterMemoryPageDto &&
+          runtimeType == other.runtimeType &&
+          cardId == other.cardId &&
+          cardName == other.cardName &&
+          summary == other.summary &&
+          impressionLimit == other.impressionLimit &&
+          pendingReviews == other.pendingReviews &&
+          entries == other.entries &&
+          recentBackground == other.recentBackground &&
+          updatedAtMs == other.updatedAtMs &&
+          totalTurnsIngested == other.totalTurnsIngested &&
+          manualImpression == other.manualImpression &&
+          impressionSources == other.impressionSources &&
+          dreamTopics == other.dreamTopics &&
+          lastDreamAtMs == other.lastDreamAtMs &&
+          totalEntries == other.totalEntries &&
+          totalAllEntries == other.totalAllEntries &&
+          hasMore == other.hasMore &&
+          nextOffset == other.nextOffset;
+}
 
 class CharacterMemoryVaultDto {
   final String cardId;
@@ -423,6 +538,61 @@ class GroupLoreDto {
           loreId == other.loreId &&
           content == other.content &&
           updatedAtMs == other.updatedAtMs;
+}
+
+class GroupMemoryPageDto {
+  final String groupId;
+  final List<GroupLoreDto> lore;
+  final int loreTotal;
+  final bool loreHasMore;
+  final List<GroupRelationDto> relations;
+  final int relationsTotal;
+  final bool relationsHasMore;
+  final List<GroupSharedNoteDto> sharedNotes;
+  final int sharedNotesTotal;
+  final bool sharedNotesHasMore;
+
+  const GroupMemoryPageDto({
+    required this.groupId,
+    required this.lore,
+    required this.loreTotal,
+    required this.loreHasMore,
+    required this.relations,
+    required this.relationsTotal,
+    required this.relationsHasMore,
+    required this.sharedNotes,
+    required this.sharedNotesTotal,
+    required this.sharedNotesHasMore,
+  });
+
+  @override
+  int get hashCode =>
+      groupId.hashCode ^
+      lore.hashCode ^
+      loreTotal.hashCode ^
+      loreHasMore.hashCode ^
+      relations.hashCode ^
+      relationsTotal.hashCode ^
+      relationsHasMore.hashCode ^
+      sharedNotes.hashCode ^
+      sharedNotesTotal.hashCode ^
+      sharedNotesHasMore.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GroupMemoryPageDto &&
+          runtimeType == other.runtimeType &&
+          groupId == other.groupId &&
+          lore == other.lore &&
+          loreTotal == other.loreTotal &&
+          loreHasMore == other.loreHasMore &&
+          relations == other.relations &&
+          relationsTotal == other.relationsTotal &&
+          relationsHasMore == other.relationsHasMore &&
+          sharedNotes == other.sharedNotes &&
+          sharedNotesTotal == other.sharedNotesTotal &&
+          sharedNotesHasMore == other.sharedNotesHasMore;
 }
 
 class GroupMemoryVaultDto {

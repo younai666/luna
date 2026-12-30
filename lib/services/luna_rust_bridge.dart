@@ -281,6 +281,8 @@ class LunaRustBridge {
   static const resolveMemoryPendingReview =
       _LunaMemoryBridge.resolveMemoryPendingReview;
   static const loadGroupMemoryVault = _LunaMemoryBridge.loadGroupMemoryVault;
+  static const loadGroupMemoryVaultPage =
+      _LunaMemoryBridge.loadGroupMemoryVaultPage;
   static const loadMemoryDetail = _LunaMemoryBridge.loadMemoryDetail;
   static const updateMemoryAudience = _LunaMemoryBridge.updateMemoryAudience;
   static const removeGroupLore = _LunaMemoryBridge.removeGroupLore;
@@ -296,6 +298,7 @@ class LunaRustBridge {
   static const observeMemory = _LunaMemoryBridge.observeMemory;
   static const reflectMemory = _LunaMemoryBridge.reflectMemory;
   static const loadMemoryVault = _LunaMemoryBridge.loadMemoryVault;
+  static const loadMemoryVaultPage = _LunaMemoryBridge.loadMemoryVaultPage;
   static const saveMemoryEntry = _LunaMemoryBridge.saveMemoryEntry;
   static const toggleMemoryPin = _LunaMemoryBridge.toggleMemoryPin;
   static const setMemoryArchived = _LunaMemoryBridge.setMemoryArchived;

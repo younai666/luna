@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -46,6 +47,8 @@ class CharacterMemoryScreen extends StatefulWidget {
   static const Key summaryCardKey = Key('luna_memory_summary_card');
   static const Key moreMenuKey = Key('luna_memory_more');
   static const Key clearAllKey = Key('luna_memory_clear_all');
+  static const Key loadMoreKey = Key('luna_memory_load_more');
+  static const int pageSize = 50;
 
   @override
   State<CharacterMemoryScreen> createState() => _CharacterMemoryScreenState();
@@ -58,6 +61,13 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
 
   late final _cardId = widget.cardId ?? LunaRustBridge.activeCharacterCard.id;
   CharacterMemoryVaultDto? _vault;
+  List<MemoryEntryDto> _pendingReviews = const [];
+  List<MemoryEntryDto> _entries = const [];
+  int _totalEntries = 0;
+  int _totalAllEntries = 0;
+  int _nextOffset = 0;
+  bool _hasMore = false;
+  bool _loadingMore = false;
   int _view = 0;
   bool _loadFailed = false;
   bool _refreshing = false;
@@ -68,17 +78,62 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
   @override
   void initState() {
     super.initState();
+    _scrollController.addListener(_onScroll);
     LunaRustBridge.activeCharacterMemory.addListener(_onActiveVaultChanged);
     unawaited(_loadVault());
   }
 
   @override
   void dispose() {
+    _scrollController.removeListener(_onScroll);
     LunaRustBridge.activeCharacterMemory.removeListener(_onActiveVaultChanged);
     _scrollController.dispose();
     _searchController.dispose();
     dismissLunaToast();
     super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_hasMore ||
+        _loadingMore ||
+        _pendingChanges.containsKey(_cardId) ||
+        !_scrollController.hasClients) {
+      return;
+    }
+    if (_scrollController.position.extentAfter < 240) {
+      unawaited(_loadMore());
+    }
+  }
+
+  CharacterMemoryVaultDto _vaultFromPage(
+    CharacterMemoryPageDto page,
+    List<MemoryEntryDto> pendingReviews,
+    List<MemoryEntryDto> entries,
+  ) => CharacterMemoryVaultDto(
+    cardId: page.cardId,
+    cardName: page.cardName,
+    summary: page.summary,
+    impressionLimit: page.impressionLimit,
+    entries: [...pendingReviews, ...entries],
+    recentBackground: page.recentBackground,
+    updatedAtMs: page.updatedAtMs,
+    totalTurnsIngested: page.totalTurnsIngested,
+    manualImpression: page.manualImpression,
+    impressionSources: page.impressionSources,
+    dreamTopics: page.dreamTopics,
+    lastDreamAtMs: page.lastDreamAtMs,
+  );
+
+  void _applyPage(CharacterMemoryPageDto page) {
+    _pendingReviews = page.pendingReviews;
+    _entries = page.entries;
+    _totalEntries = page.totalEntries;
+    _totalAllEntries = page.totalAllEntries;
+    _nextOffset = page.nextOffset;
+    _hasMore = page.hasMore;
+    _loadingMore = false;
+    _vault = _vaultFromPage(page, _pendingReviews, _entries);
+    _loadFailed = false;
   }
 
   void _onActiveVaultChanged() {
@@ -90,27 +145,104 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
         incoming.updatedAtMs.compareTo(current.updatedAtMs) <= 0) {
       return;
     }
-    setState(() => _vault = incoming);
+    final active = incoming.entries.where((e) => e.active).toList()
+      ..sort((a, b) {
+        if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+        final int byTime = b.createdAtMs.compareTo(a.createdAtMs);
+        return byTime != 0 ? byTime : a.id.compareTo(b.id);
+      });
+    final pending = [for (final e in active) if (e.pendingReview) e];
+    final q = _searchQuery.trim().toLowerCase();
+    final filtered = [
+      for (final e in active)
+        if (!e.pendingReview &&
+            (q.isEmpty ||
+                e.content.toLowerCase().contains(q) ||
+                (e.sourceGroupName?.toLowerCase().contains(q) ?? false)))
+          e,
+    ];
+    setState(() {
+      _vault = incoming;
+      _pendingReviews = pending;
+      if (!_hasMore || incoming.entries.length <= math.max(_entries.length, CharacterMemoryScreen.pageSize)) {
+        _entries = filtered;
+        _totalEntries = filtered.length;
+        _totalAllEntries = incoming.entries.length;
+        _nextOffset = filtered.length;
+        _hasMore = false;
+      }
+    });
   }
 
-  Future<void> _loadVault() async {
+  Future<void> _loadVault({int? windowLimit}) async {
     final int view = ++_view;
     final cardId = _cardId;
+    final query = _searchQuery;
+    final limit = (windowLimit ?? CharacterMemoryScreen.pageSize).clamp(
+      CharacterMemoryScreen.pageSize,
+      200,
+    );
     final pending = _pendingChanges[cardId];
     if (pending != null) await pending;
     if (!mounted || _view != view) return;
     try {
-      final next = await LunaRustBridge.loadMemoryVault(cardId: cardId);
+      final page = await LunaRustBridge.loadMemoryVaultPage(
+        cardId: cardId,
+        query: query,
+        offset: 0,
+        limit: limit,
+      );
       if (!mounted || _view != view) return;
-      if (next.cardId != cardId) {
+      if (page.cardId != cardId) {
+        throw StateError('Memory vault belongs to a different role');
+      }
+      setState(() => _applyPage(page));
+    } catch (_) {
+      if (mounted && _view == view) setState(() => _loadFailed = true);
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (!_hasMore || _loadingMore || _pendingChanges.containsKey(_cardId)) {
+      return;
+    }
+    final int view = _view;
+    final cardId = _cardId;
+    final query = _searchQuery;
+    final offset = _nextOffset;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await LunaRustBridge.loadMemoryVaultPage(
+        cardId: cardId,
+        query: query,
+        offset: offset,
+        limit: CharacterMemoryScreen.pageSize,
+      );
+      if (!mounted || _view != view) return;
+      if (page.cardId != cardId) {
         throw StateError('Memory vault belongs to a different role');
       }
       setState(() {
-        _vault = next;
-        _loadFailed = false;
+        final seen = {for (final e in _entries) e.id};
+        final merged = [
+          ..._entries,
+          for (final e in page.entries)
+            if (seen.add(e.id)) e,
+        ];
+        _pendingReviews = page.pendingReviews;
+        _entries = merged;
+        _totalEntries = page.totalEntries;
+        _totalAllEntries = page.totalAllEntries;
+        _nextOffset = page.nextOffset;
+        _hasMore = page.hasMore;
+        _loadingMore = false;
+        _vault = _vaultFromPage(page, _pendingReviews, _entries);
       });
     } catch (_) {
-      if (mounted && _view == view) setState(() => _loadFailed = true);
+      if (mounted && _view == view) {
+        setState(() => _loadingMore = false);
+        showLunaToast(context, '无法加载更多记忆', isError: true);
+      }
     }
   }
 
@@ -124,12 +256,22 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
       return false;
     }
     final int view = _view;
-    final previous = _vault;
+    final previousIds = {
+      for (final entry in _entries)
+        if (entry.active) entry.id,
+      for (final entry in _pendingReviews)
+        if (entry.active) entry.id,
+    };
+    final int reloadLimit = math.max(
+      _entries.length,
+      CharacterMemoryScreen.pageSize,
+    );
     final done = Completer<void>();
     setState(() {
       _pendingChanges[cardId] = done.future;
       _refreshing = refresh;
     });
+    CharacterMemoryPageDto? reloadedPage;
     CharacterMemoryVaultDto? updated;
     bool succeeded = false;
     try {
@@ -140,15 +282,22 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
       updated = next;
       succeeded = true;
       if (refresh && next.summary.trim().isEmpty && mounted && _view == view) {
-        final known = {
-          for (final entry in previous?.entries ?? const <MemoryEntryDto>[])
-            if (entry.active) entry.id,
-        };
         if (!next.entries.any(
-          (entry) => entry.active && !known.contains(entry.id),
+          (entry) => entry.active && !previousIds.contains(entry.id),
         )) {
           showLunaToast(context, '暂无新记忆可整理');
         }
+      }
+      try {
+        final page = await LunaRustBridge.loadMemoryVaultPage(
+          cardId: cardId,
+          query: _searchQuery,
+          offset: 0,
+          limit: reloadLimit.clamp(CharacterMemoryScreen.pageSize, 200),
+        );
+        if (page.cardId == cardId) reloadedPage = page;
+      } catch (_) {
+        // Keep the mutated vault snapshot if re-paging fails.
       }
     } catch (error) {
       if (mounted && _view == view) {
@@ -162,7 +311,13 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
         showLunaToast(context, detail, isError: true);
         if (refresh) {
           try {
-            updated = await LunaRustBridge.loadMemoryVault(cardId: cardId);
+            final page = await LunaRustBridge.loadMemoryVaultPage(
+              cardId: cardId,
+              query: _searchQuery,
+              offset: 0,
+              limit: reloadLimit.clamp(CharacterMemoryScreen.pageSize, 200),
+            );
+            if (page.cardId == cardId) reloadedPage = page;
           } catch (_) {
             // Keep the current vault and the original error shown above.
           }
@@ -173,7 +328,35 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
       done.complete();
       if (mounted && _view == view) {
         setState(() {
-          _vault = updated ?? _vault;
+          if (reloadedPage != null) {
+            _applyPage(reloadedPage);
+          } else if (updated != null) {
+            final active = updated.entries.where((e) => e.active).toList()
+              ..sort((a, b) {
+                if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+                final int byTime = b.createdAtMs.compareTo(a.createdAtMs);
+                return byTime != 0 ? byTime : a.id.compareTo(b.id);
+              });
+            _pendingReviews = [
+              for (final entry in active)
+                if (entry.pendingReview) entry,
+            ];
+            final q = _searchQuery.trim().toLowerCase();
+            _entries = [
+              for (final entry in active)
+                if (!entry.pendingReview &&
+                    (q.isEmpty ||
+                        entry.content.toLowerCase().contains(q) ||
+                        (entry.sourceGroupName?.toLowerCase().contains(q) ??
+                            false)))
+                  entry,
+            ];
+            _totalEntries = _entries.length;
+            _totalAllEntries = updated.entries.length;
+            _nextOffset = _entries.length;
+            _hasMore = false;
+            _vault = updated;
+          }
           _refreshing = false;
         });
       }
@@ -205,35 +388,11 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
     return () => mounted && _view == view;
   }
 
-  List<MemoryEntryDto> _activeEntries(CharacterMemoryVaultDto? vault) {
-    if (vault == null) return const [];
-    return vault.entries.where((e) => e.active).toList()..sort((a, b) {
-      final int byTime = b.createdAtMs.compareTo(a.createdAtMs);
-      return byTime != 0 ? byTime : a.id.compareTo(b.id);
-    });
-  }
-
-  List<MemoryEntryDto> _filteredStreamEntries(List<MemoryEntryDto> all) {
-    final q = _searchQuery.trim().toLowerCase();
-    return [
-      for (final entry in all)
-        if (!entry.pendingReview &&
-            (q.isEmpty ||
-                entry.content.toLowerCase().contains(q) ||
-                (entry.sourceGroupName?.toLowerCase().contains(q) ?? false)))
-          entry,
-    ];
-  }
-
   @override
   Widget build(BuildContext context) {
     final vault = _vault;
-    final allActive = _activeEntries(vault);
-    final pendingReviews = [
-      for (final entry in allActive)
-        if (entry.pendingReview) entry,
-    ];
-    final streamEntries = _filteredStreamEntries(allActive);
+    final pendingReviews = _pendingReviews;
+    final streamEntries = _entries;
     final groups = <_MemoryGroup, List<MemoryEntryDto>>{};
     for (final entry in streamEntries) {
       (groups[_MemoryGroup.of(entry)] ??= []).add(entry);
@@ -242,12 +401,14 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
     final bool canClear =
         vault != null &&
         (vault.summary.trim().isNotEmpty ||
+            _totalAllEntries > 0 ||
             vault.entries.isNotEmpty ||
             vault.recentBackground.isNotEmpty ||
             vault.dreamTopics.isNotEmpty ||
             vault.totalTurnsIngested > 0);
     final String title = vault == null ? '记忆摘要' : '${vault.cardName} · 记忆';
     final int view = _view;
+    final int remaining = math.max(0, _totalEntries - streamEntries.length);
     bool stillValid() => mounted && _view == view;
 
     return LunaSettingsPage.slivers(
@@ -269,7 +430,9 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
                 busy: busy,
                 refreshing: _refreshing,
                 canRefresh:
-                    allActive.isNotEmpty || LunaRustBridge.hasMemoryStorage,
+                    streamEntries.isNotEmpty ||
+                    pendingReviews.isNotEmpty ||
+                    LunaRustBridge.hasMemoryStorage,
                 onRetry: () {
                   setState(() => _loadFailed = false);
                   unawaited(_loadVault());
@@ -329,14 +492,20 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
               isEmpty: streamEntries.isEmpty,
               filtering: _searchQuery.trim().isNotEmpty,
               controller: _searchController,
-              onToggleSearch: () => setState(() {
-                _searchOpen = !_searchOpen;
-                if (!_searchOpen) {
-                  _searchQuery = '';
-                  _searchController.clear();
-                }
-              }),
-              onQueryChanged: (q) => setState(() => _searchQuery = q),
+              onToggleSearch: () {
+                setState(() {
+                  _searchOpen = !_searchOpen;
+                  if (!_searchOpen) {
+                    _searchQuery = '';
+                    _searchController.clear();
+                  }
+                });
+                if (!_searchOpen) unawaited(_loadVault());
+              },
+              onQueryChanged: (q) {
+                setState(() => _searchQuery = q);
+                unawaited(_loadVault());
+              },
             ),
           ),
           for (final group in _MemoryGroup.values)
@@ -393,6 +562,22 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
                 separatorBuilder: (_, _) => const SizedBox(height: 8),
               ),
             ],
+          if (_hasMore)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Center(
+                  child: memoryActionButton(
+                    context,
+                    _loadingMore
+                        ? '正在加载…'
+                        : '加载更多（还有 $remaining 条）',
+                    _loadingMore || busy ? null : () => unawaited(_loadMore()),
+                    key: CharacterMemoryScreen.loadMoreKey,
+                  ),
+                ),
+              ),
+            ),
         ],
       ],
       header: LunaGlassPageHeader(
