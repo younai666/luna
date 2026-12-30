@@ -2,6 +2,8 @@
 *.class
 *.log
 *.pyc
+__pycache__/
+.ast-grep-cache/
 *.swp
 .DS_Store
 Thumbs.db
