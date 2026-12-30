@@ -7,7 +7,8 @@ Luna is an Android AI character chat app (Flutter UI, Rust storage/recall/model 
 - **Locate domain/symbols first:** `python tool/locate.py <keyword>` (`--json`, `--refs <symbol>`, `--domain <1-14>`)
 - **Fast safety/links check:** `python -B tool/check_sources.py --report-hotspots`
 - **Full gate (parallel):** `.\tool\check.ps1 -Bridge` (`-Json`, `-Clippy`, `-Deny`, `-Shear` optional)
-- **Structural rules:** `sg scan`
+- **Structural rules:** `sg scan --rule rules/<name>.yml` (5 error rules; `rust-no-prod-unwrap.yml` is advisory)
+- **Rust extra checks:** `cargo shear rust` (directory arg, not `--manifest-path`), `cargo deny --manifest-path rust/Cargo.toml check bans licenses sources`
 - **Benchmarks:** `.\tool\benchmark.ps1 -Rows 20000`
 - **Debug APK (single ABI):** `flutter build apk --debug --target-platform android-arm64 --no-pub`
 
