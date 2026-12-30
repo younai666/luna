@@ -120,8 +120,6 @@ impl ChatModel<'_> {
                         (payload, patches, reserve)
                     };
 
-                    // Count the shaped request, without variable context. The history slice
-                    // retains its protocol wrappers, and tool history is outside that slice.
                     let (draft, patches, reserve) = make_payload(0, None);
                     let input_limit = effective_capacity.saturating_sub(reserve);
                     let draft_units = input_units(self.protocol, &draft, patches.len());
@@ -168,8 +166,6 @@ impl ChatModel<'_> {
                             *body = payload;
                             return Ok(Cow::Owned(patches));
                         }
-                        // A new first message may gain a date anchor and adding depth-0
-                        // context or carrying a quoted photo can change the envelope.
                         if start > 0 {
                             let selected = costs[start..].iter().sum::<usize>()
                                 + tail.as_deref().map_or(0, window::units);
@@ -299,13 +295,10 @@ fn messages(protocol: ApiProtocol, payload: &Value) -> &[Value] {
 }
 
 fn message_units(message: &Value) -> usize {
-    window::json_units(message) + 1 // array delimiter
+    window::json_units(message) + 1
 }
 
 pub(super) fn input_units(protocol: ApiProtocol, payload: &Value, images: usize) -> usize {
-    // Approximate tokenizer cost, with a fixed allowance for provider-side framing.
-    // The wire uses empty image placeholders here. Count the visual input budget
-    // instead of treating the base64 transport as text consumed by a tokenizer.
     64 + images * window::IMAGE_UNITS
         + messages(protocol, payload)
             .iter()

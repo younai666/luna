@@ -147,9 +147,9 @@ void main() {
     expect(deleteKey, findsNothing);
     expect(writes, 1);
     expect(jsonDecode(disk['image']!['value']! as String), {
-      'keys': [],
+      'keys': <Object?>[],
       'active': null,
-      'ids': [],
+      'ids': <Object?>[],
       'legacy': null,
     });
   });

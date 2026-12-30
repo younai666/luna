@@ -125,6 +125,7 @@ def verify_archive(folder, sdk, version, code, policy):
 
 def prepare_assets(apk_dir, output, sdk, version, code, policy):
     tools = build_tools_path(sdk)
+    align = tools / ("zipalign.exe" if os.name == "nt" else "zipalign")
     for abi in ABIS:
         verify_apk(apk_dir / f"app-{abi}-release.apk", abi, version, code, policy, tools)
     output.mkdir(parents=True, exist_ok=True)
@@ -132,6 +133,7 @@ def prepare_assets(apk_dir, output, sdk, version, code, policy):
     for abi in ABIS:
         asset = output / f"Luna-{version}-{abi}.apk"
         shutil.copyfile(apk_dir / f"app-{abi}-release.apk", asset)
+        command(str(align), "-c", "-P", "16", "4", str(asset))
         sums.append(checksum(asset))
     (output / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="ascii", newline="\n")
 

@@ -7792,17 +7792,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   GeneratedImageResultDto dco_decode_generated_image_result_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
     return GeneratedImageResultDto(
       ok: dco_decode_bool(arr[0]),
       statusCode: dco_decode_u_16(arr[1]),
       latencyMs: dco_decode_u_32(arr[2]),
       mimeType: dco_decode_String(arr[3]),
       base64Data: dco_decode_String(arr[4]),
-      isSpriteSheetForGif: dco_decode_bool(arr[5]),
-      errorMessage: dco_decode_String(arr[6]),
-      usedModel: dco_decode_String(arr[7]),
+      savedPath: dco_decode_opt_String(arr[5]),
+      isSpriteSheetForGif: dco_decode_bool(arr[6]),
+      errorMessage: dco_decode_String(arr[7]),
+      usedModel: dco_decode_String(arr[8]),
     );
   }
 
@@ -10938,6 +10939,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_latencyMs = sse_decode_u_32(deserializer);
     var var_mimeType = sse_decode_String(deserializer);
     var var_base64Data = sse_decode_String(deserializer);
+    var var_savedPath = sse_decode_opt_String(deserializer);
     var var_isSpriteSheetForGif = sse_decode_bool(deserializer);
     var var_errorMessage = sse_decode_String(deserializer);
     var var_usedModel = sse_decode_String(deserializer);
@@ -10947,6 +10949,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       latencyMs: var_latencyMs,
       mimeType: var_mimeType,
       base64Data: var_base64Data,
+      savedPath: var_savedPath,
       isSpriteSheetForGif: var_isSpriteSheetForGif,
       errorMessage: var_errorMessage,
       usedModel: var_usedModel,
@@ -14778,6 +14781,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.latencyMs, serializer);
     sse_encode_String(self.mimeType, serializer);
     sse_encode_String(self.base64Data, serializer);
+    sse_encode_opt_String(self.savedPath, serializer);
     sse_encode_bool(self.isSpriteSheetForGif, serializer);
     sse_encode_String(self.errorMessage, serializer);
     sse_encode_String(self.usedModel, serializer);
@@ -17284,8 +17288,6 @@ class PrivateChatDatabaseImpl extends RustOpaque
         id: id,
       );
 
-  /// Use the order index and the sparse exception index. Do not decode the
-  /// transcript just to translate a memory checkpoint into page coordinates.
   Future<PrivateChatPrefixDto> historyPrefix({
     required String conversationId,
     required PlatformInt64 before,
@@ -17328,7 +17330,6 @@ class PrivateChatDatabaseImpl extends RustOpaque
         deletedScopes: deletedScopes,
       );
 
-  /// A bounded, read-only window around a grounded memory, never a text search.
   Future<List<PrivateChatMessageDto>> sourceWindow({
     required String conversationId,
     required String id,

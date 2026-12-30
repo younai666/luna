@@ -83,7 +83,6 @@ class VoiceConfig {
     final styles = data['styles'] as Map<String, dynamic>;
     final base = data['base'] as String;
     final provider = VoiceProvider.of(base);
-    // Older releases saved the generic defaults for Breeze. Never replace a custom ID.
     final breeze = provider == VoiceProvider.breeze;
     return VoiceConfig(
       base,
@@ -94,12 +93,15 @@ class VoiceConfig {
       breeze ? '' : data['stt'] as String,
       {
         for (final e in styles.entries)
-          e.key: (
-            voice: breeze && e.value[0] == VoiceProvider.compatible.voice
-                ? ''
-                : e.value[0] as String,
-            speed: (e.value[1] as num).toDouble(),
-          ),
+          e.key: switch (e.value) {
+            final List<Object?> pair when pair.length >= 2 => (
+              voice: breeze && pair[0] == VoiceProvider.compatible.voice
+                  ? ''
+                  : pair[0] as String,
+              speed: (pair[1] as num).toDouble(),
+            ),
+            _ => throw const FormatException('Invalid voice style entry'),
+          },
       },
       realtime: data['realtime'] as String? ?? '',
     );
@@ -173,7 +175,6 @@ class LunaVoice {
     await command('stop');
   }
 
-  // Reserve playback before disk I/O: an older read must not replace a newer tap.
   static Future<bool> playClip(
     String id,
     Future<Uint8List> Function() load,
@@ -234,13 +235,10 @@ class LunaVoice {
   }
 }
 
-/// PCM WAV may include LIST/JUNK chunks or an unbounded streaming data length.
 class VoiceWave {
   VoiceWave(this.seconds, this.peaks);
   final int seconds;
   final List<double> peaks;
-  // An optional RIFF chunk stores the original performance rate with each clip.
-  // ASR uses original recordings; standard WAV players ignore unknown tags.
   static Uint8List withSpeed(Uint8List wav, double speed) {
     if (speed == 1) return wav;
     if (wav.length < 44 || speed < .5 || speed > 2) {

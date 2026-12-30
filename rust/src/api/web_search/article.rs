@@ -259,13 +259,11 @@ async fn read_article_dispatched(
     limit_chars: usize,
     deadline: Instant,
 ) -> Option<WebSearchHit> {
-    // Structured zero-login platform readers run first when the URL matches.
-    if let Some(x_target) = x_channel::parse_x_url(&url) {
-        if let Ok(hit) = x_channel::read_x_target(&url, &x_target, mode.as_x_mode(), deadline).await
+    if let Some(x_target) = x_channel::parse_x_url(&url)
+        && let Ok(hit) = x_channel::read_x_target(&url, &x_target, mode.as_x_mode(), deadline).await
         {
             return Some(hit);
         }
-    }
     if let Some(platform_target) = platforms::detect_platform_target(&url) {
         match platforms::read_platform_target(&url, &platform_target, deadline).await {
             Ok(hit) => return Some(hit),
@@ -306,7 +304,6 @@ async fn read_article_generic(
             return None;
         }
     }
-    // Tier 2: Jina Reader (same-origin verified, anti-bot filtered).
     let now = Instant::now();
     if deadline.saturating_duration_since(now) >= MIN_READER_BUDGET
         && is_engine_ready(SearchEngine::JinaReader, now)
@@ -341,7 +338,6 @@ async fn read_article_generic(
             return Some(hit);
         }
     }
-    // Tier 3: Exa `web_fetch_exa` fallback for reached public pages with JS shells or anti-bot walls.
     let now = Instant::now();
     if deadline.saturating_duration_since(now) >= MIN_EXA_FETCH_BUDGET
         && is_engine_ready(SearchEngine::ExaMcp, now)
@@ -494,8 +490,6 @@ fn excerpt_text_bounded(text: &str, max_chars: usize) -> Option<String> {
         .then_some(excerpt)
 }
 
-/// Zero-latency local focus extraction: preserves the opening ~30% lead and fills
-/// remaining budget with the highest-scoring paragraphs in original document order.
 pub(super) fn apply_focus_and_budget(
     hit: &mut WebSearchHit,
     focus: Option<&str>,

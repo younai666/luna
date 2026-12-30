@@ -10,6 +10,7 @@ use serde::Deserialize;
 use url::Host;
 
 const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
+const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
 const DOH_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DOH_BYTES: u64 = 16 * 1024;
 
@@ -18,7 +19,7 @@ static ANDROID_VPN_ACTIVE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(target_os = "android")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_luna_luna_ProviderVpnObserver_setVpnActive(
     _env: *mut std::ffi::c_void,
     _receiver: *mut std::ffi::c_void,
@@ -69,8 +70,6 @@ fn allowed_ip(ip: IpAddr) -> Option<bool> {
         IpAddr::V4(ip) if is_public_v4(ip) => Some(false),
         IpAddr::V6(ip) if ip.is_loopback() => Some(true),
         IpAddr::V6(ip) => {
-            // Exclude local/link-local/multicast, IPv4 tunnels, documentation
-            // and special non-public prefixes. IPv4-mapped addresses obey IPv4 rules.
             if let Some(mapped) = ip.to_ipv4_mapped() {
                 return allowed_ip(mapped.into());
             }
@@ -91,7 +90,6 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         && !(a == 100 && (64..=127).contains(&b))
         && !(a == 192 && b == 0 && c == 0)
         && !(a == 198 && (b == 18 || b == 19))
-        // Azure's platform virtual address is reachable only from its own VMs.
         && ip != Ipv4Addr::new(168, 63, 129, 16)
 }
 
@@ -157,13 +155,11 @@ fn checked_addresses(
 
 fn is_proxy_fake_ip(ip: IpAddr) -> bool {
     match ip {
-        // Common Fake-IP pools use the IPv4 benchmarking range.
         IpAddr::V4(ip) => matches!(ip.octets(), [198, 18 | 19, ..]),
         IpAddr::V6(ip) => {
             if let Some(mapped) = ip.to_ipv4_mapped() {
                 return is_proxy_fake_ip(mapped.into());
             }
-            // Mihomo's example pool and the sing-box example pool.
             matches!(ip.segments(), [0xfdfe, 0xdcba, 0x9876, 0, ..])
                 || matches!(ip.segments(), [0xfc00, 0..=0x3fff, ..])
         }
@@ -184,8 +180,6 @@ fn select_addresses(
             allowed_ip(ip) == Some(false) || is_proxy_fake_ip(ip)
         })
     {
-        // A VPN owns these synthetic addresses and uses them to route by hostname.
-        // The HTTP client still verifies TLS for the original hostname.
         return Ok(system_addrs);
     }
     let failure = if system_addrs.is_empty() {
@@ -226,7 +220,6 @@ struct DnsAnswer {
 fn https_dns_lookup(host: &str, port: u16) -> Vec<SocketAddr> {
     static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
     let Some(client) = CLIENT.get_or_init(|| {
-        // Bootstrap without system DNS. TLS still verifies cloudflare-dns.com.
         reqwest::Client::builder()
             .no_proxy()
             .resolve_to_addrs(
@@ -324,8 +317,6 @@ fn resolve_host(host: &str, port: u16, allow_vpn_fake_ip: bool) -> Result<Vec<So
     Ok(vec![SocketAddr::new(ip, port)])
 }
 
-/// Resolve at the actual connect boundary so rebinding or mixed answers cannot
-/// bypass URL validation. Only an active Android VPN can use its Fake-IP answers.
 #[cfg(test)]
 pub(crate) fn resolve_provider_socket(netloc: &str) -> io::Result<Vec<SocketAddr>> {
     let (host, port) = netloc
@@ -335,8 +326,6 @@ pub(crate) fn resolve_provider_socket(netloc: &str) -> io::Result<Vec<SocketAddr
     resolve_host(host, port, true).map_err(Into::into)
 }
 
-/// Model endpoints are chosen by the device owner. Honor system DNS, including
-/// split-horizon LAN and VPN answers. Keep backup resolution for public names.
 pub(crate) struct ConfiguredEndpointDns;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -378,8 +367,8 @@ fn dns_cache_put(host: String, vpn_active: bool, mode: DnsMode, addrs: &[SocketA
     let mut cache = DNS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if cache.0.len() >= DNS_CACHE_MAX_ENTRIES {
         cache.0.retain(|_, (expires_at, _)| *expires_at > now);
-        if cache.0.len() >= DNS_CACHE_MAX_ENTRIES {
-            if let Some(oldest) = cache
+        if cache.0.len() >= DNS_CACHE_MAX_ENTRIES
+            && let Some(oldest) = cache
                 .0
                 .iter()
                 .min_by_key(|(_, (expires_at, _))| *expires_at)
@@ -387,7 +376,6 @@ fn dns_cache_put(host: String, vpn_active: bool, mode: DnsMode, addrs: &[SocketA
             {
                 cache.0.remove(&oldest);
             }
-        }
     }
     cache.0.insert((host, vpn_active, mode), (now + DNS_CACHE_TTL, addrs.to_vec()));
 }
@@ -400,25 +388,30 @@ impl reqwest::dns::Resolve for ConfiguredEndpointDns {
             if let Some(cached) = dns_cache_get(&host, vpn_active, DnsMode::ConfiguredEndpoint) {
                 return Ok(Box::new(cached.into_iter()) as reqwest::dns::Addrs);
             }
-            let addrs = tokio::task::spawn_blocking(move || {
-                let system: Vec<_> = (host.as_str(), 0).to_socket_addrs()
-                    .map(|addrs| addrs.collect()).unwrap_or_default();
-                let resolved = if loopback_or_public(Host::Domain(&host)) == Some(false)
-                    && (system.is_empty() || (!vpn_active
-                        && system.iter().all(|addr| is_proxy_fake_ip(addr.ip()))))
-                {
-                    let backup = https_dns_lookup(&host, 0);
-                    if !backup.is_empty() { backup } else { system }
-                } else {
-                    system
-                };
-                if resolved.is_empty() {
-                    Err(ProviderDnsError::Unresolved)
-                } else {
-                    dns_cache_put(host, vpn_active, DnsMode::ConfiguredEndpoint, &resolved);
-                    Ok(resolved)
-                }
-            }).await??;
+            let addrs = tokio::time::timeout(
+                DNS_LOOKUP_TIMEOUT,
+                tokio::task::spawn_blocking(move || {
+                    let system: Vec<_> = (host.as_str(), 0).to_socket_addrs()
+                        .map(|addrs| addrs.collect()).unwrap_or_default();
+                    let resolved = if loopback_or_public(Host::Domain(&host)) == Some(false)
+                        && (system.is_empty() || (!vpn_active
+                            && system.iter().all(|addr| is_proxy_fake_ip(addr.ip()))))
+                    {
+                        let backup = https_dns_lookup(&host, 0);
+                        if !backup.is_empty() { backup } else { system }
+                    } else {
+                        system
+                    };
+                    if resolved.is_empty() {
+                        Err(ProviderDnsError::Unresolved)
+                    } else {
+                        dns_cache_put(host, vpn_active, DnsMode::ConfiguredEndpoint, &resolved);
+                        Ok(resolved)
+                    }
+                }),
+            )
+            .await
+            .map_err(|_| ProviderDnsError::Unresolved)???;
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
     }
@@ -452,12 +445,16 @@ fn resolve_http_host(name: reqwest::dns::Name, allow_vpn_fake_ip: bool) -> reqwe
         if let Some(cached) = dns_cache_get(&host, vpn_active, mode) {
             return Ok(Box::new(cached.into_iter()) as reqwest::dns::Addrs);
         }
-        let addrs = tokio::task::spawn_blocking(move || {
-            let resolved = resolve_host(&host, 0, allow_vpn_fake_ip)?;
-            dns_cache_put(host, vpn_active, mode, &resolved);
-            Ok::<_, ProviderDnsError>(resolved)
-        })
-        .await??;
+        let addrs = tokio::time::timeout(
+            DNS_LOOKUP_TIMEOUT,
+            tokio::task::spawn_blocking(move || {
+                let resolved = resolve_host(&host, 0, allow_vpn_fake_ip)?;
+                dns_cache_put(host, vpn_active, mode, &resolved);
+                Ok::<_, ProviderDnsError>(resolved)
+            }),
+        )
+        .await
+        .map_err(|_| ProviderDnsError::Unresolved)???;
         Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
     })
 }

@@ -3,10 +3,6 @@ use super::{formatter::ImagePermission, GroupMessageDto};
 pub(super) const MAX_IMAGE_SLOTS_PER_TURN: usize = 4;
 const CLAUSE_END: [char; 10] = ['\n', '，', ',', '。', '；', ';', '！', '!', '?', '？'];
 
-/// Turn-level image and library-sticker policy driven by the director plan.
-/// When the director designates specific speakers, each designated speaker
-/// gets its own independent `Requested` slot; otherwise at most one shared
-/// `Allowed` slot is available per turn.
 pub(super) struct ImagePolicy<'a> {
     designated: &'a [String],
     prefers_sticker: bool,

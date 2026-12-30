@@ -2,7 +2,6 @@ use serde_json::{json, Value};
 
 use crate::api::provider_config::ApiProtocol;
 
-/// Which native tools are exposed to the model for a completion attempt.
 #[flutter_rust_bridge::frb(ignore)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::api::chat_completion) enum ToolSet {
@@ -32,14 +31,11 @@ impl ToolSet {
     }
 }
 
-/// Controls whether exposed tools may be invoked in this turn.
 #[flutter_rust_bridge::frb(ignore)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::api::chat_completion) enum ToolChoice {
     #[default]
     Auto,
-    /// Keep `tools` definitions intact for cache & schema validity while
-    /// preventing further tool invocations on the final synthesis turn.
     None,
 }
 
@@ -47,7 +43,6 @@ pub(in crate::api::chat_completion) enum ToolChoice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::api::chat_completion) struct NativeToolCall {
     pub id: String,
-    /// Upstream provider-assigned call ID (if explicitly supplied, e.g. Gemini `functionCall.id`).
     pub provider_id: Option<String>,
     pub name: String,
     pub arguments: Value,
@@ -58,8 +53,6 @@ pub(in crate::api::chat_completion) struct NativeToolCall {
 pub(in crate::api::chat_completion) struct ModelTurn {
     pub text: String,
     pub tool_calls: Vec<NativeToolCall>,
-    /// Provider-native assistant message preserved verbatim for multi-turn tool replay
-    /// (retains Anthropic thinking blocks and Gemini thought signatures).
     pub raw_assistant_turn: Option<Value>,
 }
 

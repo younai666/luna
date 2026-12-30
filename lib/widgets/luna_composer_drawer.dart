@@ -30,7 +30,6 @@ enum LunaComposerDrawer {
 double lunaComposerBottomSpacing(double safe, double keyboard, double panel) =>
     math.max(safe + 20, math.max(keyboard, panel) + 12);
 
-/// The keyboard and full-width drawer follow the same geometry in both chats.
 mixin LunaComposerLayout<T extends StatefulWidget> on State<T>, TickerProvider {
   final FocusNode composerFocus = FocusNode();
   final ValueNotifier<double> inputBarVisibleHeight = ValueNotifier<double>(
@@ -83,7 +82,6 @@ mixin LunaComposerLayout<T extends StatefulWidget> on State<T>, TickerProvider {
     final previous = _keyboardInset;
     final inset = MediaQuery.viewInsetsOf(context).bottom;
     final navigationInset = MediaQuery.viewPaddingOf(context).bottom;
-    // Android can report only the navigation area during an IME transition.
     _keyboardInset = inset > navigationInset + .5 ? inset : 0;
     if (_keyboardInset > .5) {
       if (composerDrawer == LunaComposerDrawer.keyboard) {
@@ -95,7 +93,6 @@ mixin LunaComposerLayout<T extends StatefulWidget> on State<T>, TickerProvider {
         if (_keyboardInset >= drawerHeight.value - .5) {
           _retractDrawer();
         } else {
-          // A shorter IME can settle below the sheet. Wait only while moving.
           _keyboardHandoff!.cancel();
           _keyboardHandoff = Timer(
             const Duration(milliseconds: 80),
@@ -132,12 +129,10 @@ mixin LunaComposerLayout<T extends StatefulWidget> on State<T>, TickerProvider {
       if (next.isPanel) {
         visiblePanel = next;
         if (!switchingPanels) {
-          // Include the system navigation inset in both the keyboard and sheet.
           final fallback = math.min(
             280.0,
             MediaQuery.sizeOf(context).height * .47,
           );
-          // An IME that was interrupted while opening may be shorter than a row.
           final minimum = MediaQuery.viewPaddingOf(context).bottom + 112;
           final measured = _keyboardInset >= minimum
               ? _keyboardInset
@@ -159,7 +154,6 @@ mixin LunaComposerLayout<T extends StatefulWidget> on State<T>, TickerProvider {
       composerFocus.unfocus();
     } else if (next == LunaComposerDrawer.keyboard &&
         drawerHeight.value > _keyboardInset + .5) {
-      // A physical keyboard may never report an inset. Release in that case too.
       _keyboardHandoff = Timer(
         const Duration(milliseconds: 360),
         _retractDrawer,

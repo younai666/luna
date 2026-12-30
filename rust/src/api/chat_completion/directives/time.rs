@@ -1,15 +1,13 @@
 use crate::api::chat_completion::ChatTimeContextDto;
-use crate::chat_time::{parse_message_time, MessageGap, MessageTime};
-use chrono::TimeDelta;
+use crate::chat_time::{parse_date_fmt, parse_message_time, MessageGap, MessageTime, SignedDuration};
 use serde_json::{json, Value};
 
 pub(super) const LOCAL_TIME_TAG: &str = "LOCAL_TIME";
 
 pub(super) const HISTORY_TIME_TAG: &str = "CHAT_TIME";
 
-// Matches the chat feed's separator for dated, forward-moving messages.
-pub(crate) const CHAT_SEPARATOR_GAP: TimeDelta = TimeDelta::minutes(20);
-pub(crate) const TIME_GAP_MIN_ELAPSED: TimeDelta = TimeDelta::minutes(5);
+pub(crate) const CHAT_SEPARATOR_GAP: SignedDuration = SignedDuration::from_mins(20);
+pub(crate) const TIME_GAP_MIN_ELAPSED: SignedDuration = SignedDuration::from_mins(5);
 
 pub(in crate::api::chat_completion) const TIMELINE_GUIDANCE: &str = "[[CHAT_TIME:…]] 是气泡发送时间；time_gap 仅在间隔明显时出现；live_timeline 仅作自身参考，不代表对方地点或天气。";
 
@@ -25,7 +23,7 @@ pub(in crate::api::chat_completion) fn history_time_note(time: MessageTime) -> S
 }
 
 fn absolute_local_minute(time: MessageTime) -> String {
-    time.format("%Y-%m-%d %H:%M").to_string()
+    time.format_minute()
 }
 
 pub(in crate::api::chat_completion) fn current_message_gap(context: &ChatTimeContextDto) -> Option<MessageGap> {
@@ -52,15 +50,17 @@ pub(in crate::api::chat_completion) fn time_gap_note(gap: &MessageGap) -> Option
     }))
 }
 
-pub(crate) fn format_elapsed(elapsed: TimeDelta) -> String {
-    let minutes = elapsed.num_minutes();
+pub(crate) fn format_elapsed(elapsed: SignedDuration) -> String {
+    let minutes = elapsed.as_mins();
     if minutes == 0 {
         return "不到1分钟".into();
     }
-    let (amount, unit, remainder, minor_unit) = if elapsed.num_days() > 0 {
-        (elapsed.num_days(), "天", elapsed.num_hours() % 24, "小时")
-    } else if elapsed.num_hours() > 0 {
-        (elapsed.num_hours(), "小时", minutes % 60, "分钟")
+    let hours = elapsed.as_hours();
+    let days = hours / 24;
+    let (amount, unit, remainder, minor_unit) = if days > 0 {
+        (days, "天", hours % 24, "小时")
+    } else if hours > 0 {
+        (hours, "小时", minutes % 60, "分钟")
     } else {
         (minutes, "分钟", 0, "")
     };
@@ -75,7 +75,7 @@ pub(in crate::api::chat_completion) fn needs_local_time(context: &ChatTimeContex
     context.is_first_turn
         || mentions_calendar_time(&context.current_user_text)
         || gap.is_some_and(|gap| {
-            gap.is_break(TimeDelta::hours(2))
+            gap.is_break(SignedDuration::from_hours(2))
                 || gap.previous.date_naive() != gap.current.date_naive()
         })
 }
@@ -234,7 +234,7 @@ fn mentions_calendar_time(text: &str) -> bool {
                         && hours.parse::<u8>().is_ok_and(|hour| hour < 24)
                         && minutes.parse::<u8>().is_ok_and(|minute| minute < 60)
                 })
-                || chrono::NaiveDate::parse_from_str(part, "%Y-%m-%d").is_ok()
+                || parse_date_fmt("%Y-%m-%d", part).is_some()
                 || part.split_once('/').is_some_and(|(month, day)| {
                     month
                         .parse::<u8>()

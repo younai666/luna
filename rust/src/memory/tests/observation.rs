@@ -155,7 +155,6 @@ fn private_observer_only_shares_affirmatively_classified_daily_facts() {
         Ok(())
     }).unwrap();
 
-    // A same-day privacy correction revokes an earlier shareable summary.
     append(&store, CHAT, CARD, exchange(5, user_messages[0], TODAY), 50_100);
     let mut correction = fact_entry(9, "早餐焙茶", user_messages[0], 4, 1);
     correction["private"] = json!(true);
@@ -388,12 +387,12 @@ fn recall_walks_one_confirmed_entity_hop_and_reflection_uses_spaced_life() {
         .any(|note| note.topic == "采石地点" && note.state.evidence == 2));
 
     let first = super::super::calendar::day(TODAY).unwrap();
-    let future = first + TimeDelta::days(90);
+    let future = first.checked_add(TimeDelta::from_hours(90 * 24)).unwrap();
     let conn = store.connect(None).unwrap();
     for i in 1..=90 {
         conn.execute(
             "INSERT INTO memory_activity_days VALUES(?1,?2)",
-            params![CARD, (first + TimeDelta::days(i)).to_string()],
+            params![CARD, first.checked_add(TimeDelta::from_hours(i * 24)).unwrap().to_string()],
         )
         .unwrap();
     }
@@ -407,7 +406,7 @@ fn recall_walks_one_confirmed_entity_hop_and_reflection_uses_spaced_life() {
     let query = RecallQuery::new(false, [("赤崖岩礁采集", None)]).with_current_text(
         "赤崖岩礁采集",
         None,
-        now_ms() + TimeDelta::days(90).num_milliseconds(),
+        now_ms() + TimeDelta::from_hours(90 * 24).as_millis() as i64,
     );
     let recalled = store
         .context_for_query(CARD, Some(CHAT), 0, &future, &query, None)
@@ -477,7 +476,6 @@ fn unanchored_event_date_drops_only_date_preserving_replaces_and_aftereffect() {
 
     let fixture = Fixture::new();
     let store = fixture.open();
-    // Turn 1: seed original Saturday bookstore plan so `replaces` has a real target.
     append(
         &store,
         CHAT,
@@ -499,8 +497,6 @@ fn unanchored_event_date_drops_only_date_preserving_replaces_and_aftereffect() {
         })
         .unwrap();
 
-    // Turn 2: reschedule ("周日下午") + high-emotion upset ("主管当众打回") + low-importance note,
-    // all with LLM-inferred event_date values absent from literal user text.
     let mut next = exchange(2, "去南山路二手书店那事改到周日下午了。", TODAY);
     next.extend(exchange(
         3,
@@ -527,7 +523,6 @@ fn unanchored_event_date_drops_only_date_preserving_replaces_and_aftereffect() {
         .input()
         .validate(&json!({"entries": [reschedule, upset, low_val]}).to_string())
         .unwrap();
-    // Low-value note is still dropped once its unanchored event_date is cleared.
     assert_eq!(observed.notes.len(), 2, "{:?}", observed.notes);
 
     let resched_note = observed
@@ -552,7 +547,6 @@ fn unanchored_event_date_drops_only_date_preserving_replaces_and_aftereffect() {
     store
         .commit_observation(&plan2, observed, now_ms(), None)
         .unwrap();
-    // Confirm the old Saturday note was actually superseded by the Sunday reschedule.
     let live_bookstore: Vec<String> = store
         .read_with(|db| {
             let mut stmt = db.prepare(

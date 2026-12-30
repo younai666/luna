@@ -64,7 +64,6 @@ CREATE TRIGGER group_messages_search_update AFTER UPDATE OF recalled, search_ter
     SELECT new.row_id, new.search_terms WHERE new.recalled=0;
 END;
 
--- One resumable plan per group. A new user message replaces it atomically.
 CREATE TABLE group_active_turns (
     group_id TEXT NOT NULL PRIMARY KEY REFERENCES chat_groups(group_id) ON DELETE CASCADE,
     turn_id TEXT NOT NULL,

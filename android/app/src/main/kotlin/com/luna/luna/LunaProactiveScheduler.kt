@@ -60,7 +60,6 @@ internal object LunaProactiveScheduler {
             scheduleAlarm(appContext, triggerAtMs, it)
         }
 
-        // Per-role unique WorkManager backup with NetworkType.CONNECTED constraint.
         val backupDelayMs = maxOf(0L, triggerAtMs - nowMs) + WORK_BACKUP_GRACE_MS
         val request = OneTimeWorkRequestBuilder<LunaProactiveWorker>()
             .setInputData(Data.Builder().putString(LunaProactiveWorker.KEY_CARD_ID, cardId).build())
@@ -113,14 +112,11 @@ internal object LunaProactiveScheduler {
                 manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, intent)
                 return
             } catch (_: SecurityException) {
-                // Exact alarm access changed since the permission check.
             }
         }
         manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, intent)
     }
 
-    // Read the canonical schedule inside the monitor so a finishing worker
-    // cannot overwrite a more recent read reset, switch change, or deletion.
     @Synchronized
     fun reconcileGroupSchedule(context: Context, groupId: String) {
         val state = LunaNativeBridge.loadGroupProactiveSchedule(context, groupId)

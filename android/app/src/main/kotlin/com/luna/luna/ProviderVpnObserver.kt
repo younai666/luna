@@ -38,7 +38,6 @@ internal class ProviderVpnObserver(
             val capabilities = connectivity?.activeNetwork?.let(connectivity::getNetworkCapabilities)
             setVpnActive(capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true)
         } catch (_: SecurityException) {
-            // Ignore if network state cannot be inspected.
         }
     }
 

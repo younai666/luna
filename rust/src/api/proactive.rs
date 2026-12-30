@@ -14,7 +14,6 @@ use crate::proactive_engine::{
     set_role_proactive_enabled_internal, ProactiveRoleState,
 };
 
-/// Per-role proactive messaging configuration & status (pure local BYOK, default OFF).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProactiveRoleConfigDto {
     pub card_id: String,
@@ -46,7 +45,6 @@ pub struct ProactiveGroupConfigDto {
     pub next_step_at_ms: Option<i64>,
 }
 
-/// Persistent live character state derived from L2 daily plan & reactive updates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveCharacterStateDto {
     pub card_id: String,
@@ -59,8 +57,6 @@ pub struct LiveCharacterStateDto {
     pub updated_at_ms: i64,
 }
 
-/// Durable background completion event produced by Kotlin/Rust headless workers
-/// (`detached_reply`, `detached_image`, `proactive`, `quick_reply`) for atomic merge by Flutter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackgroundInboxEventDto {
     pub group_message: Option<GroupMessageDto>,
@@ -103,7 +99,6 @@ pub struct BackgroundInboxEventDto {
     pub error_message: String,
 }
 
-/// Persisted execution state of a detached background job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetachedJobStatusDto {
     pub job_id: String,
@@ -234,7 +229,6 @@ pub fn record_user_message_activity(
     })
 }
 
-/// Confirms the precise check-in bubble after Flutter has persisted a direct reply.
 pub fn confirm_event_checkin(card_id: String, text: String, sent_at_ms: i64) -> Result<(), String> {
     with_store_db(|s| {
         s.write_with(|tx| Store::confirm_reserved_checkin(tx, &card_id, &text, sent_at_ms).map(|_| ()))

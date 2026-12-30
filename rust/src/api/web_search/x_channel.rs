@@ -1,11 +1,8 @@
-//! Pure-HTTPS login-free X (Twitter) channel fusing:
-//! - `muse-xkit`: FxEmbed v2/v1 (status, conversation, profile+salvage, search stats) & Nitter pool
-//! - `muse-tan`: Guest GraphQL fallback delegated to `x_graphql`
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use chrono::DateTime;
+use crate::chat_time::{parse_datetime_fmt, utc_date_from_timestamp};
 use serde_json::Value;
 use tokio::task::JoinSet;
 use url::{form_urlencoded, Url};
@@ -191,8 +188,8 @@ async fn refresh_nitter_hosts_if_stale(deadline: Instant) -> Vec<String> {
     )
     .await;
     let mut refreshed = Vec::new();
-    if let Ok((200, _, body)) = fetched {
-        if let Ok(doc) = serde_json::from_str::<Value>(&body) {
+    if let Ok((200, _, body)) = fetched
+        && let Ok(doc) = serde_json::from_str::<Value>(&body) {
             for item in doc["hosts"].as_array().into_iter().flatten() {
                 let healthy = item["points"].as_i64().unwrap_or(0) > 0
                     || item["recent_pings"]
@@ -201,14 +198,12 @@ async fn refresh_nitter_hosts_if_stale(deadline: Instant) -> Vec<String> {
                 if !healthy {
                     continue;
                 }
-                if let Some(h) = item["domain"].as_str().and_then(valid_nitter_host) {
-                    if !refreshed.contains(&h) {
+                if let Some(h) = item["domain"].as_str().and_then(valid_nitter_host)
+                    && !refreshed.contains(&h) {
                         refreshed.push(h);
                     }
-                }
             }
         }
-    }
     let mut state = nitter_pool()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -236,7 +231,7 @@ pub(super) fn parse_nitter_search_html(html: &str, limit: usize) -> Vec<WebSearc
     let mut hits = Vec::new();
     let mut seen = HashSet::new();
     for block in html.split("class=\"timeline-item").skip(1) {
-        let Some(end) = block.find("class=\"timeline-item").or_else(|| Some(block.len())) else {
+        let Some(end) = block.find("class=\"timeline-item").or(Some(block.len())) else {
             continue;
         };
         let card = &block[..end];
@@ -287,11 +282,10 @@ fn extract_nitter_status_pair(card: &str) -> Option<(String, String)> {
         let path = path.split('#').next().unwrap_or(path);
         let path = path.split('?').next().unwrap_or(path);
         let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-        if let [handle, "status", id] = segs.as_slice() {
-            if let (Some(h), Some(i)) = (valid_handle(handle), valid_ascii_id(id)) {
+        if let [handle, "status", id] = segs.as_slice()
+            && let (Some(h), Some(i)) = (valid_handle(handle), valid_ascii_id(id)) {
                 return Some((h.to_owned(), i.to_owned()));
             }
-        }
     }
     None
 }
@@ -299,9 +293,8 @@ fn extract_nitter_status_pair(card: &str) -> Option<(String, String)> {
 fn parse_nitter_date(raw: &str) -> Option<String> {
     let cleaned = raw.replace("UTC", "+0000").replace('·', "");
     let compact = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    chrono::NaiveDateTime::parse_from_str(&compact, "%b %e, %Y %l:%M %p %z")
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(&compact, "%b %e, %Y %H:%M %p %z"))
-        .ok()
+    parse_datetime_fmt("%b %e, %Y %l:%M %p %z", &compact)
+        .or_else(|| parse_datetime_fmt("%b %e, %Y %H:%M %p %z", &compact))
         .map(|dt| dt.date().to_string())
         .or_else(|| parsers::display_date(raw))
 }
@@ -366,7 +359,6 @@ pub(super) async fn search_nitter_pool(
     }
 }
 
-/// Concurrent lightweight FxEmbed v1 enrichment for top X status search hits.
 pub(super) async fn enrich_x_hits_fxembed(hits: &mut [WebSearchHit], deadline: Instant) {
     if deadline.saturating_duration_since(Instant::now()) < Duration::from_millis(900) {
         return;
@@ -408,8 +400,8 @@ pub(super) async fn enrich_x_hits_fxembed(hits: &mut [WebSearchHit], deadline: I
             let retweets = tw["retweets"].as_u64();
             let date = tw["created_timestamp"]
                 .as_i64()
-                .and_then(|ts| DateTime::from_timestamp(ts, 0))
-                .map(|dt| dt.date_naive().to_string());
+                .and_then(utc_date_from_timestamp)
+                .map(|dt| dt.to_string());
             let mut meta = format!("@{author}");
             if let Some(l) = likes {
                 meta.push_str(&format!(" · ♥{l}"));
@@ -440,9 +432,8 @@ pub(super) async fn read_x_target(
         XTarget::Profile { handle } => read_fxembed_profile(url, handle, deadline).await,
         XTarget::Status { handle, id } => {
             let need_gql_first = mode == XReadMode::Thread;
-            if !need_gql_first {
-                if let Ok(hit) = read_fxembed_status_or_conv(url, handle.as_deref(), id, mode, deadline).await {
-                    // Escalate to Guest GraphQL only when an X Article placeholder lacks full body.
+            if !need_gql_first
+                && let Ok(hit) = read_fxembed_status_or_conv(url, handle.as_deref(), id, mode, deadline).await {
                     if !hit.snippet.contains("X Article") || hit.snippet.chars().count() >= 500 {
                         return Ok(hit);
                     }
@@ -451,12 +442,10 @@ pub(super) async fn read_x_target(
                     }
                     return Ok(hit);
                 }
-            }
-            if deadline.saturating_duration_since(Instant::now()) >= Duration::from_millis(800) {
-                if let Ok(gql_hit) = read_guest_graphql(url, id, mode, deadline).await {
+            if deadline.saturating_duration_since(Instant::now()) >= Duration::from_millis(800)
+                && let Ok(gql_hit) = read_guest_graphql(url, id, mode, deadline).await {
                     return Ok(gql_hit);
                 }
-            }
             read_fxembed_status_or_conv(url, handle.as_deref(), id, mode, deadline).await
         }
     }
@@ -474,20 +463,16 @@ async fn read_fxembed_status_or_conv(
         let conv_url = format!("{FX2_BASE}/conversation/{id}?count=20");
         if let Ok((200, _, body)) =
             fetch_fixed_get(&conv_url, &headers, deadline, MAX_SEARCH_BODY_BYTES, false).await
-        {
-            if let Some(hit) = parse_fxembed_conversation(url, &body) {
+            && let Some(hit) = parse_fxembed_conversation(url, &body) {
                 return Ok(hit);
             }
-        }
     }
     let v2_url = format!("{FX2_BASE}/status/{id}");
     if let Ok((200, _, body)) =
         fetch_fixed_get(&v2_url, &headers, deadline, MAX_SEARCH_BODY_BYTES, false).await
-    {
-        if let Some(hit) = parse_fxembed_status_v2(url, &body) {
+        && let Some(hit) = parse_fxembed_status_v2(url, &body) {
             return Ok(hit);
         }
-    }
     let v1_url = format!("{FX1_BASE}/status/{id}");
     let (status, _, body) =
         fetch_fixed_get(&v1_url, &headers, deadline, MAX_SEARCH_BODY_BYTES, false).await?;
@@ -516,17 +501,15 @@ fn format_fx_status(s: &Value) -> Option<String> {
         header.push_str(&format!(" · ↩{r}"));
     }
     let mut out = format!("{header}\n{}", text.trim());
-    if let Some(q) = s.get("quote").filter(|v| v.is_object()) {
-        if let Some(qt) = q["text"].as_str() {
+    if let Some(q) = s.get("quote").filter(|v| v.is_object())
+        && let Some(qt) = q["text"].as_str() {
             let qa = q["author"]["screen_name"].as_str().unwrap_or("?");
             out.push_str(&format!("\n[引用 @{qa}] {}", qt.trim()));
         }
-    }
-    if let Some(art) = s.get("article").filter(|v| v.is_object()) {
-        if let Some(title) = art["title"].as_str() {
+    if let Some(art) = s.get("article").filter(|v| v.is_object())
+        && let Some(title) = art["title"].as_str() {
             out.push_str(&format!("\n[X Article: {title}]"));
         }
-    }
     Some(out)
 }
 
@@ -620,14 +603,13 @@ pub(super) fn parse_fxembed_status_v1(
         .unwrap_or("x");
     let pub_date = s["created_timestamp"]
         .as_i64()
-        .and_then(|ts| DateTime::from_timestamp(ts, 0))
-        .map(|dt| dt.date_naive().to_string());
+        .and_then(utc_date_from_timestamp)
+        .map(|dt| dt.to_string());
     let mut text = format!("@{author} · ♥{}\n{}", s["likes"].as_u64().unwrap_or(0), s["text"].as_str()?.trim());
-    if let Some(q) = s.get("quote").filter(|v| v.is_object()) {
-        if let Some(qt) = q["text"].as_str() {
+    if let Some(q) = s.get("quote").filter(|v| v.is_object())
+        && let Some(qt) = q["text"].as_str() {
             text.push_str(&format!("\n[引用] {}", qt.trim()));
         }
-    }
     Some(WebSearchHit {
         title: format!("@{author} 的推文"),
         snippet: text,
@@ -637,7 +619,6 @@ pub(super) fn parse_fxembed_status_v1(
     })
 }
 
-/// Salvages complete JSON objects from a truncated FxEmbed statuses stream (`muse-xkit`).
 pub(super) fn salvage_statuses(raw: &str) -> Vec<Value> {
     let Some(start) = raw.find("\"statuses\"") else {
         return Vec::new();
@@ -687,11 +668,10 @@ pub(super) fn salvage_statuses(raw: &str) -> Vec<Value> {
         let Some(end) = found_end else {
             break;
         };
-        if let Ok(val) = serde_json::from_str::<Value>(&raw[obj_start..end]) {
-            if val.get("id").is_some() && val.get("text").is_some() {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw[obj_start..end])
+            && val.get("id").is_some() && val.get("text").is_some() {
                 items.push(val);
             }
-        }
         i = end;
     }
     items
@@ -711,8 +691,8 @@ async fn read_fxembed_profile(
     );
     let mut parts = Vec::new();
     let mut title = format!("@{handle} 的 X 主页");
-    if let Ok((200, _, body)) = prof_res {
-        if let Ok(doc) = serde_json::from_str::<Value>(&body) {
+    if let Ok((200, _, body)) = prof_res
+        && let Ok(doc) = serde_json::from_str::<Value>(&body) {
             let user = doc.get("user").filter(|v| v.is_object()).unwrap_or(&doc);
             if let Some(name) = user["name"].as_str() {
                 title = format!("{name} (@{handle})");
@@ -733,7 +713,6 @@ async fn read_fxembed_profile(
                 parts.push(summary);
             }
         }
-    }
     if let Ok((200, _, body)) = tl_res {
         let mut truncated = false;
         let items: Vec<Value> = serde_json::from_str::<Value>(&body)

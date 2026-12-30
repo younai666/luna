@@ -1,4 +1,5 @@
-use chrono::{FixedOffset, NaiveDate};
+use crate::chat_time::{MessageTime, Offset};
+use jiff::civil::Date;
 use rusqlite::{named_params, Connection, OptionalExtension};
 use serde::Serialize;
 
@@ -10,7 +11,7 @@ pub(super) struct Timeline<'a> {
     pub conversation: &'a str,
     pub today: &'a str,
     pub cutoff: i64,
-    pub offset: Option<FixedOffset>,
+    pub offset: Option<Offset>,
     pub before_ms: i64,
 }
 
@@ -270,7 +271,7 @@ impl HistoryIntent {
         })
     }
 
-    pub(super) fn local_day(self, today: &str) -> Option<NaiveDate> {
+    pub(super) fn local_day(self, today: &str) -> Option<Date> {
         match self.date {
             HistoryDate::Relative(days) => shift(day(today)?, days),
             _ => None,
@@ -309,8 +310,6 @@ enum ConversationScope {
     All,
 }
 
-// Walk backwards from the question through visible messages. The first gap ends
-// the current exchange; the next ends the previous one, even in a single chat.
 fn previous_session(conn: &Connection, target: &Timeline<'_>) -> DbResult<Option<(i64, i64)>> {
     let mut stmt = conn.prepare_cached("SELECT m.sent_at_ms FROM chat_messages m JOIN conversations c USING(conversation_id)
         WHERE c.card_id=?1 AND c.conversation_id=?2 AND c.deleted=0 AND m.recalled=0 AND m.content<>''
@@ -348,7 +347,7 @@ pub(super) fn timeline_quotes(
     intent: HistoryIntent,
 ) -> DbResult<Option<DialogueQuotes>> {
     let day = intent.local_day(target.today).map(|day| day.to_string());
-    let seconds = target.offset.map(|offset| offset.local_minus_utc());
+    let seconds = target.offset.map(|offset| offset.seconds());
     let (from, through) = intent.period.unzip();
     let scope = match intent.date {
         HistoryDate::CurrentConversation => ConversationScope::Current,
@@ -385,8 +384,6 @@ pub(super) fn timeline_quotes(
         let conversation = match scope {
             ConversationScope::Current => Some(target.conversation.to_owned()),
             ConversationScope::All if label != "recent_conversation" => None,
-            // A request for the previous chat (or a fallback to the most recent
-            // chat) refers to one exchange, even in a legacy multi-chat vault.
             _ => {
                 let others = matches!(scope, ConversationScope::Others);
                 let newest: Option<String> = conn.prepare_cached(&format!(
@@ -483,11 +480,10 @@ pub(super) fn timeline_quotes(
         }
         if !rows.is_empty() {
             rows.sort_by_key(|(position, _)| *position);
-            if position == HistoryPosition::Recent {
-                if let Some((_, last)) = rows.last_mut() {
+            if position == HistoryPosition::Recent
+                && let Some((_, last)) = rows.last_mut() {
                     last.position = "last";
                 }
-            }
             return Ok(Some(DialogueQuotes {
                 scope: label,
                 lines: rows.into_iter().map(|(_, quote)| quote).collect(),
@@ -497,10 +493,9 @@ pub(super) fn timeline_quotes(
     Ok(None)
 }
 
-fn quote_time(day: &str, minute: Option<u32>, at: i64, offset: Option<FixedOffset>) -> String {
-    use chrono::Timelike;
+fn quote_time(day: &str, minute: Option<u32>, at: i64, offset: Option<Offset>) -> String {
     let estimated = offset.and_then(|offset| {
-        chrono::DateTime::from_timestamp_millis(at).map(|time| time.with_timezone(&offset))
+        MessageTime::from_timestamp_millis(at).map(|time| time.with_timezone(offset))
     });
     if let Some(minute) = minute {
         format!("{day} {:02}:{:02}", minute / 60, minute % 60)

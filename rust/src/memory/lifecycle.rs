@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 const SLEEP_AT: f64 = 0.22;
 const FADE_AT: f64 = 0.60;
@@ -95,8 +95,8 @@ impl State {
 pub(super) fn spacing(older: &str, newer: &str) -> u32 {
     super::calendar::day(older)
         .zip(super::calendar::day(newer))
-        .map_or(0, |(older, newer): (NaiveDate, NaiveDate)| {
-            (newer - older).num_days().max(0) as u32
+        .map_or(0, |(older, newer): (Date, Date)| {
+            (older.duration_until(newer).as_hours() / 24).max(0) as u32
         })
 }
 

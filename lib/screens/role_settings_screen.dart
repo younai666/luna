@@ -179,7 +179,6 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
                 widget.conversationId!.isNotEmpty;
             return [
               if (card != null) ...[
-                // Top compact character identity card
                 LunaSurface(
                   borderRadius: prism.AppCorner.xl,
                   rimIntensity: 0.60,
@@ -254,7 +253,6 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
                   ),
                 ),
                 const SizedBox(height: 14),
-                // Card 1: About the character (Persona + Memory)
                 LunaSurface(
                   borderRadius: prism.AppCorner.xl,
                   child: Column(
@@ -280,7 +278,6 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
                   ),
                 ),
                 const SizedBox(height: 14),
-                // Card 2: Chat (Search history + Chat background)
                 LunaSurface(
                   borderRadius: prism.AppCorner.xl,
                   child: Column(
@@ -331,7 +328,6 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
                   ),
                 ),
                 const SizedBox(height: 14),
-                // Card 3: Engine / Model (single-line right-aligned ellipsis)
                 LunaSurface(
                   borderRadius: prism.AppCorner.xl,
                   child: ValueListenableBuilder<ProviderConfigDto>(

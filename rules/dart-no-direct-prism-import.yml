@@ -1,0 +1,13 @@
+id: dart-no-direct-prism-import
+language: dart
+severity: error
+message: Import prism_ui only via package:luna/theme/luna_prism.dart.
+files:
+  - lib/**/*.dart
+ignores:
+  - lib/theme/luna_prism.dart
+  - lib/widgets/luna_icons.dart
+  - lib/src/rust/**
+rule:
+  kind: import_or_export
+  regex: "package:prism_ui/"

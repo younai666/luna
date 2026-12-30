@@ -19,7 +19,6 @@ import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_page_route.dart';
 import 'package:luna/widgets/luna_surface.dart';
 
-/// Returns true when the group has been deleted.
 class LunaGroupDetailsScreen extends StatefulWidget {
   const LunaGroupDetailsScreen({
     super.key,

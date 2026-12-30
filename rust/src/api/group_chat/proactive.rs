@@ -1,4 +1,3 @@
-//! Opt-in group schedules and the durable cursor for one background wave.
 mod wave;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -294,8 +293,6 @@ fn normalize_offset(offset: i32) -> i32 {
     offset.clamp(-720, 840)
 }
 
-/// A timezone change invalidates the forecast, while an already-started wave
-/// keeps its absolute delivery cursor across reboot and app upgrades.
 pub(crate) fn restore_schedules(
     store: &Store,
     at: i64,
@@ -395,8 +392,6 @@ fn next_wake(
             return Ok(Some(start + minute * MINUTE));
         }
     }
-    // A group without any current schedules or usable roles will recheck
-    // later, even if every current member is busy all day.
     Ok(Some(if state.sent >= state.target {
         (day_start + DAY).max(earliest)
     } else {
@@ -438,11 +433,9 @@ fn wake_minute(
         })
         .collect::<Vec<_>>();
     let total = windows.iter().map(|(_, weight)| weight).sum::<u64>();
-    // Place each wave in a different part of the day's available time mass.
-    // When the device missed a slot, catch up at the next awake window.
     let quantile = total * (u64::from(sent) * 100 + 18 + seed % 65) / (u64::from(target) * 100);
     let mut cumulative = 0;
-    let jitter = i64::try_from((seed >> 9) % 12).unwrap();
+    let jitter = ((seed >> 9) % 12) as i64;
     windows.into_iter().find_map(|(minute, weight)| {
         cumulative += weight;
         let when = i64::from(minute) + jitter;

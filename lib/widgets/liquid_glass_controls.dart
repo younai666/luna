@@ -1,8 +1,5 @@
 part of 'liquid_glass_surface.dart';
 
-/// True refractive iOS-26 Crystal Liquid Glass circular button with finger-tracked
-/// optical lens indentation, spring viscoelastic squish, and decaying capillary
-/// release ripple. Consumes 0% idle GPU/CPU when resting.
 class LiquidGlassCircleButton extends StatefulWidget {
   const LiquidGlassCircleButton({
     super.key,
@@ -237,8 +234,6 @@ class _LiquidGlassCircleButtonState extends State<LiquidGlassCircleButton>
     }
 
     final double dpr = MediaQuery.devicePixelRatioOf(context);
-    // Small internal padding allows viscoelastic squash/stretch inside the
-    // glass shader without changing the button's external layout footprint.
     const double pad = 4.0;
 
     return Semantics(
@@ -301,12 +296,6 @@ class _LiquidGlassCircleButtonState extends State<LiquidGlassCircleButton>
   }
 }
 
-/// Auto-sizing true Impeller refractive Liquid Glass card/panel with per-card
-/// specular lighting angle & spread (`rimAngleRad`, `rimSpread`, `accentTint`)
-/// so grouped cards on OLED pure black have organic, non-repetitive rim light.
-///
-/// Consumes 0% idle GPU/CPU when resting; responds with gentle finger-tracked
-/// optical indentation and spring release when [interactive] or [onTap] is set.
 class LiquidGlassCard extends StatefulWidget {
   const LiquidGlassCard({
     super.key,
@@ -334,7 +323,6 @@ class LiquidGlassCard extends StatefulWidget {
   final double accentTint;
   final double focus;
 
-  /// Controls how a floating surface transmits the backdrop beneath its labels.
   final LiquidGlassOverlayStyle overlayStyle;
   final EdgeInsetsGeometry padding;
   final bool interactive;

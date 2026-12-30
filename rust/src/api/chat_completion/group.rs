@@ -1,5 +1,3 @@
-//! Reuse the chat wire protocols and silent directives. Group memory is supplied
-//! in the request tail by the group engine.
 use std::collections::HashMap;
 use std::future::Future;
 use std::ops::Range;
@@ -94,8 +92,6 @@ impl GroupProvider {
     }
 
     fn queue(&self) -> Arc<Semaphore> {
-        // Same normalized chat endpoint and secret share a queue across groups,
-        // even when the selected model or per-role reasoning settings differ.
         let hash = digest(&SHA256, self.secret.as_bytes());
         let key = (
             self.endpoint.clone(),
@@ -129,30 +125,23 @@ impl GroupProvider {
 
     async fn complete_chat_turn(
         &self,
-        system: &str,
-        turns: &[ChatTurnInput],
-        fields: Option<turn_context::ContextFields>,
-        cache_key: &str,
-        budget: Duration,
-        tool_set: protocol::ToolSet,
-        tool_choice: protocol::ToolChoice,
-        exchanges: &[protocol::ToolExchange],
+        req: GroupTurnRequest<'_>,
     ) -> Result<protocol::DetailedTurnReply, Elapsed> {
         self.request(
-            budget,
-            self.model(self.effort, Some(cache_key))
+            req.budget,
+            self.model(self.effort, Some(req.cache_key))
                 .complete_bounded_turn(
-                    system,
-                    turns,
+                    req.system,
+                    req.turns,
                     protocol::BoundedChat {
-                        fields,
+                        fields: req.fields,
                         retained_start: 0,
                         capacity: self.capacity,
                         mode: protocol::ChatMode::Group,
                     },
-                    tool_set,
-                    tool_choice,
-                    exchanges,
+                    req.tool_set,
+                    req.tool_choice,
+                    req.exchanges,
                 ),
         )
         .await
@@ -167,14 +156,14 @@ impl GroupProvider {
 
     pub(crate) async fn reply(
         &self,
-        group_id: &str,
-        card_id: &str,
+        scope: (&str, &str),
         system: &str,
         turns: Vec<ChatTurnInput>,
         tail: &str,
         user_turns: &[ChatTurnInput],
         budget: Duration,
     ) -> Option<String> {
+        let (group_id, card_id) = scope;
         let turns = &turns;
         let current_owned = user_turns.last().map(message_flow::turn_plain_text);
         let current = current_owned.as_deref().unwrap_or("");
@@ -234,16 +223,16 @@ impl GroupProvider {
                         let (status, message) = LOCAL_COMPLETION_DEADLINE;
                         return Err((status, message.into()));
                     }
-                    self.complete_chat_turn(
+                    self.complete_chat_turn(GroupTurnRequest {
                         system,
                         turns,
-                        note,
+                        fields: note,
                         cache_key,
-                        remaining,
-                        active_tools,
+                        budget: remaining,
+                        tool_set: active_tools,
                         tool_choice,
-                        &exchanges,
-                    )
+                        exchanges: &exchanges,
+                    })
                     .await
                     .unwrap_or_else(|_| {
                         let (status, message) = LOCAL_COMPLETION_DEADLINE;
@@ -268,22 +257,32 @@ impl GroupProvider {
         budget: Duration,
     ) -> Option<String> {
         let cache_key = super::protocol::stable_cache_key(&format!("group:{group_id}:{card_id}"));
-        // A background wave has no human query authorizing W1 search.
-        self.complete_chat_turn(
+        self.complete_chat_turn(GroupTurnRequest {
             system,
             turns,
-            Some(decode_context(tail)?),
-            &cache_key,
+            fields: Some(decode_context(tail)?),
+            cache_key: &cache_key,
             budget,
-            protocol::ToolSet::None,
-            protocol::ToolChoice::Auto,
-            &[],
-        )
+            tool_set: protocol::ToolSet::None,
+            tool_choice: protocol::ToolChoice::Auto,
+            exchanges: &[],
+        })
             .await
             .ok()?
             .ok()
             .map(|(_, turn, _)| turn.text)
     }
+}
+
+struct GroupTurnRequest<'a> {
+    system: &'a str,
+    turns: &'a [ChatTurnInput],
+    fields: Option<turn_context::ContextFields>,
+    cache_key: &'a str,
+    budget: Duration,
+    tool_set: protocol::ToolSet,
+    tool_choice: protocol::ToolChoice,
+    exchanges: &'a [protocol::ToolExchange],
 }
 
 pub(crate) fn group_reaction_emoji(value: &str) -> bool {
@@ -441,7 +440,6 @@ impl GroupDraft {
         pieces
     }
 
-    /// Scheduled background waves reserve one message per speaker.
     pub(crate) fn proactive_piece(
         self,
         sticker: bool,

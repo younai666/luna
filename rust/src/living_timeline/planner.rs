@@ -30,8 +30,6 @@ pub(super) fn normalize_mood_label(raw: &str) -> String {
     }
 }
 
-// A DM, a proactive tick and a group wake can all encounter the same cold day.
-// Serialize only their cold generation and recheck SQLite once inside the gate.
 fn plan_gate(card: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     use std::{
         collections::HashMap,
@@ -49,8 +47,6 @@ fn plan_gate(card: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     gate
 }
 
-// Chat may establish a local activity before the daily model job runs. It
-// controls the affected slots but is not a completed plan for the whole day.
 fn completed_plan(
     store: &Store,
     id: &str,
@@ -61,8 +57,6 @@ fn completed_plan(
         .filter(|(plan, _)| plan.generated_at_ms != 0))
 }
 
-/// Ensures today's L2 Daily Plan & Live State exist for `card_id` (lazy generation:
-/// at most 1 lightweight LLM call/day/role; subsequent calls use 0-Token local progression).
 pub(crate) async fn ensure_daily_plan_and_live_state(
     store: &Store,
     card: &CharacterCardDto,
@@ -409,13 +403,11 @@ pub(crate) fn parse_slots_from_llm(raw: &str, source: PlanSource) -> Option<Vec<
     Some(slots)
 }
 
-/// Ensures contiguous, sorted, non-overlapping coverage of `[0, 1440)` with 4..=6 slots.
 pub(crate) fn normalize_slots(slots: &mut Vec<TimelineSlot>) {
     if slots.is_empty() {
         return;
     }
     slots.sort_by_key(|s| (s.start_minute, s.end_minute));
-    // Clamp bounds and eliminate overlaps sequentially.
     let mut cursor = 0u16;
     let mut cleaned = Vec::with_capacity(slots.len());
     for mut s in slots.drain(..) {
@@ -473,7 +465,7 @@ pub(super) fn fallback_slots(card: &CharacterCardDto, clock: &LocalClock) -> Vec
     vec![
         TimelineSlot {
             start_minute: 0,
-            end_minute: 450, // 07:30
+            end_minute: 450,
             label: "深夜清晨".into(),
             location: home.into(),
             activity: "夜深休息，或安静待着".into(),
@@ -487,7 +479,7 @@ pub(super) fn fallback_slots(card: &CharacterCardDto, clock: &LocalClock) -> Vec
         },
         TimelineSlot {
             start_minute: 450,
-            end_minute: 720, // 12:00
+            end_minute: 720,
             label: "上午".into(),
             location: home.into(),
             activity: morning_act.into(),
@@ -498,7 +490,7 @@ pub(super) fn fallback_slots(card: &CharacterCardDto, clock: &LocalClock) -> Vec
         },
         TimelineSlot {
             start_minute: 720,
-            end_minute: 1050, // 17:30
+            end_minute: 1050,
             label: "午后".into(),
             location: afternoon_loc.into(),
             activity: afternoon_act.into(),
@@ -520,7 +512,7 @@ pub(super) fn fallback_slots(card: &CharacterCardDto, clock: &LocalClock) -> Vec
         },
         TimelineSlot {
             start_minute: 1050,
-            end_minute: 1290, // 21:30
+            end_minute: 1290,
             label: "傍晚".into(),
             location: home.into(),
             activity: "吃晚饭、收拾收尾或做点自己的事".into(),
@@ -531,7 +523,7 @@ pub(super) fn fallback_slots(card: &CharacterCardDto, clock: &LocalClock) -> Vec
         },
         TimelineSlot {
             start_minute: 1290,
-            end_minute: 1440, // 24:00
+            end_minute: 1440,
             label: "夜间".into(),
             location: home.into(),
             activity: "结束一天的事，休息或随手看看消息".into(),

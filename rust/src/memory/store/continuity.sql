@@ -1,4 +1,3 @@
--- Additional semantics only for grounded notes. No copies of source text.
 CREATE TABLE IF NOT EXISTS note_context (
     card_id TEXT NOT NULL, note_id TEXT NOT NULL,
     phase TEXT NOT NULL CHECK(phase IN ('open','closed','boundary','bond','update','review','edited')),
@@ -17,7 +16,6 @@ WHEN new.content<>old.content OR new.group_summary IS NOT old.group_summary OR n
 BEGIN
     DELETE FROM note_sharing WHERE card_id=new.card_id AND note_id=new.note_id;
 END;
--- A pending proposal is tied to the value the user saw, not just its ID.
 CREATE TRIGGER IF NOT EXISTS invalidate_note_review AFTER UPDATE OF content,archived,retired ON memories
 WHEN new.content<>old.content OR new.archived OR new.retired
 BEGIN
@@ -54,7 +52,6 @@ CREATE TABLE IF NOT EXISTS moment_drafts (
     target INTEGER REFERENCES moment_comments(id) ON DELETE CASCADE,
     body TEXT NOT NULL
 ) WITHOUT ROWID;
--- Editing a caption must not rewrite megabytes of image data into the WAL.
 CREATE TABLE IF NOT EXISTS moment_draft_photo (
     slot TEXT PRIMARY KEY REFERENCES moment_drafts(slot) ON DELETE CASCADE CHECK(slot='photo'),
     photo BLOB NOT NULL

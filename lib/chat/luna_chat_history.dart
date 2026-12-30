@@ -24,7 +24,6 @@ extension _LunaChatHistory on LunaChatEngine {
   }) {
     final before = _messagesByConversation[id] ?? const [];
     _messagesByConversation[id] = List.unmodifiable(messages);
-    // A display-only call record must not cancel indexing of the last utterance.
     if (memoryChanged) {
       _historyRevisions.update(
         id,
@@ -49,8 +48,6 @@ extension _LunaChatHistory on LunaChatEngine {
     return _loadingHistories.putIfAbsent(id, () async {
       try {
         final draft = _composerDrafts[LunaComposerDrafts.chatScope(id)];
-        // Catalog orphan/deferred detection is scoped to the newest 192-row tail,
-        // so startup recovery only needs a bounded tail page while preserving prefix.
         final LunaHistoryPage page = await LunaPrivateChatStorage.loadPage(
           id,
           forFeed: !recoverDeferred,
@@ -76,8 +73,6 @@ extension _LunaChatHistory on LunaChatEngine {
         forFeed: true,
       );
       if (_disposed || _prefixes[id]?.before != prefix.before) return;
-      // Merge into the *current* tail. A send or delivery may have happened
-      // during the page read. Loading old rows is not a database edit.
       _messagesByConversation[id] = List.unmodifiable([
         ...page.messages,
         ..._messagesByConversation[id]!,
@@ -93,8 +88,6 @@ extension _LunaChatHistory on LunaChatEngine {
     }
   });
 
-  // A generated reply (including detached delivery) can cite a user bubble
-  // that was in the prompt, but was never loaded into this feed.
   Future<void> _resolveReplyQuotes(String id, Set<String> ids) async {
     final prefix = _prefixes[id];
     if (prefix == null || ids.isEmpty) return;

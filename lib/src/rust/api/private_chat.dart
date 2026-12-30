@@ -8,7 +8,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `apply_batch`, `apply_edit`, `decode_payload`, `insert_messages`, `observer_reply_targets`, `open`, `read_catalog`, `read_composer_drafts`, `read_page`, `recent_completed_turns`, `write_composer_drafts`, `write_state`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<PrivateChatDatabase> openPrivateChatDatabase({
   required String dataDir,
@@ -26,8 +26,6 @@ abstract class PrivateChatDatabase implements RustOpaqueInterface {
 
   Future<bool> hasQuote({required String conversationId, required String id});
 
-  /// Use the order index and the sparse exception index. Do not decode the
-  /// transcript just to translate a memory checkpoint into page coordinates.
   Future<PrivateChatPrefixDto> historyPrefix({
     required String conversationId,
     required PlatformInt64 before,
@@ -50,15 +48,12 @@ abstract class PrivateChatDatabase implements RustOpaqueInterface {
     required List<String> deletedScopes,
   });
 
-  /// A bounded, read-only window around a grounded memory, never a text search.
   Future<List<PrivateChatMessageDto>> sourceWindow({
     required String conversationId,
     required String id,
   });
 }
 
-/// Each commit can acknowledge a sent draft together with its user bubble,
-/// or replace a cleared pinned conversation together with its active ID.
 class PrivateChatBatchDto {
   final List<PrivateChatConversationDto> conversations;
   final List<String> deletedIds;
@@ -124,8 +119,6 @@ class PrivateChatComposerDraftDto {
   final PlatformInt64 revision;
   final String text;
   final String? quoteId;
-
-  /// File names in the existing composer media directory.
   final List<PrivateChatPhotoDto> photos;
 
   const PrivateChatComposerDraftDto({
@@ -275,7 +268,6 @@ class PrivateChatHeadDto {
           hasDeferredReply == other.hasDeferredReply;
 }
 
-/// Inserts an ordered run after an existing message, or at the beginning.
 class PrivateChatInsertionDto {
   final String? afterId;
   final List<PrivateChatMessageDto> messages;
@@ -445,7 +437,6 @@ class PrivateChatPhotoDto {
           name == other.name;
 }
 
-/// Metadata for the part of a conversation that is not resident in Flutter.
 class PrivateChatPrefixDto {
   final int indexedRows;
   final List<String> recalledIds;

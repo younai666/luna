@@ -369,8 +369,6 @@ pub(super) fn test_provider_connection(
         }
     };
 
-    // If a primary model is chosen, run a tiny 1-token chat probe so URL, protocol,
-    // auth key, and primary model availability are all verified together.
     if !clean_model.is_empty() {
         let started = Instant::now();
         let (target_url, payload) = match protocol {
@@ -427,7 +425,6 @@ pub(super) fn test_provider_connection(
         };
     }
 
-    // No primary model selected yet: verify endpoint & auth via GET models list.
     probe_models_endpoint(client, protocol, &endpoint, &secret, |status, json| {
         let count_note = json
             .map(|json| parse_models_response(protocol, &json).len())
@@ -535,7 +532,6 @@ pub(super) fn merge_and_persist_fetched_models(
             return Err("API 配置已更改，请重新获取模型列表".to_string());
         }
 
-        // Preserve user's manually added models alongside freshly fetched ones.
         let manual_models: Vec<ModelCatalogEntry> = guard
             .models
             .iter()
@@ -552,7 +548,6 @@ pub(super) fn merge_and_persist_fetched_models(
         combined.extend(remote_models);
         combined.truncate(MAX_MODELS_CATALOG);
 
-        // A mixed catalog is not a model selection. Keep only the user's choice.
         guard.models = combined;
 
         Ok((guard.models.clone(), guard.primary_model.clone()))

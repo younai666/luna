@@ -5,7 +5,6 @@ fn expressions_count_across_batches_isolate_scopes_filter_profanity_and_cool_dow
     let fixture = Fixture::new();
     let store = fixture.open();
 
-    // Batch 1 in DM conv1: filters profanity/venting and caps to 2 items.
     append(
         &store,
         CHAT,
@@ -26,21 +25,17 @@ fn expressions_count_across_batches_isolate_scopes_filter_profanity_and_cool_dow
     })
     .to_string();
     let obs1 = plan1.input().validate(&raw1).unwrap();
-    // Hardcoded BLOCKED_WORDS list was removed; validate keeps first 2 proposed habits.
     assert_eq!(obs1.expressions.len(), 2);
     assert_eq!(obs1.expressions[0].style, "卧槽太惨了");
     assert_eq!(obs1.expressions[1].style, "句尾爱带个「呀」");
     store.commit_observation(&plan1, obs1, 1_500, None).unwrap();
 
-    // Same expression appearing only once (seen_count = 1) must NOT activate yet.
     let first_draw = store
         .context(CARD, Some(CHAT), 0, TODAY, "喝咖啡")
         .unwrap()
         .learned_expressions;
     assert!(first_draw.is_empty());
 
-    // Repeating within the exact same batch key must not double-count;
-    // a different DM conversation (chat_2) increments seen_count to 2 and activates.
     append(
         &store,
         "chat_2",
@@ -60,14 +55,12 @@ fn expressions_count_across_batches_isolate_scopes_filter_profanity_and_cool_dow
     let obs2 = plan2.input().validate(&raw2).unwrap();
     store.commit_observation(&plan2, obs2, 2_500, None).unwrap();
 
-    // Group scope must stay strictly isolated from DM scope.
     store.read_with(|db| {
         let group_hits = store.select_expressions(db, super::super::ExpressionScope::Group, "group_a", "喝咖啡")?;
         assert!(group_hits.is_empty());
         Ok(())
     }).unwrap();
 
-    // Turn 1: activated expression is drawn in DM!
     let turn1 = store
         .context(CARD, Some(CHAT), 0, TODAY, "喝咖啡")
         .unwrap()
@@ -75,7 +68,6 @@ fn expressions_count_across_batches_isolate_scopes_filter_profanity_and_cool_dow
     assert_eq!(turn1.len(), 1);
     assert_eq!(turn1[0].style, "句尾爱带个「呀」");
 
-    // Next 10 turns (turns 2..=11): cooled down, must NOT be drawn.
     for t in 2..=11 {
         let cooled = store
             .context(CARD, Some(CHAT), 0, TODAY, "喝咖啡")
@@ -84,7 +76,6 @@ fn expressions_count_across_batches_isolate_scopes_filter_profanity_and_cool_dow
         assert!(cooled.is_empty(), "turn {t} should still be cooled down");
     }
 
-    // Turn 12: 10-turn cooldown elapsed, eligible again!
     let turn12 = store
         .context(CARD, Some(CHAT), 0, TODAY, "喝咖啡")
         .unwrap()
@@ -130,16 +121,13 @@ fn generic_terms_are_filtered_and_pure_tag_recall_requires_two_words_or_one_enti
     assert_eq!(tags, ["磨豆机", "滤纸", "喷壶", "营养土", "陶土盆", "手摇磨"]);
     store.commit_observation(&plan, observed, 1_500, None).unwrap();
 
-    // Generic filler query or single common tag must NOT pull up the memory.
     assert!(store.context(CARD, Some(CHAT), 0, TODAY, "今天回家吃饭开心").unwrap().observations.is_empty());
     assert!(store.context(CARD, Some(CHAT), 0, TODAY, "买了个磨豆机").unwrap().observations.is_empty());
 
-    // 2 common scene tags DO pull up the memory.
     let two_tags = store.context(CARD, Some(CHAT), 0, TODAY, "买磨豆机和滤纸").unwrap().observations;
     assert_eq!(two_tags.len(), 1);
     assert!(two_tags[0].contains("露台"));
 
-    // 1 high-distinction entity DOES pull up the memory.
     let one_entity = store.context(CARD, Some(CHAT), 0, TODAY, "想借 Switch 玩").unwrap().observations;
     assert_eq!(one_entity.len(), 1);
     assert!(one_entity[0].contains("露台"));
@@ -160,7 +148,6 @@ fn self_event_anchors_assistant_locks_subject_expires_and_stays_isolated() {
         .concat(),
         1_000,
     );
-    // Add an assistant line directly via transcript helper (role = a2.1).
     let fixture2 = Fixture::new();
     let store2 = fixture2.open();
     append(
@@ -177,11 +164,8 @@ fn self_event_anchors_assistant_locks_subject_expires_and_stays_isolated() {
     let plan = incremental(&store2, CHAT, TODAY);
     let raw = json!({
         "entries": [
-            // Invalid: user-subject hijack on self_event must be rejected.
             {"kind": "self_event", "role": "a2.1", "text": "用户把薄荷换了陶盆。", "topic": "植物", "importance": 4},
-            // Invalid: anchoring user line instead of assistant line must be rejected.
             {"kind": "self_event", "role": "u3.1", "text": "明天要去医院复查。", "topic": "复查", "importance": 4},
-            // Valid self_event anchored to assistant a2.1.
             {"kind": "self_event", "role": "a2.1", "text": "把阳台的薄荷换了个陶盆，这两天准备晒晒太阳。", "topic": "阳台薄荷", "importance": 4, "tags": ["薄荷", "陶盆"]}
         ],
         "threads": []
@@ -192,11 +176,10 @@ fn self_event_anchors_assistant_locks_subject_expires_and_stays_isolated() {
     assert_eq!(observed.notes[0].subject, "__self__");
     assert!(observed.notes[0].user_id.is_empty());
     assert!(observed.notes[0].role_id.is_some());
-    assert_eq!(observed.notes[0].expires_on.as_deref(), Some("2026-12-14")); // TODAY(12-04) + 10 days (7..=14)
+    assert_eq!(observed.notes[0].expires_on.as_deref(), Some("2026-12-14"));
     assert!(!observed.notes[0].is_private);
     store2.commit_observation(&plan, observed, 2_500, None).unwrap();
 
-    // Must never leak into portrait candidates, proactive memories, or group recall.
     assert!(store2.portrait(CARD, TODAY, true, true).unwrap().is_none());
     let proactive = store2
         .role_context_for_proactive(CARD, TODAY, 25_000, 4)
@@ -217,7 +200,6 @@ fn self_event_anchors_assistant_locks_subject_expires_and_stays_isolated() {
         Ok(())
     }).unwrap();
 
-    // Must be recalled in DM continuity as character self-report, without double prefix or user attribution.
     let recalled = store2
         .context(CARD, Some(CHAT), 0, TODAY, "你阳台薄荷和陶盆怎么样了")
         .unwrap();
@@ -355,7 +337,6 @@ fn v20_to_v21_migration_preserves_memories_and_enables_self_event_and_expression
     let fixture = Fixture::new();
     let db = rusqlite::Connection::open(fixture.0.join("memory.sqlite3")).unwrap();
     db.execute_batch(include_str!("../store/history.sql")).unwrap();
-    // Simulate a real v20 database without `tags` and with old `CHECK(kind IN (0,1))`.
     let old_records = include_str!("../store/records.sql")
         .replace("CHECK(kind IN (0,1,2))", "CHECK(kind IN (0,1))")
         .replace("    tags TEXT NOT NULL DEFAULT '',\n", "")

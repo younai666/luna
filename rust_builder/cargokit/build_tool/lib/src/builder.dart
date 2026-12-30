@@ -204,10 +204,15 @@ class RustBuilder {
     final home = Platform.environment[Platform.isWindows ? 'USERPROFILE' : 'HOME'];
     final cargoHome = Platform.environment['CARGO_HOME'] ??
         (home == null ? null : path.join(home, '.cargo'));
+    final exportsMap = path.join(environment.manifestDir, 'exports.map');
     final flags = <String>[
       if (buildEnv[key]?.isNotEmpty ?? false) buildEnv[key]!,
       // The Android loader supports packed relocations on every supported API.
       '-Clink-arg=-Wl,--pack-dyn-relocs=android',
+      '-Clink-arg=-Wl,--gc-sections',
+      '-Clink-arg=-Wl,--icf=safe',
+      if (File(exportsMap).existsSync())
+        '-Clink-arg=-Wl,--version-script=$exportsMap',
     ];
     void addRemap(String directory, String label) {
       final normalized = path.normalize(path.absolute(directory));

@@ -6,7 +6,6 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
 
-/// Caches the asynchronous existence check for the current wallpaper path.
 class LunaWallpaperAvailability extends StatefulWidget {
   const LunaWallpaperAvailability({
     super.key,
@@ -37,13 +36,9 @@ class LunaWallpaperAvailability extends StatefulWidget {
 class _LunaWallpaperAvailabilityState extends State<LunaWallpaperAvailability> {
   String? _existingPath;
   _Sample? _sample;
-  // Retain a small LRU of sampled wallpapers (home, chat, preview, etc.) so
-  // switching between screens does not re-decode RGBA pixels every visit.
   static const int _maxSampleCache = 4;
   static final LinkedHashMap<String, _Sample> _sampleCache =
       LinkedHashMap<String, _Sample>();
-  // Bounded existence cache eliminates repeated async stat calls and monogram
-  // flicker for avatars/wallpapers across scrolling lists.
   static const int _maxExistsCache = 64;
   static final LinkedHashMap<String, bool> _existsCache =
       LinkedHashMap<String, bool>();
@@ -88,8 +83,6 @@ class _LunaWallpaperAvailabilityState extends State<LunaWallpaperAvailability> {
         if (widget.sampleOver != null) {
           _sample = _cachedSample(path);
         } else {
-          // Avatar/image path already verified in this session; Image.file's
-          // errorBuilder handles unexpected removal without redundant stats.
           return;
         }
       }
@@ -133,7 +126,6 @@ class _LunaWallpaperAvailabilityState extends State<LunaWallpaperAvailability> {
         existingPath = path;
       }
     } on Exception catch (error) {
-      // A deleted or invalid image must not leave dark ink on a dark canvas.
       if (widget.sampleOver != null) debugPrint('Wallpaper decode: $error');
     }
     if (mounted &&
@@ -200,7 +192,6 @@ class _Sample {
   }
 }
 
-/// One ink tone for the page; a varying veil for sky, conversation and composer.
 class LunaWallpaperLight {
   const LunaWallpaperLight._(this.light, this.scrim);
   final bool light;
@@ -212,7 +203,6 @@ class LunaWallpaperLight {
     Size viewport,
     Color base,
   ) {
-    // The square thumbnail is stretched. Only sample the visible BoxFit.cover crop.
     const side = 48;
     final ratio = viewport.isEmpty ? 1.0 : viewport.aspectRatio / aspect;
     final w = (side * ratio).round().clamp(1, side);
@@ -228,7 +218,6 @@ class LunaWallpaperLight {
       for (var y = start; y < end; y++) {
         for (var x = x0; x < x0 + w; x++) {
           final i = (y * side + x) * 4;
-          // rawRgba is premultiplied, so transparent pixels reveal the base.
           final luma =
               (.2126 * rgba[i] +
                   .7152 * rgba[i + 1] +
@@ -250,7 +239,6 @@ class LunaWallpaperLight {
     final tint = light ? const Color(0xFFFFFFFF) : const Color(0xFF000000);
     Color veil((double, double) region) {
       final (mean, deviation) = region;
-      // Estimate the bright/dark extremes rather than dimming flat images.
       final risk = ((light ? 1 - mean : mean) + 1.5 * deviation).clamp(
         .01,
         1.0,

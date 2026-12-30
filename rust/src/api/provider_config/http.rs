@@ -68,7 +68,6 @@ pub(super) fn validate_base_url(
         }
     };
 
-    // Strip known leaf endpoint suffixes if the user pasted a full chat/models URL.
     let mut path = parsed.path().trim_end_matches('/').to_string();
     if image {
         for suffix in ["/images/generations", "/images/edits"] {
@@ -174,8 +173,6 @@ pub(crate) fn provider_http_client() -> Result<&'static reqwest::Client, String>
 #[flutter_rust_bridge::frb(ignore)]
 pub(crate) fn image_provider_http_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
-    // Image generation overrides the total deadline to 150 s, so its idle
-    // deadline can still expire first while waiting for headers or a body chunk.
     CLIENT
         .get_or_init(|| {
             provider_http_builder(provider_endpoint::ConfiguredEndpointDns)
@@ -232,7 +229,6 @@ pub(crate) fn apply_reqwest_auth_headers(
             req.header(reqwest::header::AUTHORIZATION, header.as_str())
         }
         ApiProtocol::Anthropic => req.header("x-api-key", secret),
-        // Send Gemini API key via header rather than URL query to avoid proxy/log leaks.
         ApiProtocol::Gemini => req.header("x-goog-api-key", secret),
     }
 }

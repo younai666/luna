@@ -236,8 +236,6 @@ fn group_recall_filters_pinned_related_and_recent_notes_with_the_same_scope_rule
     let latest = group_recall(&store, "还记得吗").observations.join(" ");
     assert!(!latest.contains("私密") && !latest.contains("外群") && !latest.contains("已撤回"));
 
-    // Group-derived facts remain available when clear has dropped the original
-    // messages. They are memories, not historical quotes.
     store
         .write_with(|db| {
             db.execute("DELETE FROM group_messages WHERE group_id='hill'", [])?;
@@ -383,7 +381,6 @@ fn dm_group_activity_and_explicit_quotes_only_include_participated_turns() {
             .context_for_query(CARD, None, 0, TODAY, &query("群里聊什么了"), None)
             .unwrap()
     };
-    // A character with group activity alone has no role_memory row yet.
     let updates = dm().recent_background;
     assert_eq!(updates.len(), 4, "{updates:?}");
     assert!(updates

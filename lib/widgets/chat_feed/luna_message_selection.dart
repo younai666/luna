@@ -1,7 +1,5 @@
 part of '../luna_chat_feed.dart';
 
-/// Highlights the selected text in place and shows draggable handles and a
-/// Liquid Glass action capsule above the chat.
 class _AiInlineSelectableText extends StatefulWidget {
   const _AiInlineSelectableText({
     super.key,
@@ -34,7 +32,6 @@ class _AiInlineSelectableTextState extends State<_AiInlineSelectableText> {
   late int _end;
   bool _dismissed = false;
 
-  // Cached local selection highlight rectangles for instant repaint.
   List<Rect> _highlightRects = const <Rect>[];
   Offset? _startHandleGlobal;
   Offset? _endHandleGlobal;
@@ -184,8 +181,6 @@ class _AiInlineSelectableTextState extends State<_AiInlineSelectableText> {
     final RenderParagraph? box = _textParagraph;
     if (box == null) return;
 
-    // Offset slightly upward from the teardrop bulb center straight into the
-    // middle of the target text line for magnetic finger tracking.
     final Offset local = box.globalToLocal(globalPos) - const Offset(0.0, 14.0);
     final Offset clampedLocal = Offset(
       local.dx.clamp(0.0, box.size.width),
@@ -311,7 +306,6 @@ class _AiInlineSelectableTextState extends State<_AiInlineSelectableText> {
       resolved.accentColor,
       resolved.aiBubbleColor,
     );
-    // The overlay needs the chat's backdrop style for both the glass and text.
     return OverlayPortal(
       controller: _selectionPortal,
       overlayChildBuilder: (_) => _buildSelectionOverlay(accent),
@@ -356,8 +350,6 @@ class _SelectionHighlightPainter extends CustomPainter {
       oldDelegate.color != color || !listEquals(oldDelegate.rects, rects);
 }
 
-/// Smooth draggable teardrop range handle anchored at the start or end of
-/// the active AI bubble selection.
 class _LiquidSelectionHandle extends StatelessWidget {
   const _LiquidSelectionHandle({
     super.key,
@@ -376,8 +368,6 @@ class _LiquidSelectionHandle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Tip sits right at `anchor`; teardrop bulb hangs cleanly below-left (start)
-    // or below-right (end) with generous 44x44dp touch area for effortless drag.
     final double left = isStart
         ? anchor.dx - _hitSize * 0.62
         : anchor.dx - _hitSize * 0.38;
@@ -414,7 +404,6 @@ class _TeardropHandlePainter extends CustomPainter {
       15.5,
     );
 
-    // Classic pointed teardrop pointing toward the exact selection boundary.
     final Path path = Path();
     if (isStart) {
       final Offset tip = Offset(center.dx + r * 0.92, center.dy - r * 0.92);
@@ -441,7 +430,6 @@ class _TeardropHandlePainter extends CustomPainter {
         ..color = color
         ..isAntiAlias = true,
     );
-    // Subtle crisp glass rim highlight so the handle pops cleanly on OLED dark.
     canvas.drawCircle(
       Offset(center.dx - 1.8, center.dy - 1.6),
       2.3,

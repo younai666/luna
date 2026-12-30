@@ -8,8 +8,6 @@ import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_surface.dart';
 
-/// Shared dual-material floating pill used in both DM and group chats to jump
-/// back to the latest message while browsing older history.
 class LunaScrollToBottomPill extends StatelessWidget {
   const LunaScrollToBottomPill({
     super.key,

@@ -1,8 +1,6 @@
 use super::{clean, Connection, DbResult, RecallQuery};
 use rusqlite::params;
 
-// A comment is evidence that the author was invited to see the post text,
-// not permission to read the photo, other replies or another role's posts.
 pub(super) fn moments(
     db: &Connection,
     card: &str,
@@ -55,9 +53,6 @@ pub(super) fn moments(
         .collect())
 }
 
-/// DM-scoped `memory_search` recall over older (>3 day) interacted Moments.
-/// Enforces the exact same firewall: `author = card OR (author = '' AND card commented)`,
-/// excludes `muted_authors`, body text only (never photos or other comments).
 #[allow(clippy::too_many_arguments)]
 pub(in crate::memory) fn search_moments(
     db: &Connection,
@@ -80,15 +75,13 @@ pub(in crate::memory) fn search_moments(
     }
     let min_ms = from
         .and_then(crate::memory::calendar::day)
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .map(|dt| dt.and_utc().timestamp_millis())
+        .map(crate::chat_time::date_to_utc_millis)
         .map(|ms| ms.max(cutoff.saturating_add(1)))
         .unwrap_or_else(|| cutoff.saturating_add(1));
     let max_ms = until
         .and_then(crate::memory::calendar::day)
-        .and_then(|d| d.succ_opt())
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .map(|dt| dt.and_utc().timestamp_millis().min(before_ms))
+        .and_then(|d| d.tomorrow().ok())
+        .map(|d| crate::chat_time::date_to_utc_millis(d).min(before_ms))
         .unwrap_or(before_ms);
     if min_ms >= max_ms {
         return Ok(Vec::new());
@@ -141,22 +134,19 @@ pub(in crate::memory) fn search_moments(
     };
     let mut hits = Vec::new();
     for (id, body, own, created_ms) in rows {
-        if let Some(only_user) = author_only_user {
-            if only_user == own {
+        if let Some(only_user) = author_only_user
+            && only_user == own {
                 continue;
             }
-        }
         let date = crate::memory::calendar::utc_day(created_ms).unwrap_or_default();
-        if let Some(f) = from {
-            if date.as_str() < f {
+        if let Some(f) = from
+            && date.as_str() < f {
                 continue;
             }
-        }
-        if let Some(u) = until {
-            if date.as_str() > u {
+        if let Some(u) = until
+            && date.as_str() > u {
                 continue;
             }
-        }
         let relevance = if !has_query {
             0.5
         } else {

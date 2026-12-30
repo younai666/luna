@@ -25,10 +25,6 @@ import javax.crypto.spec.GCMParameterSpec
 internal class LunaVaultLockedException(message: String, cause: Throwable? = null) :
     IllegalStateException(message, cause)
 
-/**
- * Process-wide thread-safe Android Keystore (AES-256-GCM) vault accessor usable
- * from both MainActivity MethodChannels and headless background Workers/Services.
- */
 internal object LunaVaultAccess {
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val AGREEMENT_VERSION_FILE = "luna_agreement_version"
@@ -122,16 +118,6 @@ internal object LunaVaultAccess {
         }
     }
 
-    /**
-     * Decrypts [slot] ("text" or "image") directly into a UTF-8 JSON byte array
-     * `{"version":<int>,"value":"..."}` suitable for passing over JNI without
-     * retaining plaintext Strings in memory. Caller MUST zeroize the returned
-     * ByteArray in a `finally` block.
-     *
-     * Returns an empty `ByteArray(0)` if the slot has not been written yet.
-     * Throws [LunaVaultLockedException] when the device is in Direct Boot / locked
-     * or AndroidKeyStore is temporarily unavailable.
-     */
     fun loadVaultPayloadJsonBytes(context: Context, slot: String): ByteArray {
         if (!isUserUnlocked(context)) {
             throw LunaVaultLockedException("Device is locked before first unlock (Direct Boot).")

@@ -1,0 +1,22 @@
+id: rust-no-prod-unwrap
+language: rust
+severity: warning
+message: Avoid .unwrap() in production Rust code; propagate errors with ? or handle explicitly.
+files:
+  - rust/src/**/*.rs
+ignores:
+  - rust/src/frb_generated.rs
+  - rust/src/**/tests.rs
+  - rust/src/**/*_tests.rs
+  - rust/src/**/tests/**
+  - rust/src/property_tests/**
+  - rust/src/test_support.rs
+rule:
+  pattern: $EXPR.unwrap()
+  not:
+    inside:
+      kind: function_item
+      has:
+        kind: attribute_item
+        regex: "test\\b"
+      stopBy: end

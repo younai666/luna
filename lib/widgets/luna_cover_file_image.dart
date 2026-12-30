@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 
 import 'luna_gif_thumbnail.dart';
 
-/// Keeps native pixels while bounding how much decoded media survives offscreen.
 class LunaOriginalFileImage extends FileImage {
   const LunaOriginalFileImage(super.file);
 
@@ -22,7 +21,6 @@ class LunaOriginalFileImage extends FileImage {
         getTargetSize: (width, height) {
           if (width * height * 4 > _retainedByteLimit) {
             stream.addOnLastListenerRemovedCallback(() {
-              // The decoded frame can still be shared by a Hero or another view.
               PaintingBinding.instance.imageCache.evict(
                 key,
                 includeLive: false,
@@ -37,7 +35,6 @@ class LunaOriginalFileImage extends FileImage {
   }
 }
 
-/// Displays a local image at the resolution required by its cover crop.
 class LunaCoverFileImage extends StatelessWidget {
   const LunaCoverFileImage({
     super.key,
@@ -79,8 +76,6 @@ class LunaCoverFileImage extends StatelessWidget {
     );
   }
 
-  // Round up to physical-pixel buckets so small constraint changes reuse a
-  // decode while retaining at least one image pixel per screen pixel.
   static int _bucket(double physicalPixels) =>
       (physicalPixels / 64).ceil() * 64;
 }
@@ -115,7 +110,6 @@ class _CoverFileImage extends FileImage {
             coverHeight / height,
           );
           if (scale >= 1.0) return const ui.TargetImageSize();
-          // Specify one axis so Flutter keeps the original aspect ratio.
           return coverWidth * height >= coverHeight * width
               ? ui.TargetImageSize(width: coverWidth)
               : ui.TargetImageSize(height: coverHeight);

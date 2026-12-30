@@ -79,8 +79,6 @@ extension _LunaConversationMaintenance on LunaChatEngine {
         final cardId = _conversation(conversationId)?.characterCardId;
         if (cardId == null) continue;
         final int? indexed;
-        // Opening a stored conversation can replace the in-memory list while
-        // keeping its rows unchanged. Reuse the index for that same revision.
         if (previous != null &&
             previous.cardId == cardId &&
             previous.revision == (_historyRevisions[conversationId] ?? 0)) {
@@ -186,7 +184,6 @@ extension _LunaConversationMaintenance on LunaChatEngine {
         LunaRustBridge.characterCard(cardId) == null) {
       return null;
     }
-    // Opening the same chat already owns a page read and quote resolution.
     if (_loadingHistories[conversationId] case final loading?) await loading;
     final cold = _messagesByConversation[conversationId] == null
         ? await LunaPrivateChatStorage.loadPage(
@@ -205,8 +202,6 @@ extension _LunaConversationMaintenance on LunaChatEngine {
       cardId: cardId,
     );
     if (checkpoint == null) return null;
-    // Checkpoints are absolute. A missing anchor outside the resident page is
-    // not evidence of a reset. Read the prefix only for an actual backfill.
     if (prefix != null &&
         (checkpoint.timedCount < prefix.count ||
             !_matchesIndexedAnchor(checkpoint, messages, prefix) ||
@@ -379,14 +374,12 @@ extension _LunaConversationMaintenance on LunaChatEngine {
           recalled,
         );
         if (current != null && current.recalledCount == recalled.length) {
-          // A negative start requests earlier history for this turn only.
           return current.retainedStart - (prefix?.count ?? 0);
         }
       }
     } catch (_) {
       LunaDiagnostics.record(LunaEvent.memoryReadFailed);
     }
-    // A stale index is not permission to materialize an unbounded transcript.
     // Keep the latest complete exchanges until reconciliation catches up.
     final floor = math.max(0, messages.length - 128);
     if (floor == 0) return 0;

@@ -55,7 +55,6 @@ class _VoiceModelScreenState extends State<VoiceModelScreen>
     keyOrigin = origin(read(0));
   }
 
-  // Each picker can reverse while the previous one is still closing.
   late final motions = {
     for (final i in [2, 3, 4, 5]) i: AnimationController(vsync: this),
   };
@@ -161,7 +160,6 @@ class _VoiceModelScreenState extends State<VoiceModelScreen>
           throw '语音服务需要 HTTPS';
         }
         if (read(1).isEmpty) throw '请输入 API 密钥';
-        // Both tools share one origin, even if the user pasted the full TTS URL.
         if (provider == VoiceProvider.deepSeek) {
           fields[0].text = Uri.parse(check.normalizedBaseUrl).origin;
         }

@@ -30,8 +30,6 @@ struct Activity {
     changes: watch::Sender<()>,
 }
 
-// Flutter alone decides which typing bubbles are imminent. Keep at most the
-// next row per speaker across bridge calls, never the rest of a canceled draft.
 struct InterruptedBubble {
     index: usize,
     row: GroupMessageDto,
@@ -57,8 +55,6 @@ fn activity(store: &Store, group: &str) -> Arc<Activity> {
     let mut groups = GROUPS.lock().expect("group activity");
     groups.retain(|_, state| {
         let Some(state) = Arc::get_mut(state) else { return true };
-        // No outstanding callers: the registry is the sole owner in between
-        // append and deliver. Also retire abandoned rows after one reply budget.
         let draining = state.draining.get_mut().expect("group draining");
         draining.retain(|_, bubble| bubble.queued.elapsed() < REPLY_DEADLINE);
         !draining.is_empty() || !state.writer.get_mut().expect("group writer").is_empty()
@@ -118,8 +114,6 @@ pub(super) fn add_members(store: &Store, group: &str, members: Vec<GroupMemberIn
 }
 
 pub(super) fn remove_members(store: &Store, group: &str, cards: Vec<String>, offset: i32) -> DbResult<GroupMutationDto> {
-    // A leave notice is informational. Existing slots check membership at
-    // their next publication and the remaining participants can continue.
     storage::remove_members(store, group, &cards, Some(offset))
 }
 
@@ -192,7 +186,6 @@ fn promote_mention(
     let current_targets = &anchor.mentioned_card_ids;
     let quote_card = context.quote.as_ref().and_then(|quote| quote.sender_card_id.as_deref());
     let explicit = !current_targets.is_empty() || quote_card.is_some();
-    // Explicit human pings for this wave retain priority over a peer nudge.
     if !anchor.is_system_event && plan.speakers.get(next).is_some_and(|step| {
         current_targets.contains(&step.card_id) || quote_card == Some(&step.card_id)
             || plan.addressed_card_ids.as_deref().is_some_and(|ids| ids.contains(&step.card_id))
@@ -417,8 +410,6 @@ async fn prepare_plan(
     interrupted_mid_wave: bool,
     request: Option<u32>,
 ) -> Result<GroupScheduledTurnDto, String> {
-    // Only callers of the same turn can reach the provider together. A second
-    // request for that user message uses the first caller's persisted result.
     let _slot = activity.planning.lock().await;
     let at = now_ms();
     let result = {
@@ -726,8 +717,6 @@ enum DraftSlot {
     Ready(GroupPreparedReplyDto),
 }
 
-/// The claim signals duplicate callers when preparation ends, including when
-/// a canceled HTTP future is dropped. Other cards never wait on this claim.
 struct DraftClaim<'a> {
     activity: &'a Activity,
     key: ReplyKey,
@@ -737,11 +726,10 @@ struct DraftClaim<'a> {
 impl Drop for DraftClaim<'_> {
     fn drop(&mut self) {
         let mut drafts = self.activity.writer.lock().expect("group writer");
-        if let Entry::Occupied(entry) = drafts.entry(ReplyKey::new(&self.key.turn, &self.key.card)) {
-            if matches!(entry.get(), DraftSlot::Loading(_)) {
+        if let Entry::Occupied(entry) = drafts.entry(ReplyKey::new(&self.key.turn, &self.key.card))
+            && matches!(entry.get(), DraftSlot::Loading(_)) {
                 entry.remove();
             }
-        }
     }
 }
 
@@ -801,8 +789,6 @@ pub(super) async fn deliver(
 ) -> Result<GroupReplyResultDto, String> {
     let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
-        // The archive needs the transaction's actual outcome to decide file
-        // ownership. Store::write still orders the commit against cancellation.
         let result = commit_due(&store, &group, &turn, &card, index, image_saved, graceful, request);
         let cancelled = request_tasks::cancelled(request);
         if let Some(id) = request {
@@ -843,7 +829,6 @@ fn commit_due(
     let mut pending = activity.writer.lock().expect("group writer");
     let has_active_draft = matches!(pending.get(&key), Some(DraftSlot::Ready(_)));
     if !has_active_draft && graceful {
-        // Serialize with begin/clear until the commit, just like normal delivery.
         let mut draining = activity.draining.lock().expect("group draining");
         let Some(bubble) = draining.remove(&key).filter(|b| b.index == index && b.queued.elapsed() < REPLY_DEADLINE) else {
             return Ok(CommittedReply {
@@ -877,7 +862,6 @@ fn commit_due(
         let mut slot = match read_slot(db, group, turn, card, false)? {
             Ok(slot) => slot,
             Err(mut existing) => {
-                // A retry can return the committed last bubble without re-publishing it.
                 if existing.status == GroupReplyStatus::Sent {
                     existing.messages = existing
                         .messages
@@ -911,8 +895,6 @@ fn commit_due(
             return Ok((dto(GroupReplyStatus::Failed), None, true, false));
         };
         if target.is_some_and(|row| row.photo_count != 0) && !image_saved {
-            // The remaining pieces were authored to follow the image. Finish
-            // this speaker here and let the next member see what actually landed.
             let status = if storage::replies(db, group, turn, card)?.is_empty() {
                 GroupReplyStatus::Failed
             } else {
@@ -981,14 +963,11 @@ fn observe_reply(
         row,
     ) else { return Ok(vec![]); };
     let speaks = |id: &str| plan.speakers.iter().any(|speaker| speaker.card_id == id);
-    // The director runs before these messages exist. A reaction planned by a
-    // nonspeaker on a message in this turn uses the observer budget.
     for reaction in plan.reactions.iter().filter(|reaction| !speaks(&reaction.card_id)) {
-        if let Some(message) = &reaction.message_id {
-            if storage::turn_reply(db, group, &active.id, message)?.is_some() {
+        if let Some(message) = &reaction.message_id
+            && storage::turn_reply(db, group, &active.id, message)?.is_some() {
                 return Ok(vec![]);
             }
-        }
     }
     let details = storage::details(db, group)?;
     let addressed: BTreeSet<_> = social::peer_targets(row, actor, &details).collect();
@@ -997,7 +976,6 @@ fn observe_reply(
             && plan.reactions.iter().all(|reaction| reaction.card_id != member.card_id)
     }).collect::<Vec<_>>();
     members.sort_by_key(|member| {
-        // Vary who reacts without putting the same roster order on every turn.
         director::hash((&active.id, &member.card_id))
     });
     let budget = if director::hash(&active.id).is_multiple_of(4) { 2 } else { 1 };
@@ -1094,7 +1072,8 @@ pub(super) fn observe_photo(store: &Store, group: &str, row: &GroupMessageDto) {
             let store = store.clone();
             let group = group.clone();
             let message_id = message_id.clone();
-            move || -> DbResult<Option<((&'static str, String), Vec<String>)>> {
+            type EncodedPhotoRecipients = ((&'static str, String), Vec<String>);
+            move || -> DbResult<Option<EncodedPhotoRecipients>> {
                 let media_dir = store
                     .data_dir()
                     .with_file_name("luna_group_media")
@@ -1144,7 +1123,7 @@ pub(super) fn observe_photo(store: &Store, group: &str, row: &GroupMessageDto) {
             else {
                 continue;
             };
-            if let Ok(Some(desc)) = provider.describe_photo(&mime, &base64).await {
+            if let Ok(Some(desc)) = provider.describe_photo(mime, &base64).await {
                 let _ = tokio::task::spawn_blocking(move || {
                     store.write_with(|db| storage::set_photo_desc(db, &group, &message_id, &desc))
                 })

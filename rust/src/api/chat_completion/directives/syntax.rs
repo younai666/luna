@@ -18,8 +18,6 @@ pub(in crate::api::chat_completion) const CLOSE: [char; 3] = [']', '】', '］']
 include!(concat!(env!("OUT_DIR"), "/reaction_emojis.rs"));
 
 pub(super) fn is_valid_reaction_emoji(candidate: &str) -> bool {
-    // Match the complete Unicode emoji, including any joiners and modifiers.
-    // The fully qualified form keeps bare punctuation in text presentation out.
     candidate.len() <= 36
         && EMOJI_OFFSETS
             .binary_search_by(|&offset| {
@@ -70,7 +68,6 @@ pub(super) fn match_directive_header(after_open: &str) -> Option<(DirectiveKind,
                 if colon == ':' || colon == '：' {
                     return Some((kind, ws_len + kw.len() + sep_ws + colon.len_utf8()));
                 }
-                // Tolerate missing colon for JSON image directives, e.g. `[GEN_IMAGE {"prompt":...}]`.
                 if matches!(kind, DirectiveKind::GenImage | DirectiveKind::GenGif) && colon == '{' {
                     return Some((kind, ws_len + kw.len() + sep_ws));
                 }
@@ -164,7 +161,6 @@ pub(super) fn memory_payload(body: &str) -> (&str, &str) {
         .unwrap_or(body.len());
     let rest = &body[same_line..];
     let end = if rest.starts_with(['\r', '\n']) {
-        // A malformed wrapped tag is still private when its closer is on a later line.
         rest.find(|c| OPEN.contains(&c) || CLOSE.contains(&c))
             .filter(|next| {
                 ["]]", "】】", "］］"]
@@ -295,8 +291,6 @@ pub(super) struct QuoteAnchor {
     pub(in crate::api::chat_completion::directives) slot: Option<usize>,
 }
 
-// Move anchors alongside retained text. Anything inside a discarded payload
-// is skipped, so hidden instructions cannot contribute a quote to the reply.
 pub(super) fn copy_quote_anchors(
     remaining: &mut std::iter::Peekable<impl Iterator<Item = QuoteAnchor>>,
     range: std::ops::Range<usize>,

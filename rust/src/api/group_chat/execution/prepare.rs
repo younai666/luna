@@ -18,7 +18,7 @@ pub(super) fn group_recall_query(
             && !context.merged_ids.contains(&row.message_id)
             && quote.is_none_or(|quote| quote.message_id != row.message_id)
             && context.user.sent_at_ms.saturating_sub(row.sent_at_ms)
-                < crate::api::chat_completion::CHAT_SEPARATOR_GAP.num_milliseconds()
+                < crate::api::chat_completion::CHAT_SEPARATOR_GAP.as_millis() as i64
     });
     let current = [text, context.user.photo_desc.as_deref().unwrap_or_default()].join(" ");
     let fragments = std::iter::once(current)
@@ -26,7 +26,7 @@ pub(super) fn group_recall_query(
         .chain(quote.into_iter().chain(nearby).map(fragment).filter(|text| !text.is_empty()))
         .take(crate::memory::RECENT_QUERY_MESSAGES).collect::<Vec<_>>();
     RecallQuery::new(false, fragments.iter().map(|text| (text.as_str(), None)))
-        .with_current_text(text, chrono::FixedOffset::east_opt(context.user.local_offset_minutes * 60), at)
+        .with_current_text(text, crate::chat_time::offset_east_seconds(context.user.local_offset_minutes * 60), at)
 }
 
 pub(super) async fn prepare_current(
@@ -40,9 +40,9 @@ pub(super) async fn prepare_current(
 ) -> DbResult<GroupPreparedReplyDto> {
     let (mut slot, delivered, claim) = loop {
         enum ClaimStep {
-            Return(GroupPreparedReplyDto),
+            Return(Box<GroupPreparedReplyDto>),
             Wait(watch::Receiver<()>),
-            Claimed(Slot, Vec<GroupMessageDto>, watch::Sender<()>),
+            Claimed(Box<Slot>, Vec<GroupMessageDto>, watch::Sender<()>),
         }
         let step = {
             let activity = activity.clone();
@@ -59,18 +59,18 @@ pub(super) async fn prepare_current(
                 })?;
                 let slot = match slot {
                     Ok(slot) => slot,
-                    Err(result) => return Ok(ClaimStep::Return(finished_draft(result))),
+                    Err(result) => return Ok(ClaimStep::Return(Box::new(finished_draft(result)))),
                 };
                 match drafts.entry(ReplyKey::new(&turn, &card)) {
                     Entry::Occupied(entry) => match entry.get() {
-                        DraftSlot::Ready(existing) => Ok(ClaimStep::Return(existing.clone())),
+                        DraftSlot::Ready(existing) => Ok(ClaimStep::Return(Box::new(existing.clone()))),
                         DraftSlot::Loading(wait) => Ok(ClaimStep::Wait(wait.clone())),
                     },
                     Entry::Vacant(entry) => {
                         let (loading, receiver) = watch::channel(());
                         entry.insert(DraftSlot::Loading(receiver));
                         drop(drafts);
-                        Ok(ClaimStep::Claimed(slot, delivered, loading))
+                        Ok(ClaimStep::Claimed(Box::new(slot), delivered, loading))
                     }
                 }
             })
@@ -78,14 +78,13 @@ pub(super) async fn prepare_current(
             .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })??
         };
         match step {
-            ClaimStep::Return(dto) => return Ok(dto),
+            ClaimStep::Return(dto) => return Ok(*dto),
             ClaimStep::Wait(mut wait) => {
-                // Closing the claim wakes callers to read its result or take over.
                 let _closed = wait.changed().await;
             }
             ClaimStep::Claimed(slot, delivered, loading) => {
                 break (
-                    slot,
+                    *slot,
                     delivered,
                     DraftClaim {
                         activity: activity.as_ref(),
@@ -97,13 +96,10 @@ pub(super) async fn prepare_current(
         }
     };
     let fail = || finish_empty(store, group, turn, card, activity, request, GroupReplyStatus::Failed);
-    // A process restart can lose a draft after its first bubble is delivered.
-    // Finish that slot without asking the model to repeat the published part.
     if !delivered.is_empty() {
         return finish_empty(store, group, turn, card, activity, request, GroupReplyStatus::Sent);
     }
     if request.is_none() {
-        // Legacy G2 callers still rely on Rust honoring plan timing.
         let delay = slot.start_at.saturating_sub(now_ms()).max(0);
         if delay > 0 {
             tokio::time::sleep(Duration::from_millis(delay as u64)).await;
@@ -230,29 +226,36 @@ pub(super) async fn prepare_current(
     let mut frames_left = context.frames;
     let photos = current_photos
         .into_iter()
-        .filter(|photo| {
+        .filter_map(|mut photo| {
+            let is_sticker = photo.is_sticker == Some(true);
+            if is_sticker {
+                if frames_left == 0 {
+                    return None;
+                }
+            } else if photos_left == 0 {
+                return None;
+            }
+            let remaining = MAX_REQUEST_BASE64_BYTES.saturating_sub(bytes);
+            let max_chars = remaining.min(MAX_IMAGE_BASE64_CHARS);
+            if photo.base64_data.is_empty() && photo.file_path.is_some() {
+                crate::api::chat_completion::hydrate_vision_spool_image(
+                    &mut photo,
+                    max_chars / 4 * 3,
+                )
+                .ok()?;
+            }
             let size = photo.base64_data.len();
             if size == 0 || size > MAX_IMAGE_BASE64_CHARS || bytes + size > MAX_REQUEST_BASE64_BYTES
             {
-                return false;
+                return None;
             }
-            let available = if photo.is_sticker == Some(true) {
-                if frames_left == 0 {
-                    false
-                } else {
-                    frames_left -= 1;
-                    true
-                }
-            } else if photos_left == 0 {
-                false
+            if is_sticker {
+                frames_left -= 1;
             } else {
                 photos_left -= 1;
-                true
-            };
-            if available {
-                bytes += size;
             }
-            available
+            bytes += size;
+            Some(photo)
         })
         .take(6)
         .collect();
@@ -331,7 +334,7 @@ pub(super) async fn prepare_current(
     );
     let voice_enabled = crate::api::voice::available();
     let Some(raw) = provider
-        .reply(group, card, &prompt.system, prompt.turns, &prompt.tail, &prompt.search_turns, REPLY_DEADLINE)
+        .reply((group, card), &prompt.system, prompt.turns, &prompt.tail, &prompt.search_turns, REPLY_DEADLINE)
         .await
     else {
         return fail();
@@ -370,7 +373,6 @@ pub(super) async fn prepare_current(
                         let allow_repeat = sticker_budget == 3 && director::sticker_duel(&user_msg);
                         storage::sticker_context(db, &group, &turn, allow_repeat)
                     })?;
-                    // Count prepared stickers until their individual bubbles land.
                     let reserved = pending.values().filter_map(|entry| match entry {
                         DraftSlot::Ready(draft) => Some(draft),
                         DraftSlot::Loading(_) => None,
@@ -406,8 +408,8 @@ pub(super) async fn prepare_current(
                     );
                     let (quote_cleaned, inline_quote) =
                         formatter::strip_inline_quote_prefix(&own_cleaned);
-                    if piece.reply_to.is_none() {
-                        if let Some((who, excerpt)) = inline_quote {
+                    if piece.reply_to.is_none()
+                        && let Some((who, excerpt)) = inline_quote {
                             piece.reply_to = formatter::resolve_inline_quote_target(
                                 &who,
                                 &excerpt,
@@ -416,7 +418,6 @@ pub(super) async fn prepare_current(
                                 &details,
                             );
                         }
-                    }
                     piece.content =
                         social::unwrap_bracketed_mentions(&quote_cleaned, &card, &details);
                 }
@@ -500,8 +501,6 @@ pub(super) async fn prepare_current(
                 followup,
             };
             if draft.image.is_some() {
-                // Book the attempt before handing the draft to Flutter. The next
-                // speaker (or a restarted process) sees the same spent budget.
                 store.write(request, |db| storage::reserve_image(db, &group, plan, &card))?;
             }
             let stored = request_tasks::commit_if_active(request, || {
@@ -535,7 +534,6 @@ pub(super) async fn prepare_current(
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("\n");
-        // Detach side effects so DraftSlot::Ready returns immediately to Flutter.
         tokio::task::spawn_blocking(move || {
             apply_reply_side_effects(
                 &store,

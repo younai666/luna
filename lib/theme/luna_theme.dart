@@ -14,22 +14,18 @@ enum LunaSurfaceStyle { standard, liquidGlass }
 
 enum LunaMonetSource { wallpaper, system, fallback }
 
-/// Luna's base palette and contrast helpers.
 class LunaColors {
   const LunaColors._();
 
-  /// Pure OLED jet black background (zero gradients, zero color banding).
   static const Color pureBlack = Color(0xFF000000);
   static const int defaultBackgroundArgb = 0xFF0D0C0B;
   static const Color defaultBackground = Color(defaultBackgroundArgb);
   static const int warmIvoryArgb = 0xFFF4EBDD;
   static const Color ivoryForeground = Color(0xFF302820);
 
-  /// Crisp clean white typography and minimalist rounded glyphs.
   static const Color primaryText = Color(0xFFF5F5F7);
   static const Color pureWhite = Color(0xFFFFFFFF);
 
-  /// Signature Sakura Pink for the independent send button, cursor, and handle.
   static const Color sakuraPink = Color(0xFFF973A8);
 
   static const int defaultUserBubbleArgb = 0xFF57388B;
@@ -37,7 +33,6 @@ class LunaColors {
   static const Color userBubbleBorder = Color(0x18FFFFFF);
   static const Color aiBubbleBorder = Color(0x26E2EBFF);
 
-  // The WCAG contrast ratios for black and white cross at this luminance.
   static bool isLight(Color fill) => fill.computeLuminance() >= 0.17913;
 
   static Color onFill(Color fill) => isLight(fill) ? pureBlack : pureWhite;
@@ -110,8 +105,6 @@ enum LunaGlassTone {
   final double shaderValue;
 }
 
-/// Single source of truth for the resolved theme derived from [AppearanceConfigDto],
-/// platform brightness, and Android 12+ system Monet seed.
 @immutable
 class LunaResolvedTheme {
   const LunaResolvedTheme({
@@ -156,7 +149,6 @@ class LunaResolvedTheme {
 
   double get messageScale =>
       messageFontSize / lunaDefaultAppearance.messageFontSize;
-  // Let padding and corners grow more slowly than the type on narrow screens.
   double get bubbleScale => (1 + messageScale) / 2;
   EdgeInsets get messagePadding =>
       const EdgeInsets.symmetric(horizontal: 16, vertical: 11) * bubbleScale;
@@ -252,7 +244,6 @@ typedef _ResolvedCacheKey = (
   bool,
 );
 
-/// Lightweight LRU-cached theme resolver bridging `prism_ui` and Material 3.
 class LunaThemeResolver {
   const LunaThemeResolver._();
 
@@ -433,7 +424,6 @@ class LunaThemeResolver {
       return cachedResolved;
     }
 
-    // Apply the accent after palette generation so surfaces keep their tint.
     final prism.ColorScheme accented = accent == scheme.primary
         ? scheme
         : scheme.copyWith(
@@ -532,7 +522,6 @@ class LunaThemeResolver {
     );
   }
 
-  /// Resolves a preview [prism.ColorScheme] without touching app state.
   static prism.ColorScheme previewScheme({
     required Color seedColor,
     required Brightness brightness,
@@ -572,9 +561,6 @@ class LunaThemeScope extends InheritedWidget {
       resolved != oldWidget.resolved;
 }
 
-/// Mounts `prism_ui` theme, measure, view, surface, and cross-fade scopes under
-/// a [MaterialApp] so existing Material screens and `prism_ui` components share
-/// one dynamic palette and smooth zero-flicker transitions.
 class LunaPrismHost extends StatelessWidget {
   const LunaPrismHost({
     super.key,
@@ -619,10 +605,6 @@ class LunaPrismHost extends StatelessWidget {
   }
 }
 
-/// Unified single-layer cross-fade matching `prism_ui`'s [prism.ThemeCrossFade]
-/// (`kThemeAnimationDuration`, premultiplied `dstOut` + `plus`) for both
-/// `prism.ThemeData` and `standard` ↔ `liquid_glass` changes, while guarding
-/// against zero-sized layers during cold-start viewport initialization.
 class LunaThemeCrossFade extends StatefulWidget {
   const LunaThemeCrossFade({
     super.key,
@@ -830,8 +812,6 @@ class LunaBackdropStyle extends InheritedWidget {
 
   final Color? solidColor;
 
-  /// Opted-in surfaces use adaptive foregrounds. Existing fixed-light content
-  /// needs a dark glass tint when displayed over a light canvas.
   final bool adaptiveGlass;
   final bool lightWallpaper;
 

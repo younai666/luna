@@ -20,10 +20,6 @@ import 'package:luna/widgets/luna_group_avatar.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_surface.dart';
 
-/// Per-role and group proactive messages.
-///
-/// All per-role toggles and optional enhanced keepalive mode default to OFF
-/// to guarantee explicit user consent and zero surprise BYOK API spending.
 class ProactiveSettingsScreen extends StatefulWidget {
   const ProactiveSettingsScreen({super.key});
 

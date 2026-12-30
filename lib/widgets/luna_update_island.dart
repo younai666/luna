@@ -124,7 +124,6 @@ class _UpdateIslandState extends State<_UpdateIsland> {
       final bytes = await _partial.length();
       if (mounted && _busy && bytes != _bytes) setState(() => _bytes = bytes);
     } on FileSystemException {
-      // No partial file until transfer begins or after it is verified and renamed.
     }
   }
 

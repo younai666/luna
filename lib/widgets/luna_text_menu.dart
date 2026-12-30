@@ -38,8 +38,6 @@ Widget buildLunaTextMenu(
       ),
   ];
   if (actions.isEmpty) return const SizedBox.shrink();
-  // The root selection overlay does not inherit the field's backdrop or local
-  // chat Monet theme scope.
   final backdrop = editable.context
       .getInheritedWidgetOfExactType<LunaBackdropStyle>();
   final LunaResolvedTheme? scopedTheme = editable.context

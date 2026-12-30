@@ -1,7 +1,5 @@
 part of '../services/luna_group_chats.dart';
 
-/// Foreground-process delivery owned by LunaChatEngine through LunaGroupChats.
-/// Routes only report visibility and edits. SQLite remains the message authority.
 class _LunaGroupDispatch {
   _LunaGroupDispatch(this._chats);
 
@@ -79,7 +77,6 @@ class _LunaGroupDispatch {
           (previous?.writesInFlight ?? 0) > 0 || previous?.reconcile == true,
       interruptedMidWave: interruptedMidWave,
     );
-    // Invalidate before stopping typing or waking an awaited delivery timer.
     session.turn = turn;
     if (previous != null) {
       if (imminent.isNotEmpty) {
@@ -301,8 +298,6 @@ class _LunaGroupDispatch {
           if (speaker.wave == GroupReplyWave.later) {
             return running.isEmpty && identical(upcoming.first, speaker);
           }
-          // A peer can answer as soon as their own cue has landed, even
-          // while an unrelated first-wave role is generating a photo.
           final after = speaker.afterCardId;
           return !running.containsKey(after) &&
               !upcoming.any((slot) => slot.cardId == after);
@@ -347,7 +342,10 @@ class _LunaGroupDispatch {
       _encodedPhotoCache[key] = cached;
       return cached;
     }
-    final encoded = await LunaPhotoPicker.encodePhotoForVision(photo);
+    final encoded = await LunaPhotoPicker.encodePhotoForVision(
+      photo,
+      preferFile: true,
+    );
     if (encoded == null || _chats._disposed) return encoded;
     final size = encoded.encodedLength;
     if (size <= _encodedPhotoCacheBudget) {
@@ -391,8 +389,6 @@ class _LunaGroupDispatch {
       }
     }
 
-    // Retain short-window (recent 1–2 turns) and quoted photo multimodal vision
-    // so peers do not go blind immediately on the next follow-up turn.
     final history = _chats.messagesFor(turn.groupId);
     final quoteIds = {
       for (final message in turn.batch) ?message.replyToMessageId,
@@ -442,7 +438,6 @@ class _LunaGroupDispatch {
     }
     if (candidates.isEmpty) return const [];
 
-    // Encode cache misses concurrently while preserving exact candidate order.
     final encodedList = await Future.wait([
       for (final candidate in candidates) _encodePhotoCached(candidate.photo),
     ]);
@@ -458,6 +453,7 @@ class _LunaGroupDispatch {
         ChatImageInput(
           mimeType: encoded.mimeType,
           base64Data: encoded.base64Data,
+          filePath: encoded.filePath,
           isSticker: candidates[i].isSticker,
           sourceMessageId: candidates[i].sourceMessageId,
         ),
@@ -662,8 +658,6 @@ class _LunaGroupDispatch {
       final row = messages[index];
       final image = prepared.image;
       final isImageBubble = image != null && image.messageIndex == index;
-      // Let synthesis overlap the normal reading delay. An interrupted turn
-      // never writes a file unless the message itself is being committed.
       final voice =
           index == 0 &&
               prepared.voiceRequested == true &&
@@ -703,7 +697,6 @@ class _LunaGroupDispatch {
       }
       if (row.content.isEmpty && !row.recalled) {
         typing.stop();
-        // A standalone sticker has no typing indicator of its own.
         await _waitUntil(turn, deliverAt);
       } else {
         if (next != null &&
@@ -785,7 +778,12 @@ class _LunaGroupDispatch {
         requestId: request,
       ),
     );
-    if (!current(turn) || result == null) return null;
+    if (!current(turn) || result == null) {
+      if (result?.savedPath case final path? when path.isNotEmpty) {
+        unawaited(File(path).delete().then((_) {}, onError: (_) {}));
+      }
+      return null;
+    }
     if (!result.ok) {
       LunaDiagnostics.record(
         LunaEvent.imageFailed,
@@ -797,6 +795,7 @@ class _LunaGroupDispatch {
     }
     final saved = await LunaPhotoPicker.saveGeneratedMedia(
       base64Data: result.base64Data,
+      filePath: result.savedPath,
       mimeType: result.mimeType,
       isSpriteSheetForGif: result.isSpriteSheetForGif,
     );
@@ -854,12 +853,16 @@ class _LunaGroupDispatch {
           _ => null,
         };
     if (photo == null) return null;
-    final encoded = await LunaPhotoPicker.encodePhotoForVision(photo);
+    final encoded = await LunaPhotoPicker.encodePhotoForVision(
+      photo,
+      preferFile: true,
+    );
     return encoded == null
         ? null
         : ChatImageInput(
             mimeType: encoded.mimeType,
             base64Data: encoded.base64Data,
+            filePath: encoded.filePath,
           );
   }
 
@@ -1041,7 +1044,6 @@ class _LunaGroupDispatch {
       localPhotos: existing?.photos ?? photos,
       voice: existing?.voicePath ?? voice,
     );
-    // Multiple staggered reactions on the same bubble can return out of order.
     final reactions = existing?.groupReactions ?? const <String, String>{};
     _chats._publish(turn.groupId, row, [
       if (!next.isRecalled && reactions.isNotEmpty)

@@ -1,9 +1,5 @@
 part of '../luna_cute_controls.dart';
 
-/// Shared floating fullscreen page header with circular Liquid Glass back button,
-/// centered plump title that **fluidly morphs in-place into a refractive Liquid
-/// Glass capsule** when [showLunaToast] fires on this screen, optional right
-/// action, and an ultra-subtle status-bar fade (zero horizontal cut line).
 class LunaGlassPageHeader extends StatefulWidget {
   const LunaGlassPageHeader({
     super.key,
@@ -271,7 +267,6 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
           clipBehavior: Clip.none,
           children: <Widget>[
             // Keep top status-bar & header zone clean with a smooth fade so
-            // scrolling cards dissolve cleanly underneath the floating title.
             Positioned(
               left: 0.0,
               right: 0.0,
@@ -346,8 +341,6 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
                           ),
                         ),
                       ),
-                    // Center (or start-aligned tab) title that fluidly
-                    // liquid-morphs into a refractive Liquid Glass capsule.
                     Padding(
                       padding: widget.alignTitleStart && widget.onBack == null
                           ? EdgeInsets.only(
@@ -434,8 +427,6 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
                                           liveRegion: true,
                                           label: _toastMessage,
                                           excludeSemantics: true,
-                                          // The reveal clips one stable text
-                                          // layout instead of reflowing it.
                                           child: OverflowBox(
                                             minWidth: textLayoutW,
                                             maxWidth: textLayoutW,

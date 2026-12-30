@@ -142,9 +142,9 @@ fn photo_caption(message: &GroupMessageDto) -> Option<String> {
 }
 
 fn message_rfc3339(message: &GroupMessageDto) -> Option<String> {
-    let utc = chrono::DateTime::from_timestamp_millis(message.sent_at_ms)?;
-    let offset = chrono::FixedOffset::east_opt(message.local_offset_minutes * 60)?;
-    Some(utc.with_timezone(&offset).to_rfc3339())
+    let utc = crate::chat_time::MessageTime::from_timestamp_millis(message.sent_at_ms)?;
+    let offset = crate::chat_time::offset_east_seconds(message.local_offset_minutes * 60)?;
+    Some(utc.with_timezone(offset).to_rfc3339())
 }
 
 pub(super) fn body(message: &GroupMessageDto) -> String {
@@ -236,11 +236,10 @@ fn select_history(
             bytes <= max_bytes
         })
         .collect();
-    if bytes > max_bytes {
-        // The emergency cut is shared by every speaker, as is the archived boundary.
-        if let Some(start) = suffix.iter().rposition(|(row, _)| is_human(row)) {
-            suffix.truncate(start + 1);
-        }
+    if bytes > max_bytes
+        && let Some(start) = suffix.iter().rposition(|(row, _)| is_human(row))
+    {
+        suffix.truncate(start + 1);
     }
     suffix.reverse();
     suffix
@@ -285,11 +284,8 @@ fn history_turns(
 ) -> Vec<ChatTurnInput> {
     let mut turns: Vec<ChatTurnInput> = Vec::new();
     if rows.first().is_some_and(|(row, _)| row.sender_card_id.is_some()) {
-        // A quiet gap can begin with an AI wave. Keep the same opening across views.
         turns.push(synthetic_trigger_turn("群聊正在进行。"));
     }
-    // Anchor the first visible date and each date change. Never use today's
-    // date to abbreviate history: yesterday's wire prefix must survive midnight.
     let mut labeled_date = None;
     for (message, text) in rows {
         let own = message.sender_card_id.as_deref() == Some(card);
@@ -456,11 +452,10 @@ fn attach_group_photos(
                     if let Some(last) = turns.last_mut().filter(|t| t.role == "user") {
                         last.images.push(photo);
                     }
-                } else if !is_non_attachable {
-                    if let Some(bubbles) = turns[ti].bubbles.as_mut() {
+                } else if !is_non_attachable
+                    && let Some(bubbles) = turns[ti].bubbles.as_mut() {
                         bubbles[bi].images.push(photo);
                     }
-                }
                 continue;
             }
             if off_window_quote_id == Some(source_id) {
@@ -470,13 +465,10 @@ fn attach_group_photos(
                 continue;
             }
         }
-        // Legacy unattributed (or unmatched) photo attaches only to the last real
-        // non-synthetic `user`-role bubble, never onto "接续当前群聊。" / "群聊正在进行。".
-        if let Some((ti, bi)) = last_real_user_pos {
-            if let Some(bubbles) = turns[ti].bubbles.as_mut() {
+        if let Some((ti, bi)) = last_real_user_pos
+            && let Some(bubbles) = turns[ti].bubbles.as_mut() {
                 bubbles[bi].images.push(photo);
             }
-        }
     }
 }
 
@@ -502,8 +494,6 @@ where
     I: IntoIterator<Item = &'a GroupMessageDto>,
     I::IntoIter: DoubleEndedIterator,
 {
-    // Wire role "user" also represents the other characters. Search needs
-    // the real human author and cannot take permission from the wire history.
     let mut turns: Vec<_> = messages.into_iter().rev()
         .filter(|row| is_human(row))
         .skip_while(|row| row.message_id != user_message_id)
@@ -671,7 +661,9 @@ pub(super) fn format_with_proactive(
         "condition": current.condition,
         "live": state,
     });
-    status.as_object_mut().unwrap().retain(|_, value| !value.is_null());
+    if let Some(obj) = status.as_object_mut() {
+        obj.retain(|_, value| !value.is_null());
+    }
 
     let mut turn_ctx = json!({
         "intent": intent,
@@ -684,10 +676,11 @@ pub(super) fn format_with_proactive(
         "system_event": current.is_system_event,
         "quote_targets": quote_targets,
     });
-    // Only enabled options carry instructions. Keep explicit image denials below.
-    turn_ctx.as_object_mut().unwrap().retain(|_, value| {
-        !value.is_null() && value.as_bool() != Some(false) && !value.as_array().is_some_and(Vec::is_empty)
-    });
+    if let Some(obj) = turn_ctx.as_object_mut() {
+        obj.retain(|_, value| {
+            !value.is_null() && value.as_bool() != Some(false) && !value.as_array().is_some_and(Vec::is_empty)
+        });
+    }
     if current.recall_allowed {
         turn_ctx["recall_option"] =
             json!("本轮允许纯文字撤回改口一次：分三行写 原短句、[[RECALL:slip]]、改口。");
@@ -697,11 +690,10 @@ pub(super) fn format_with_proactive(
         turn_ctx["after_messages"] = json!(after_messages);
     }
     let canonical = normalize_turns(&turns);
-    if let Some(boundary) = detect_mixed_tail(&canonical) {
-        if let Ok(value) = serde_json::to_value(boundary) {
+    if let Some(boundary) = detect_mixed_tail(&canonical)
+        && let Ok(value) = serde_json::to_value(boundary) {
             turn_ctx["current_turn"] = value;
         }
-    }
     if !group.group.user_group_nickname.trim().is_empty() {
         turn_ctx["user_nickname"] = json!(group.effective_user_name);
     }
@@ -787,7 +779,7 @@ pub(super) fn format_with_proactive(
         ),
     };
     if let Some(prev) = prev_msg {
-        let delta = chrono::TimeDelta::milliseconds(current_at_ms.saturating_sub(prev.sent_at_ms));
+        let delta = crate::chat_time::SignedDuration::from_millis(current_at_ms.saturating_sub(prev.sent_at_ms));
         if delta >= crate::api::chat_completion::CHAT_SEPARATOR_GAP {
             let prev_clock = resolve_local_clock(prev.sent_at_ms, prev.local_offset_minutes);
             let curr_clock = resolve_local_clock(current_at_ms, current.local_offset_minutes);
@@ -796,7 +788,7 @@ pub(super) fn format_with_proactive(
                 "current_at": format!("{} {}", curr_clock.local_date, curr_clock.hhmm),
                 "elapsed": crate::api::chat_completion::format_elapsed(delta),
             });
-        } else if delta >= chrono::TimeDelta::minutes(5) {
+        } else if delta >= crate::chat_time::SignedDuration::from_mins(5) {
             status["time_gap"] = json!({"elapsed": crate::api::chat_completion::format_elapsed(delta)});
         }
     }
@@ -820,8 +812,8 @@ pub(super) fn format_with_proactive(
         .max();
     let my_last_spoke_ago = match my_last_spoke_ms {
         Some(ts) => {
-            let delta = chrono::TimeDelta::milliseconds(current.now.saturating_sub(ts));
-            if delta.num_minutes() == 0 {
+            let delta = crate::chat_time::SignedDuration::from_millis(current.now.saturating_sub(ts));
+            if delta.as_mins() == 0 {
                 "刚刚".to_owned()
             } else {
                 format!(
@@ -936,8 +928,6 @@ fn strip_quote_wrappers(raw: &str) -> &str {
     s
 }
 
-/// Strips a leaked inline reply prefix such as `[回复 某人: "..."]` or `【回复 某人：“...”】`
-/// from the start of a message, returning `(stripped_text, Some((who, excerpt)))`.
 pub(super) fn strip_inline_quote_prefix(text: &str) -> (String, Option<(String, String)>) {
     match inline_quote_prefix(text) {
         Some((tail, who, excerpt)) => (tail.to_owned(), Some((who.to_owned(), excerpt.to_owned()))),

@@ -109,9 +109,6 @@ struct DetachedJobInput {
     #[serde(default)]
     user_sent_at_ms: Option<i64>,
     #[serde(default)]
-    #[allow(dead_code)]
-    user_asked_for_gif: bool,
-    #[serde(default)]
     retained_start: u32,
     #[serde(default)]
     system_prompt_override: Option<String>,
@@ -256,7 +253,6 @@ fn detached_payload_reads_large_context_and_private_image_files() {
     images[0].file_path = Some(outside.to_string_lossy().into_owned());
     assert!(prepare_images(&root, job_id, images.iter_mut()).is_err());
 
-    // Structured bubble images also hydrate from private spool paths while keeping quote metadata.
     let bubble_json = serde_json::to_vec(&serde_json::json!({"messages": [{
         "role": "user",
         "bubbles": [{
@@ -373,7 +369,6 @@ fn recover_job(store: &Store, job_id: &str) -> Result<Option<DetachedJobExecutio
         detached_result(job_id, display_name_for_card(&card), card.avatar_path, payload)
     } else if legacy_result.starts_with('{') {
         let mut reply: DetachedJobResultJson = serde_json::from_str(&legacy_result).map_err(|e| e.to_string())?;
-        // Old receipts may outlive their consumed inbox rows.
         reply.delivery_timing.clear();
         reply
     } else {
@@ -397,8 +392,6 @@ pub(crate) async fn execute_detached_job(data_dir: &str, job_id: &str) -> Result
         let input: DetachedJobInput = read_job(root, job_id)?;
         register_job(&store, job_id, &input.meta)?;
         let request = input.meta.bound_request();
-        // Wrapping the full operation also cancels time spent queued behind a
-        // role's other work. The final SQLite commit shares this request lock.
         match request_tasks::run(request, execute_registered_job(&store, job_id, input, root, request)).await {
             Some(Ok(Some(reply))) => Ok(DetachedJobExecution::Reply(Box::new(reply))),
             Some(Err(error)) => Err(error),
@@ -437,12 +430,16 @@ fn prepare_images<'a>(
     let mut private_root = None;
     for image in images {
         if let Some(path) = image.file_path.take() {
-            if private_root.is_none() {
-                private_root = Some(root.join(JOBS_DIR).join(job_id).canonicalize()
-                    .map_err(|e| format!("无法读取任务图片目录：{e}"))?);
-            }
+            let root_dir = match private_root.as_ref() {
+                Some(dir) => dir,
+                None => {
+                    let dir = root.join(JOBS_DIR).join(job_id).canonicalize()
+                        .map_err(|e| format!("无法读取任务图片目录：{e}"))?;
+                    private_root.insert(dir)
+                }
+            };
             let canonical = fs::canonicalize(path).map_err(|e| format!("无法读取任务图片：{e}"))?;
-            if !canonical.starts_with(private_root.as_ref().unwrap()) || !canonical.is_file() {
+            if !canonical.starts_with(root_dir) || !canonical.is_file() {
                 return Err("任务图片不在私有任务目录内".into());
             }
             let file = fs::File::open(canonical).map_err(|e| format!("无法打开任务图片：{e}"))?;
@@ -457,7 +454,6 @@ fn prepare_images<'a>(
 async fn execute_registered_job(
     store: &Store, job_id: &str, mut input: DetachedJobInput, data_root: &Path, request: Option<u32>,
 ) -> Result<Option<DetachedJobResultJson>, String> {
-    // Old queued work may still carry a foreground-only continuation.
     if input.meta.kind == "short_followup" || input.interaction_context.short_followup.is_some() {
         return Ok(None);
     }
@@ -531,7 +527,6 @@ async fn execute_registered_job(
         return finish_detached_job(store, job_id, display_name, card.avatar_path, payload, request);
     }
 
-    // Default: `"chat_reply"`
     let mut interaction_ctx = input.interaction_context;
     if interaction_ctx.single_user_message_id.is_none() {
         interaction_ctx.single_user_message_id = input.user_message_id.clone();
@@ -687,12 +682,11 @@ fn structured_bubble(
 
 fn push_coalesced_bubble(turns: &mut Vec<ChatTurnInput>, is_user: bool, bubble: ChatBubbleInput) {
     let role = if is_user { "user" } else { "assistant" };
-    if let Some(prev) = turns.last_mut().filter(|t| t.role == role) {
-        if let Some(bubbles) = prev.bubbles.as_mut() {
+    if let Some(prev) = turns.last_mut().filter(|t| t.role == role)
+        && let Some(bubbles) = prev.bubbles.as_mut() {
             bubbles.push(bubble);
             return;
         }
-    }
     turns.push(ChatTurnInput {
         role: role.to_owned(),
         content: String::new(),
@@ -716,8 +710,6 @@ fn finish_detached_job(
     let status = if payload.ok { "completed" } else { "failed" };
     let result = store
         .write(request, |tx| {
-            // Store only a receipt. The inbox remains the source of the result
-            // payload and is also where GIF finalization updates its path.
             let updated = tx.execute(
                 "UPDATE detached_jobs SET status=?2,error_message=?3,result_json=?4,updated_at_ms=?5
                  WHERE job_id=?1 AND status='running'",
@@ -726,11 +718,10 @@ fn finish_detached_job(
             if updated == 1 { write_inbox_event(tx, &payload, &event_json)?; }
             Ok(updated == 1)
         });
-    if !matches!(result, Ok(true)) {
-        if let Some(path) = &payload.generated_image_path {
+    if !matches!(result, Ok(true))
+        && let Some(path) = &payload.generated_image_path {
             let _ = fs::remove_file(path);
         }
-    }
     match result {
         Ok(true) => Ok(Some(detached_result(job_id, display_name, avatar_path, payload))),
         Ok(false) => Ok(None),
@@ -1028,7 +1019,6 @@ async fn execute_quick_reply(
         user_sent_at_ms + reply_reading_ms(attention, trimmed_text.chars().count() as u32, 0),
     )?;
 
-    // Recompute next wake cleanly if proactive is enabled.
     let pstate = load_proactive_state(store, &card.id)?;
     let effective_wake = if pstate.enabled {
         let plan = load_daily_plan(store, &card.id, done_ms, local_offset_minutes)?;

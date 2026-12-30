@@ -384,8 +384,6 @@ pub(super) fn sentences(text: &str) -> impl Iterator<Item = &str> {
         .filter(|part| !part.is_empty())
 }
 
-// Only explicit scene directions change the source of the following lines.
-// Talking about attending a rehearsal is an ordinary event.
 pub(super) fn scene_direction(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase().replace('’', "'");
     starts(&lower, &[
@@ -698,8 +696,6 @@ pub(super) fn commitment(text: &str) -> bool {
     )
 }
 
-// A shared word is a retrieval cue, not permission to borrow a detail from
-// the other speaker. Compare only terms actually present in the proposal.
 pub(super) fn borrows_detail(
     text: &str,
     evidence: &[&str],

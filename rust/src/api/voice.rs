@@ -1,5 +1,3 @@
-//! One configured origin serves clips and calls. No audio
-//! history, provider keys or raw upstream errors are retained here.
 use super::provider_config::{normalize_and_validate_endpoint, provider_http_client, ApiProtocol};
 use serde_json::{json, Value};
 use std::{
@@ -40,12 +38,11 @@ pub(crate) fn choice(text: &str, enabled: bool) -> (bool, String) {
                     spoken = true;
                     break;
                 }
-                if let Some(after_open) = probe.strip_prefix("[[") {
-                    if let Some(close) = after_open.find("]]") {
+                if let Some(after_open) = probe.strip_prefix("[[")
+                    && let Some(close) = after_open.find("]]") {
                         probe = after_open[close + 2..].trim_start();
                         continue;
                     }
-                }
                 break;
             }
         }
@@ -54,7 +51,6 @@ pub(crate) fn choice(text: &str, enabled: bool) -> (bool, String) {
     (enabled && spoken, cleaned)
 }
 
-// A copied history label is not a request to synthesize speech.
 pub(crate) fn strip_history_prefix(mut line: &str) -> &str {
     loop {
         let start = line.trim_start();
@@ -118,7 +114,6 @@ impl Service {
             let base = ep.models_endpoint
                 .strip_suffix("/models")
                 .ok_or("语音地址无效")?;
-            // A pasted speech or transcription URL shares its prefix with the other routes.
             base.strip_suffix("/audio/speech")
                 .or_else(|| base.strip_suffix("/audio/transcriptions"))
                 .unwrap_or(base).to_owned()
@@ -371,8 +366,6 @@ fn synthesis_request(
 fn decode_speech(p: Provider, raw: Vec<u8>) -> Result<Vec<u8>, String> {
     let bytes = match p {
         Provider::Ali | Provider::Volcano => return frames(&raw, p == Provider::Ali),
-        // A streamed WAV may have unknown chunk sizes. Android's extractor needs a
-        // finalized file, so build its RIFF header after receiving all PCM frames.
         Provider::DeepSeek | Provider::Eleven | Provider::Breeze => {
             if raw.starts_with(b"RIFF") || (matches!(raw.trim_ascii_start().first(), Some(b'{' | b'['))
                 && serde_json::from_slice::<Value>(&raw).is_ok()) {
@@ -404,14 +397,14 @@ fn finish_wav(mut bytes: Vec<u8>) -> Result<Vec<u8>, String> {
         return Err(BAD.into());
     }
     let size = (bytes.len() - 8) as u32;
-    let declared = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+    let declared = u32::from_le_bytes(bytes.get(4..8).and_then(|s| s.try_into().ok()).ok_or(BAD)?);
     if declared != 0 && declared != u32::MAX && declared != size {
         return Err(BAD.into());
     }
     let mut offset = 12;
     let mut frame = 0;
     while let Some(header) = bytes.get(offset..offset + 8) {
-        let len = u32::from_le_bytes(header[4..8].try_into().unwrap());
+        let len = u32::from_le_bytes(header.get(4..8).and_then(|s| s.try_into().ok()).ok_or(BAD)?);
         offset += 8;
         let remaining = bytes.len() - offset;
         if &header[..4] == b"data" {

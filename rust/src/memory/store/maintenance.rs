@@ -15,7 +15,6 @@ use super::{changed, touch, valid_day, Activity, DbResult, Memory, Store, ROW_FI
 
 const SYNC_SETTLE_MS: i64 = 1_400;
 const OBSERVE_TURNS: u32 = 5;
-// Bound an observer call, not the amount of live conversation the model sees.
 const ARCHIVE_BATCH_TURNS: u32 = 16;
 
 impl Store {
@@ -72,7 +71,6 @@ impl Store {
         let start = if archive {
             old.retained
         } else {
-            // Latest completed turns are context for pronouns and mutual confirmations.
             old.retained.max(old.observed.saturating_sub(12))
         };
         let previous = if archive {
@@ -81,7 +79,6 @@ impl Store {
             Vec::new()
         };
         let mut messages = block(&tx, conversation, start, end, cutoff)?;
-        // Quote IDs live in the durable chat rows, including messages indexed before v18.
         let data_dir = self.data_dir().parent().expect("Luna data directory");
         let user_ids: Vec<_> = messages
             .iter()
@@ -95,8 +92,6 @@ impl Store {
             messages.sort_by_key(|message| message.position);
         }
         let topics = {
-            // Give every newly observed user message some representation, including
-            // short corrections late in a long batch.
             let tokens: std::collections::BTreeSet<_> = messages
                 .iter()
                 .filter(|m| m.is_user && m.position >= old.observed)
@@ -289,11 +284,9 @@ impl Store {
                 return Ok(None);
             }
         }
-        // Corroborating details never qualify a pass on their own.
         if notes.iter().any(|n| n.pending) {
             add_related_days(&tx, card, &clock, &mut notes)?;
         }
-        // A prior impression must not smuggle dormant or out-of-window sources back in.
         let prior_supported = !sources.is_empty() && sources.iter().all(|id| {
             notes.iter().any(|note| note.id == *id && note.state(&clock).phase() == Phase::Active)
         });
@@ -337,8 +330,6 @@ impl Store {
                         params![plan.card,id,faded])?;
                 }
             } else {
-                // A no-change reply also acknowledges dormant sources omitted from
-                // the prompt. Otherwise every subsequent idle pass would pay again.
                 for id in &plan.faded_sources {
                     tx.execute("UPDATE portrait_sources SET faded_at_reflection=1 WHERE card_id=?1 AND note_id=?2",
                         params![plan.card,id])?;
@@ -357,8 +348,6 @@ impl Store {
 
 const PORTRAIT_LIMIT: usize = 24;
 
-// Use the same supersession rule as live recall. A resolved issue must not
-// become a permanent trait just because the earlier note was more salient.
 pub(in crate::memory) fn portrait_source() -> String {
     let current = crate::memory::continuity::current_state(&i64::MAX.to_string());
     format!("m.source_scope='dm' AND m.archived=0 AND m.retired=0 AND m.kind IN (0,1)
@@ -473,10 +462,8 @@ fn boundary(
         let target = u64::from(threshold) * 2 / 3;
         let (mut retained, mut boundary) = (0, None);
         while let Some(row) = rows.next()? {
-            retained += row.get::<_, u64>(2)?;
+            retained += u64::try_from(row.get::<_, i64>(2)?.max(0)).unwrap_or(0);
             if retained >= u64::from(threshold) {
-                // Never discard the most recent complete exchange, even when
-                // a single oversized turn accounts for the entire threshold.
                 return Ok(boundary.map(|tail| end.map_or(tail, |cap| cap.min(tail))));
             }
             if (retained <= target || boundary.is_none()) && row.get::<_, bool>(1)? {
@@ -632,7 +619,6 @@ fn persist(
             is_private |= private;
         } else {
             // Keep the user's protected value in force. The alternative is visible
-            // only in the vault, never to recall or to a group before confirmation.
             review = conn.query_row("SELECT EXISTS(SELECT 1 FROM memories WHERE card_id=?1 AND note_id=?2
                 AND kind=0 AND subject=?3 AND topic=?4 AND source_at_ms<?5 AND source_scope='dm'
                 AND retired=0 AND archived=0 AND (pinned=1 OR origin=1 OR EXISTS(

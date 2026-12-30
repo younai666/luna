@@ -1,4 +1,3 @@
-//! Build the private, per-turn tail once. Cached persona and history never change here.
 use super::{
     ai_reply_quote, directives, ChatInteractionContextDto, ChatTurnInput, DialogueContext,
 };

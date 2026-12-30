@@ -12,21 +12,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
-/**
- * Direct JNI bridge into `librust_lib_luna.so` for headless background execution
- * (detached chat replies, image generation, proactive ticks, RemoteInput quick replies,
- * and boot schedule recovery) without starting a Flutter engine.
- */
 internal object LunaNativeBridge {
     private const val TAG = "LunaNativeBridge"
     private val libraryLoaded = AtomicBoolean(false)
     private val dispatcherIndex = AtomicInteger(0)
 
-    /**
-     * Thread-safe bounded concurrency executor for background Rust invocations.
-     * Limits parallel wakes (e.g. same-second multi-role alarms) to 3 workers while
-     * allowing independent roles to progress concurrently.
-     */
     val boundedDispatcher: ExecutorService = Executors.newFixedThreadPool(3) { runnable ->
         Thread(runnable, "luna-native-${dispatcherIndex.incrementAndGet()}").apply {
             isDaemon = true
@@ -58,7 +48,6 @@ internal object LunaNativeBridge {
         localOffsetMinutes: Int
     ): ByteArray
 
-    // A null vault is a local planning request, never a provider call.
     fun dream(context: Context, cardId: String, execute: Boolean): JSONObject {
         ensureLoaded()
         val text = if (execute) LunaVaultAccess.loadVaultPayloadJsonBytes(context, "text") else null

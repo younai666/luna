@@ -5,7 +5,6 @@ import android.os.PowerManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 
-/** Executes the persisted job or joins the service that already owns it. */
 internal class LunaDetachedTaskWorker(appContext: Context, params: WorkerParameters) :
     Worker(appContext, params) {
     companion object {
@@ -36,7 +35,6 @@ internal class LunaDetachedTaskWorker(appContext: Context, params: WorkerParamet
         }
     }
 
-    // WorkManager may restore requests created by an older installed version.
     private fun legacyPayload(): ByteArray? {
         inputData.getString("job_json")?.let { return it.toByteArray() }
         if (inputData.getString("mode") != "quick_reply") return null

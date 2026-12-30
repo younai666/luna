@@ -118,7 +118,6 @@ fn short_news_anchors_only_match_whole_words_and_specific_titles_rank_first() {
 fn exponential_circuit_breaker_handles_hard_walls_soft_errors_and_recovery() {
     let t0 = Instant::now();
 
-    // Hard wall (CAPTCHA/403/429) benches immediately on strike 1!
     mark_engine_outcome(SearchEngine::So360Html, Err(FailureKind::HardWall), t0);
     assert!(!is_engine_ready(
         SearchEngine::So360Html,
@@ -129,7 +128,6 @@ fn exponential_circuit_breaker_handles_hard_walls_soft_errors_and_recovery() {
         t0 + Duration::from_secs(BASE_COOLDOWN_SECS + 1)
     ));
 
-    // A second failure within the next recovery cycle doubles cooldown.
     let t1 = t0 + Duration::from_secs(BASE_COOLDOWN_SECS + 2);
     mark_engine_outcome(SearchEngine::So360Html, Err(FailureKind::HardWall), t1);
     assert!(!is_engine_ready(
@@ -141,7 +139,6 @@ fn exponential_circuit_breaker_handles_hard_walls_soft_errors_and_recovery() {
         t1 + Duration::from_secs(BASE_COOLDOWN_SECS * 2 + 1)
     ));
 
-    // Soft error tolerates 1 blip, benches on 2nd consecutive failure, resets on success.
     mark_engine_outcome(SearchEngine::YahooJpHtml, Err(FailureKind::SoftError), t0);
     assert!(is_engine_ready(SearchEngine::YahooJpHtml, t0));
     mark_engine_outcome(SearchEngine::YahooJpHtml, Err(FailureKind::SoftError), t0);
@@ -166,7 +163,6 @@ fn rrf_fusion_ranks_consensus_and_direct_claimants_while_deduping_and_absorbing_
         ],
         5,
     );
-    // Direct claimant leads #1; duplicate Rust URL fused into #2 with richer snippet & date absorbed!
     assert_eq!(fused.len(), 2);
     assert_eq!(fused[0].source, "open_meteo");
     assert_eq!(fused[1].title, "Rust 2026 Release Notes");
@@ -507,7 +503,7 @@ async fn wave_deadline_returns_available_evidence_and_cancels_stalls() {
 
 #[test]
 fn ranking_promotes_recent_primary_sources_and_suppresses_link_farms() {
-    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+    let today = jiff::civil::date(2026, 12, 8);
     let query = unscoped("Rust latest release");
     let evidence = |title, url, date: Option<&str>| {
         WebSearchHit {
@@ -561,7 +557,7 @@ fn ranking_promotes_recent_primary_sources_and_suppresses_link_farms() {
 
 #[test]
 fn gating_requires_independent_publishers_with_relevant_informative_content() {
-    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+    let today = jiff::civil::date(2026, 12, 8);
     let query = SearchQuery {
         exact_subject: Some("八股鱼".into()),
         ..unscoped("八股鱼 网络梗 来源")

@@ -13,7 +13,6 @@ CREATE TABLE proactive_group_state (
     local_offset_minutes INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 
--- One short, resumable wave per group. Group messages remain the history of record.
 CREATE TABLE proactive_group_waves (
     group_id TEXT NOT NULL PRIMARY KEY REFERENCES proactive_group_state(group_id) ON DELETE CASCADE,
     wave_id TEXT NOT NULL UNIQUE,

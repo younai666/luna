@@ -156,7 +156,6 @@ pub struct MemoryHistorySyncDto {
     pub expected_history_version: i64,
     pub reset: bool,
     pub messages: Vec<MemoryHistoryMessageDto>,
-    /// Local minutes for an already indexed prefix, starting at expected_timed_count.
     pub expected_timed_count: u32,
     pub local_minutes: Vec<Option<u32>>,
 }
@@ -631,7 +630,7 @@ pub(crate) fn detail(
         .unwrap_or_default();
     let mut audience = Vec::new();
     if projection.is_some() && evidence.is_some() {
-        let mut q=db.prepare("SELECT g.group_id,g.name,p.note_id IS NOT NULL FROM chat_groups g
+        let mut q=db.prepare_cached("SELECT g.group_id,g.name,p.note_id IS NOT NULL FROM chat_groups g
                 JOIN chat_group_members a USING(group_id) LEFT JOIN note_sharing p ON p.group_id=g.group_id
                 AND p.card_id=a.card_id AND p.note_id=?2 WHERE a.card_id=?1 AND g.deleted=0 ORDER BY g.name")?;
         audience = q
@@ -832,7 +831,6 @@ mod tests {
         let (ts_after_grant, rev_after_grant): (i64, i64) = store
             .write_with(|tx| {
                 share(tx, "c1", "n1", "喜欢喝茶", &["g1".to_owned()])?;
-                // Idempotent duplicate group IDs must not fail on PK conflict.
                 share(tx, "c1", "n1", "喜欢喝茶", &["g1".to_owned(), "g1".to_owned()])?;
                 Ok(tx.query_row(
                     "SELECT updated_at_ms, revision FROM role_memory WHERE card_id='c1'",

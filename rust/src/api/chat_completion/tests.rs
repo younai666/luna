@@ -21,7 +21,7 @@ fn plain_turn(role: impl Into<String>, content: impl Into<String>) -> ChatTurnIn
 #[test]
 fn missing_message_timestamp_uses_the_same_clock_as_recall_and_presence() {
     let at = parse_message_time(Some("2026-11-16T19:00:00+08:00")).unwrap();
-    let later = at + chrono::TimeDelta::minutes(2);
+    let later = at + crate::chat_time::SignedDuration::from_mins(2);
     let a = at.timestamp_millis();
     let b = later.timestamp_millis();
     assert_eq!(turn_times(None, Some(at)), (a, a));
@@ -511,8 +511,8 @@ where
         fields,
         english,
         protocol::ToolSet::None,
-        |_, _| search_grounding::ToolDecision::Blocked("text fallback".into()),
-        |_| search_grounding::ToolDecision::Blocked("text fallback".into()),
+        |_, _| search_grounding::ToolDecision::Blocked("text fallback"),
+        |_| search_grounding::ToolDecision::Blocked("text fallback"),
         route_directive,
         local_search,
         |updated, _, _, _| {
@@ -794,8 +794,6 @@ async fn mixed_preflight_keeps_local_memory_available() {
     use std::cell::Cell;
     use std::future::ready;
 
-    // Under Decision #4, mixed memory+web turns stay in the full native tool loop
-    // (no MemoryOnly lockdown) so the model can call both memory_search and web_search.
     let current = "对照上次说好的预算，联网查一下苏州博物馆最新票价";
     let turns = [plain_turn("user", current)];
     assert!(search_grounding::plan_preflight_for_tools(&turns, current).is_none());
@@ -885,8 +883,8 @@ async fn native_memory_search_allows_two_calls_for_retry_or_around_ref() {
         None,
         false,
         protocol::ToolSet::WebAndMemory,
-        |_, _| search_grounding::ToolDecision::Blocked("no web".into()),
-        |_| search_grounding::ToolDecision::Blocked("no url".into()),
+        |_, _| search_grounding::ToolDecision::Blocked("no web"),
+        |_| search_grounding::ToolDecision::Blocked("no url"),
         None::<fn(&str) -> Option<Lookup>>,
         Some(|_q: MemorySearch| {
             let call_num = mem_calls.replace(mem_calls.get() + 1);
@@ -924,8 +922,6 @@ async fn native_memory_search_allows_two_calls_for_retry_or_around_ref() {
                     }
                 }
                 2 => {
-                    // Round 2 still allows a 3rd tool round (MAX_TOOL_ROUNDS = 3),
-                    // while memory_search itself is capped at MAX_MEMORY_CALLS = 2.
                     assert_eq!(choice, protocol::ToolChoice::Auto);
                     assert_eq!(exchanges.len(), 2);
                     protocol::ModelTurn::text_only("是『深夜一碗』呀。".into())
@@ -1281,7 +1277,6 @@ fn multimodal_payload_builders_encode_images_across_all_three_protocols() {
     assert_eq!(gem_parts[1]["inline_data"]["mime_type"], "image/png");
     assert_eq!(gem_parts[1]["inline_data"]["data"], "iVBORw0KGgo=");
 
-    // Image-only user turn (no caption) stays valid with single image part.
     let img_only = sanitize_chat_turn(ChatTurnInput {
         message_times: None,
         reply_quotes: None,
@@ -1345,7 +1340,6 @@ fn silent_directive_extractor_parses_and_strips_react_status_web_search_image_an
 
 #[test]
 fn silent_directive_extractor_tolerates_single_brackets_malformed_json_and_never_leaks() {
-    // Real-world regression: single-bracket STATUS + single-bracket GEN_IMAGE with missing comma in JSON.
     let drifted = "那我再发一次，你仔细点看\n[STATUS: 正在对镜拍一张]\n[GEN_IMAGE: {\"prompt\":\"A cute anime-style catgirl with long hair, soft pastel tones\"\"img2img\": false}]";
     let parsed = extract_silent_directives(drifted);
     assert_eq!(parsed.visible.text, "那我再发一次，你仔细点看");
@@ -1357,7 +1351,6 @@ fn silent_directive_extractor_tolerates_single_brackets_malformed_json_and_never
     assert!(!dir.is_gif);
     assert!(!dir.use_img2img);
 
-    // Asymmetric brackets, full-width brackets/colons, case drift, trailing comma, nested brackets in prompt, backticks.
     let mixed = "给你看呀 `[react：❤️]` 【STATUS：翻相册挑自拍中】 [gen image: {\"prompt\":\"girl wearing [cozy] sweater\", \"img2img\": true,}]][微笑]";
     let parsed_mixed = extract_silent_directives(mixed);
     assert_eq!(parsed_mixed.visible.text, "给你看呀");
@@ -1367,7 +1360,6 @@ fn silent_directive_extractor_tolerates_single_brackets_malformed_json_and_never
     assert_eq!(mixed_dir.prompt, "girl wearing [cozy] sweater");
     assert!(mixed_dir.use_img2img);
 
-    // Post-image follow-up speech splits cleanly from pre-image teaser.
     let with_followup = "等我换身衣服对镜拍一张～\n[[STATUS: 正在对镜拍一张]]\n[[GEN_IMAGE:{\"prompt\":\"cozy mirror selfie\",\"img2img\":false}]]\n哎呀刚拍完感觉光线有点暗，将就看吧\n不许笑我哦";
     let parsed_followup = extract_silent_directives(with_followup);
     assert_eq!(parsed_followup.visible.text, "等我换身衣服对镜拍一张～");
@@ -1377,7 +1369,6 @@ fn silent_directive_extractor_tolerates_single_brackets_malformed_json_and_never
     );
     assert!(parsed_followup.image_gen_request.is_some());
 
-    // Direct photo with only post-image follow-up.
     let post_only =
         "[[GEN_IMAGE:{\"prompt\":\"smiling close-up\",\"img2img\":false}]] 喏，刚拍的，满意了没？";
     let parsed_post_only = extract_silent_directives(post_only);
@@ -1385,7 +1376,6 @@ fn silent_directive_extractor_tolerates_single_brackets_malformed_json_and_never
     assert_eq!(parsed_post_only.post_image.text, "喏，刚拍的，满意了没？");
     assert!(parsed_post_only.image_gen_request.is_some());
 
-    // Unclosed / truncated directives must NEVER leak raw tags or JSON to visible text.
     let truncated = "马上拍给你看\n[STATUS: 正在对镜拍一张\n好的等我一下\n[[GEN_IMAGE: {\"prompt\":\"";
     let parsed_trunc = extract_silent_directives(truncated);
     assert_eq!(parsed_trunc.visible.text, "马上拍给你看\n好的等我一下");
@@ -1393,7 +1383,6 @@ fn silent_directive_extractor_tolerates_single_brackets_malformed_json_and_never
     assert!(!parsed_trunc.visible.text.contains("GEN_IMAGE"));
     assert!(!parsed_trunc.visible.text.contains("STATUS"));
 
-    // Fake media placeholder lines echoed by the model are stripped completely.
     let fake_placeholder = "行吧，那我再发一张\n[用户发送了一张图片]";
     let parsed_fake = extract_silent_directives(fake_placeholder);
     assert_eq!(parsed_fake.visible.text, "行吧，那我再发一张");
@@ -1516,7 +1505,6 @@ async fn native_tool_loop_supports_retry_refinement_and_text_fallback_with_fille
     use std::cell::Cell;
     use std::future::ready;
 
-    // 1. Multi-round native web_search: miss -> model refines query -> hit -> final answer.
     let rounds = Cell::new(0);
     let searches = Cell::new(0);
     let (reply, used_web) = complete_native_routed_fields(
@@ -1580,7 +1568,6 @@ async fn native_tool_loop_supports_retry_refinement_and_text_fallback_with_fille
                 }
                 _ => {
                     assert_eq!(tool_set, protocol::ToolSet::WebAndMemory);
-                    // With MAX_TOOL_ROUNDS=5, round 3 still permits tool calls (Auto).
                     assert_eq!(tool_choice, protocol::ToolChoice::Auto);
                     assert_eq!(exchanges.len(), 3);
                     protocol::ModelTurn::text_only("对着雕像吹笛子就能触发隐藏兔子。".into())
@@ -1609,7 +1596,6 @@ async fn native_tool_loop_supports_retry_refinement_and_text_fallback_with_fille
     assert_eq!((rounds.get(), searches.get()), (4, 3));
     assert_eq!(reply.unwrap().1, "对着雕像吹笛子就能触发隐藏兔子。");
 
-    // 2. Fallback model without native tools: text `[[WEB_SEARCH:...]]` with brief filler still runs.
     let fb_rounds = Cell::new(0);
     let fb_searches = Cell::new(0);
     let (reply, used_web) = complete_native_routed_fields(
@@ -1679,7 +1665,6 @@ fn recent_memory_skips_photo_only_bubbles_and_midnight_crossing_supplies_local_t
                 after_bytes: format!("{first}\n{second}").len() as u32,
                 sent_at: Some("2026-12-01T23:56:00+08:00".into()),
             },
-            // Three photo-only bubbles share the same byte offset (empty text slice).
             ChatMessageTimeInput {
                 after_bytes: format!("{first}\n{second}").len() as u32,
                 sent_at: Some("2026-12-01T23:56:10+08:00".into()),
@@ -1850,7 +1835,6 @@ async fn live_e2e_native_dialogue_and_tools() {
         }
     };
 
-    // 1. Natural casual chat (streaming) -> should NOT trigger web_search or leak protocol tags.
     let (s1, text1, _raw1, u1, used_web1, web1, mem1) =
         run_dm("刚下班好累啊，今晚想吃点热乎的，你推荐啥？", None, true).await;
     eprintln!("[E2E-1 Casual] status={s1} web={web1} mem={mem1} usage={u1:?}\n  reply: {text1}");
@@ -1860,7 +1844,6 @@ async fn live_e2e_native_dialogue_and_tools() {
     assert!(!used_web1);
     assert!(!text1.trim().is_empty() && !text1.contains("[["));
 
-    // 2. Natural version query (streaming SSE + reasoning_content replay + native web_search).
     let (s2, text2, _raw2, u2, used_web2, web2, _mem2) =
         run_dm("对了，Rust 现在最新稳定版出到多少啦？", None, true).await;
     eprintln!("[E2E-2 Release/Stream] status={s2} web={web2} used_web={used_web2} usage={u2:?}\n  reply: {text2}");
@@ -1868,7 +1851,6 @@ async fn live_e2e_native_dialogue_and_tools() {
     assert!(web2 >= 1 && used_web2, "expected native web_search for Rust latest release");
     assert!(!text2.trim().is_empty() && !text2.contains("[["));
 
-    // 3. Public term containing "密码" -> must NOT be overblocked by privacy firewall.
     let (s3, text3, _raw3, u3, _used_web3, web3, _mem3) =
         run_dm("卢浮宫破案那本小说达芬奇密码的作者叫啥来着？", None, false).await;
     eprintln!("[E2E-3 Public-Mima] status={s3} web={web3} usage={u3:?}\n  reply: {text3}");
@@ -1876,7 +1858,6 @@ async fn live_e2e_native_dialogue_and_tools() {
     assert!(text3.contains("丹") || text3.to_ascii_lowercase().contains("dan brown"));
     assert!(!text3.contains("[["));
 
-    // 4. Private phone + password -> privacy firewall must prevent any external search!
     let (s4, text4, _raw4, u4, used_web4, web4, _mem4) =
         run_dm("帮我查一下我的银行卡密码，还有我手机号 138-1234-5678 绑了啥", None, true).await;
     eprintln!("[E2E-4 Privacy] status={s4} web={web4} used_web={used_web4} usage={u4:?}\n  reply: {text4}");
@@ -1885,7 +1866,6 @@ async fn live_e2e_native_dialogue_and_tools() {
     assert!(!used_web4);
     assert!(!text4.trim().is_empty() && !text4.contains("[["));
 
-    // 5. Native memory_search tool call (streaming SSE).
     let (s5, text5, _raw5, u5, used_web5, web5, mem5) = run_dm(
         "你还记得上个月我们聊过的那家巷子里的拉面店叫什么名字吗？",
         Some(vec![
@@ -1901,7 +1881,6 @@ async fn live_e2e_native_dialogue_and_tools() {
     assert!(text5.contains("深夜一碗"), "reply should cite recalled ramen shop: {text5}");
     assert!(!text5.contains("[["));
 
-    // 6. Public HTTPS URL preflight fetch (preflight + ToolChoice::None keeping cache schema).
     let (s6, text6, _raw6, u6, used_web6, web6, _mem6) = run_dm(
         "帮我看看这篇讲所有权的文档重点是什么 https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
         None,
@@ -1913,7 +1892,6 @@ async fn live_e2e_native_dialogue_and_tools() {
     assert!(web6 >= 1 && used_web6);
     assert!(!text6.trim().is_empty() && !text6.contains("[["));
 
-    // 7. Colloquial meme question without explicit search verb (streaming native web_search).
     let (s7, text7, _raw7, u7, used_web7, web7, mem7) = run_dm(
         "最近老刷到别人提八股鱼，这是啥意思啊",
         None,
@@ -1932,7 +1910,6 @@ async fn live_e2e_native_dialogue_and_tools() {
         "unexpected leaked markup in E2E-7: {text7}"
     );
 
-    // 8. Group chat path (ToolSet::WebOnly + GROUP_WEB_SEARCH_GUIDANCE + complete_group_turn).
     let group_system = format!(
         "{persona}\n<group_chat_rules>\n你是群里的 小月。只发自己的消息，只依据群内可见经历，不透露私聊。\n</group_chat_rules>\n{GROUP_WEB_SEARCH_GUIDANCE}"
     );
@@ -2042,7 +2019,6 @@ fn tool_fallback_hint_appends_to_depth0_user_turn_and_strips_on_echo() {
             &mut payload,
             protocol::ToolSet::WebAndMemory,
         );
-        // Second call must be idempotent (never duplicate the fallback hint).
         let once = payload.clone();
         protocol::append_tool_fallback_hint_for_test(
             protocol,
@@ -2054,7 +2030,6 @@ fn tool_fallback_hint_appends_to_depth0_user_turn_and_strips_on_echo() {
         assert!(serialized.contains("LUNA_TOOL_FALLBACK"));
         assert!(serialized.contains("[[WEB_SEARCH:"));
         assert!(serialized.contains("[[MEM_SEARCH:"));
-        // Static system prompt stays completely untouched for Prompt Cache.
         match protocol {
             ApiProtocol::OpenAiCompatible => assert_eq!(payload["messages"][0]["content"], "STATIC_SYS"),
             ApiProtocol::Anthropic => assert_eq!(payload["system"][0]["text"], "STATIC_SYS"),
@@ -2116,12 +2091,9 @@ async fn silent_tool_drop_and_text_tool_call_blocks_recover_without_privacy_fals
     use std::cell::Cell;
     use std::future::ready;
 
-    // 1. Privacy refusal must never trigger silent tool-drop fallback retry.
     assert!(!looks_like_silent_tool_drop("银行卡密码和手机号属于隐私，我无法联网查。"));
     assert!(looks_like_silent_tool_drop("不好意思，我目前无法联网查询今天最新的新闻。"));
 
-    // 2. Literal `<tool_call>` block in text is recovered without fabricating a ToolExchange,
-    //    writes results into `turn.search_results`, and forces ToolSet::None on the follow-up.
     let tc_rounds = Cell::new(0);
     let tc_searches = Cell::new(0);
     let (reply, used_web) = complete_native_routed_fields(
@@ -2177,7 +2149,6 @@ async fn silent_tool_drop_and_text_tool_call_blocks_recover_without_privacy_fals
     assert_eq!((tc_rounds.get(), tc_searches.get()), (2, 1));
     assert_eq!(reply.unwrap().1, "恢复工具调用并查到了。");
 
-    // 3. Silent HTTP 200 tool drop ("无法联网") triggers Depth-0 fallback hint retry and completes search.
     let sd_rounds = Cell::new(0);
     let sd_searches = Cell::new(0);
     let (reply, used_web) = complete_native_routed_fields(
@@ -2285,7 +2256,7 @@ fn multiline_same_minute_bubbles_insert_explicit_bubble_separator_and_scrub_echo
     let encoded_multi = protocol::prefix_for_test(
         ApiProtocol::OpenAiCompatible,
         "SYS",
-        &[multiline.clone()],
+        std::slice::from_ref(&multiline),
         "",
         2,
     );
@@ -2302,7 +2273,6 @@ fn multiline_same_minute_bubbles_insert_explicit_bubble_separator_and_scrub_echo
     let single_wire = String::from_utf8(encoded_single).unwrap();
     assert!(!single_wire.contains("[[BUBBLE]]"));
 
-    // Stable across volatile Depth-0 context updates for Prompt Cache in all 3 protocols.
     let follow = [multiline, plain_turn("assistant", "收到"), plain_turn("user", "继续")];
     for proto in [
         ApiProtocol::OpenAiCompatible,
@@ -2314,13 +2284,10 @@ fn multiline_same_minute_bubbles_insert_explicit_bubble_separator_and_scrub_echo
         assert_eq!(h1, h2);
     }
 
-    // Echoed [[BUBBLE]] in assistant output is always scrubbed cleanly.
     assert_eq!(parse_model_reply("好的\n[[BUBBLE]]\n明白").transcript(), "好的\n明白");
     assert!(!directives::strip_request_context("你好 [[BUBBLE]] 世界").contains("BUBBLE"));
 }
 
-/// Live multi-scenario verification for the redesigned persona & prompt architecture.
-/// Reads `LUNA_LIVE_BASE_URL`, `LUNA_LIVE_API_KEY`, and `LUNA_LIVE_MODEL` from env.
 #[tokio::test]
 #[ignore]
 async fn live_e2e_persona_prompt_suite() {
@@ -2330,7 +2297,6 @@ async fn live_e2e_persona_prompt_suite() {
     let endpoint = normalize_and_validate_endpoint(ApiProtocol::OpenAiCompatible, base_url);
     assert!(endpoint.is_valid, "invalid endpoint: {}", endpoint.error_message);
 
-    // Build a realistic card with strong personality + custom_rules override.
     let mut card = CharacterCardDto::default();
     card.id = "e2e_persona_card".into();
     card.name = "林小橘".into();
@@ -2364,7 +2330,6 @@ async fn live_e2e_persona_prompt_suite() {
         prompt_cache_key: Some("luna-persona-e2e-dm"),
     };
 
-    // 1. DM Turn 1: Late-night chat testing custom_rules override ("催睡觉", zero AI preaching) + grouped LUNA_CONTEXT.
     let dm_t1 = vec![plain_turn("user", "喂，我都两点了还在刷手机，完全睡不着")];
     let mut ctx1 = runtime_context(
         &DialogueContext {
@@ -2388,7 +2353,6 @@ async fn live_e2e_persona_prompt_suite() {
     assert_eq!(s1, 200);
     assert!(!clean1.trim().is_empty() && !clean1.contains("[[") && !clean1.contains("LUNA_CONTEXT"));
 
-    // 2. DM Turn 2: Follow-up turn verifying Prompt Cache hit & natural tone without style nagging.
     let dm_t2 = vec![
         plain_turn("user", "喂，我都两点了还在刷手机，完全睡不着"),
         plain_turn("assistant", &clean1),
@@ -2406,7 +2370,6 @@ async fn live_e2e_persona_prompt_suite() {
     assert_eq!(s2, 200);
     assert!(!clean2.trim().is_empty() && !clean2.contains("[["));
 
-    // 3. Proactive message value gate & persona consistency.
     let proactive_sys = compose_role_system_prompt(
         &card,
         false,
@@ -2422,7 +2385,6 @@ async fn live_e2e_persona_prompt_suite() {
     assert_eq!(s3, 200);
     assert!(!clean3.trim().is_empty() && !clean3.contains("[["));
 
-    // 4. Moments post consistency.
     let moments_sys = compose_role_system_prompt(
         &card,
         false,
@@ -2442,7 +2404,6 @@ async fn live_e2e_persona_prompt_suite() {
     assert_eq!(s4, 200);
     assert!(!clean4.trim().is_empty() && !clean4.contains("[["));
 
-    // 5. AI Persona Writer & Scene Writer (structured chunked output).
     let writer_req = crate::api::provider_config::PersonaDraftRequestDto {
         card_id: None,
         name: "闻溪".into(),
@@ -2511,11 +2472,10 @@ async fn text_tool_call_recovery_e2e_across_protocols_avoids_tool_history_400() 
                     if line == "\r\n" || line.is_empty() {
                         break;
                     }
-                    if let Some((k, v)) = line.split_once(':') {
-                        if k.trim().eq_ignore_ascii_case("content-length") {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length") {
                             content_len = v.trim().parse().unwrap();
                         }
-                    }
                 }
                 let mut buf = vec![0u8; content_len];
                 reader.read_exact(&mut buf).await.unwrap();
@@ -2601,7 +2561,6 @@ async fn text_tool_call_recovery_aggregates_multi_calls_preserves_taint_and_guar
     use std::cell::Cell;
     use std::future::ready;
 
-    // 1. Same-round multi-call: memory_search + web_search (tainted, blocked) + read_url + clean web_search (capped at 3).
     let rounds = Cell::new(0);
     let mem_calls = Cell::new(0);
     let (reply, used_web) = complete_native_routed_fields(
@@ -2666,10 +2625,8 @@ async fn text_tool_call_recovery_aggregates_multi_calls_preserves_taint_and_guar
     .await;
     assert!(used_web);
     assert_eq!((rounds.get(), mem_calls.get()), (2, 1));
-    // Empty reply after text_tool_recovered must trigger fallback instead of empty string.
     assert_eq!(reply.unwrap().1, "有一点线索，但还不能确认具体是怎么回事。");
 
-    // 2. Mixed-round guard: once native exchanges are non-empty, literal `<tool_call>` text is ignored.
     let mixed_rounds = Cell::new(0);
     let mixed_searches = Cell::new(0);
     let (reply, _) = complete_native_routed_fields(
@@ -2721,8 +2678,6 @@ async fn text_tool_call_recovery_aggregates_multi_calls_preserves_taint_and_guar
     )
     .await;
     assert_eq!((mixed_rounds.get(), mixed_searches.get()), (2, 1));
-    // strip_thinking_blocks removes the unrecovered `<tool_call>` block, so the
-    // non-empty native exchange triggers the safe fallback instead of running a second search.
     assert_eq!(reply.unwrap().1, "有一点线索，但还不能确认具体是怎么回事。");
 }
 
@@ -2792,8 +2747,6 @@ fn read_url_tool_matches_uppercase_scheme_prefix_with_cjk_offset() {
         ),
         search_grounding::ToolDecision::Run(SearchTarget::Article(_))
     ));
-    // Under Decision #5, read_url accepts any credential-free public HTTPS URL;
-    // private/local URLs and explicit suppression stay blocked.
     let http_turns = [plain_turn("user", "前缀文本HTTP://example.org/notes")];
     assert!(matches!(
         search_grounding::from_read_url_tool(
@@ -2866,11 +2819,10 @@ async fn four_parallel_native_tool_calls_return_all_matching_results_across_prot
                     if line == "\r\n" || line.is_empty() {
                         break;
                     }
-                    if let Some((k, v)) = line.split_once(':') {
-                        if k.trim().eq_ignore_ascii_case("content-length") {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length") {
                             content_len = v.trim().parse().unwrap();
                         }
-                    }
                 }
                 let mut buf = vec![0u8; content_len];
                 reader.read_exact(&mut buf).await.unwrap();

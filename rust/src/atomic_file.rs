@@ -33,7 +33,6 @@ pub(crate) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes a distinct sibling and syncs it before it can be renamed or used as a backup.
 pub(crate) fn write_unique(path: &Path, label: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)

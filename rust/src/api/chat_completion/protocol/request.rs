@@ -14,14 +14,13 @@ pub(super) fn anthropic_payload(model: &str, system: &str, mut turns: Vec<Value>
             turn["content"] = json!([{"type":"text","text":text}]);
         }
     }
-    if let Some(history_tail) = turns.len().checked_sub(2).map(|index| &mut turns[index]) {
-        if let Some(tail_block) = history_tail["content"]
+    if let Some(history_tail) = turns.len().checked_sub(2).map(|index| &mut turns[index])
+        && let Some(tail_block) = history_tail["content"]
             .as_array_mut()
             .and_then(|blocks| blocks.last_mut())
         {
             tail_block["cache_control"] = json!({"type":"ephemeral"});
         }
-    }
     let mut payload = json!({"model":model,"max_tokens":limit,"messages":turns});
     if !system.is_empty() {
         payload["system"] = json!([{"type":"text","text":system,"cache_control":{"type":"ephemeral"}}]);
@@ -37,7 +36,6 @@ pub(super) fn anthropic_chat_payload(
 ) -> Value {
     let mut payload = anthropic_payload(model, system, wire, ANTHROPIC_CHAT_TOKENS);
     if let Some(tail) = tail {
-        // Add the volatile tail after applying the normal history cache breakpoint.
         payload["messages"]
             .as_array_mut()
             .expect("messages array")
@@ -222,8 +220,6 @@ fn encode_text_turn(protocol: ApiProtocol, wire_role: &str, content: &str) -> Va
     }
 }
 
-/// Build provider turns from the canonical bubble IR without copying multi-MB base64
-/// payloads into `Value`. Historical turns NEVER inspect `is_current_turn`.
 #[cfg(test)]
 pub(in crate::api::chat_completion) fn build_provider_turns_borrowed<'a>(
     protocol: ApiProtocol,
@@ -293,8 +289,6 @@ pub(super) fn build_provider_window<'a>(
             encoded.push(json!({"role": role, key: parts}));
             continue;
         }
-        // Multi-bubble turn with images (or single bubble + fallback images):
-        // interleave [text, image, text, image], coalescing adjacent text-only bubbles.
         let needs_boundary = needs_bubble_boundary(turn);
         let mut parts: Vec<Value> = Vec::with_capacity(turn.total_image_count() + 2);
         let mut pending_text = String::new();
@@ -371,8 +365,6 @@ fn carry_group_quote_images<'a>(
     retained: &mut [CanonicalTurn<'a>],
     evicted: &'a [ChatTurnInput],
 ) {
-    // Group formatting puts photos on their original bubbles when possible.
-    // Once that bubble leaves the window, use the existing quoted-photo label.
     for photo in evicted
         .iter()
         .filter(|turn| turn.role == "user")
@@ -440,7 +432,6 @@ pub(in crate::api::chat_completion) fn serialize_payload(
 
 use serde::Serialize;
 
-/// Serializes a JSON object while lazily substituting one key's value without cloning.
 struct PatchedMap<'a, F, T> {
     value: &'a Value,
     target_key: &'static str,
@@ -475,12 +466,11 @@ where
         };
         let mut s = serializer.serialize_map(Some(map.len()))?;
         for (k, v) in map {
-            if k == self.target_key {
-                if let Some(patched) = (self.replacement)(v) {
+            if k == self.target_key
+                && let Some(patched) = (self.replacement)(v) {
                     s.serialize_entry(k, &patched)?;
                     continue;
                 }
-            }
             s.serialize_entry(k, v)?;
         }
         s.end()
@@ -588,8 +578,8 @@ fn append_tail_notes(
     local_time: Option<&str>,
     context: Option<&str>,
 ) {
-    if turns.last().is_some_and(|turn| turn.role == "user") {
-        if let Some(message) = encoded.last_mut() {
+    if turns.last().is_some_and(|turn| turn.role == "user")
+        && let Some(message) = encoded.last_mut() {
             for note in local_time
                 .map(local_time_note)
                 .as_deref()
@@ -625,7 +615,6 @@ fn append_tail_notes(
                 }
             }
         }
-    }
 }
 
 #[cfg(test)]

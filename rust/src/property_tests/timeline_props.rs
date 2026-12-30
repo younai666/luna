@@ -1,16 +1,3 @@
-//! Property tests for `living_timeline` and `living_timeline::group_routine`.
-//!
-//! Covers:
-//! - `INV-R12` `resolve_local_clock` range, offset clamping, HH:MM & weekday validity
-//! - `INV-R13` `normalize_slots` full-day `[0, 1440)` contiguity, strict ordering, idempotence
-//! - `INV-R14` `find_slot_index` totality for every minute `0..1440` after normalization
-//! - `INV-R15` `merge_slot_with_priority` lattice monotonicity (`ChatMutation > MemoryPlan > DailyPlan > StaticRoutine`)
-//! - `INV-R16` `parse_hhmm` exactness & `0..=1440` bounds
-//! - `INV-R17` `parse_slots_from_llm` normalization & panic freedom on arbitrary JSON/LLM output
-//! - `INV-R18` `ScheduleMutationCue::from_directive` field length/control-char bounds
-//! - `INV-R19` `group_wake_awake` negation precedence (waking/not-sleeping beats sleep label)
-//! - `INV-R20` `PlanSource` roundtrip (`from_str(as_str(s)) == s`) and total order
-//! - `INV-R21` `is_late_night` exact interval characterization
 
 use crate::living_timeline::{
     find_slot_index, group_wake_awake, is_late_night, merge_slot_with_priority, normalize_slots,
@@ -65,7 +52,6 @@ fn gen_slot(rng: &mut Rng) -> TimelineSlot {
     }
 }
 
-/// INV-R12: `resolve_local_clock` always returns valid minute `< 1440`, matching `HH:MM`, and clamps offsets.
 #[test]
 fn prop_resolve_local_clock_invariants() {
     check_property(
@@ -86,7 +72,6 @@ fn prop_resolve_local_clock_invariants() {
             if clock.is_weekend != weekend_label {
                 return fail(format!("weekend mismatch: label={}, flag={}", clock.weekday_label, clock.is_weekend));
             }
-            // Clamping: offsets beyond [-720, 840] must equal clamped boundary.
             let clamped = offset.clamp(-720, 840);
             if clamped != offset {
                 let c2 = resolve_local_clock(ts, clamped);
@@ -99,9 +84,6 @@ fn prop_resolve_local_clock_invariants() {
     );
 }
 
-/// INV-R13: `normalize_slots` yields contiguous, sorted, non-overlapping `[0, 1440)` and is idempotent.
-///
-/// Counterexample hunt: what if all slots have `end_minute == 0`? Check!
 #[test]
 fn prop_normalize_slots_contiguous_and_idempotent() {
     check_property(
@@ -116,7 +98,6 @@ fn prop_normalize_slots_contiguous_and_idempotent() {
             let mut norm = slots.clone();
             normalize_slots(&mut norm);
             if norm.is_empty() {
-                // If every input slot had end_minute == 0, normalize_slots may leave it empty!
                 let all_zero_end = slots.iter().all(|s| s.end_minute == 0);
                 if all_zero_end {
                     return Ok(());
@@ -152,7 +133,6 @@ fn prop_normalize_slots_contiguous_and_idempotent() {
     );
 }
 
-/// INV-R14: After normalizing any valid non-empty slot list, `find_slot_index` covers every minute 0..1440.
 #[test]
 fn prop_find_slot_index_total_on_normalized() {
     check(
@@ -182,7 +162,6 @@ fn prop_find_slot_index_total_on_normalized() {
     );
 }
 
-/// INV-R15: `merge_slot_with_priority` preserves the higher-priority source (`ChatMutation > MemoryPlan > DailyPlan > StaticRoutine`).
 #[test]
 fn prop_merge_slot_priority_monotonic() {
     check(
@@ -208,7 +187,6 @@ fn prop_merge_slot_priority_monotonic() {
     );
 }
 
-/// INV-R16: `parse_hhmm` accepts only valid `0..24:0..60` or `24:00`, returning `0..=1440`.
 #[test]
 fn prop_parse_hhmm_bounds_and_roundtrip() {
     check_property(
@@ -235,7 +213,6 @@ fn prop_parse_hhmm_bounds_and_roundtrip() {
     );
 }
 
-/// INV-R17: `parse_slots_from_llm` never panics and any returned plan strictly covers `[0, 1440)`.
 #[test]
 fn prop_parse_slots_from_llm_safe_and_normalized() {
     check(
@@ -280,7 +257,6 @@ fn prop_parse_slots_from_llm_safe_and_normalized() {
     );
 }
 
-/// INV-R18: `ScheduleMutationCue::from_directive` rejects empty, overlong (>64 chars), or control-char fields.
 #[test]
 fn prop_schedule_mutation_cue_validation() {
     let parts = ["家", "公司", "咖啡馆", "看书", "休息", "平静", "开心", "", "\n", "a\0b", "available", "busy", "normal", "low", "neutral", "excited"];
@@ -305,7 +281,6 @@ fn prop_schedule_mutation_cue_validation() {
     );
 }
 
-/// INV-R19: `group_wake_awake` always treats explicit waking/not-sleeping cues as awake even under a sleep label.
 #[test]
 fn prop_group_wake_awake_negation_precedence() {
     let wake_cues = [
@@ -343,7 +318,6 @@ fn prop_group_wake_awake_negation_precedence() {
     );
 }
 
-/// INV-R20: `PlanSource` serializes/parses cleanly and obeys strict total order.
 #[test]
 fn prop_plan_source_roundtrip_and_order() {
     assert!(PlanSource::StaticRoutine < PlanSource::DailyPlan);
@@ -363,7 +337,6 @@ fn prop_plan_source_roundtrip_and_order() {
     );
 }
 
-/// INV-R21: `is_late_night` matches exactly `[0, 300) U [1410, 1440)`.
 #[test]
 fn prop_is_late_night_exact() {
     check(
@@ -373,7 +346,7 @@ fn prop_is_late_night_exact() {
         |&m| {
             let m = m as u16;
             let got = is_late_night(m);
-            let expected = m < 5 * 60 || m >= 23 * 60 + 30;
+            let expected = !(5 * 60..23 * 60 + 30).contains(&m);
             if got != expected {
                 return fail(format!("is_late_night({m}) = {got}, expected {expected}"));
             }

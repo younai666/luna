@@ -8,8 +8,6 @@ typedef LunaComposerDraft = ({
   List<LunaMentionRange> mentions,
 });
 
-/// Debounces draft edits. A private send acknowledges its draft revision in
-/// the same SQLite transaction as its message.
 class LunaComposerDrafts {
   static const _delay = Duration(milliseconds: 350);
   static final _ownedLeaf = RegExp(r'^\d+_\d+\.[a-z0-9]{1,10}$');
@@ -105,7 +103,7 @@ class LunaComposerDrafts {
           ? value['quoteId'] as String
           : null;
       final photos = <LunaPickedPhoto>[];
-      if (value['photos'] case final List rows) {
+      if (value['photos'] case final List<Object?> rows) {
         for (final row in rows) {
           if (row case {'file': final String file, 'name': final String name}
               when _ownedLeaf.hasMatch(file)) {
@@ -137,7 +135,6 @@ class LunaComposerDrafts {
     final revision = row.revision.toInt();
     _revision = max(revision, _revision);
     if (revision <= (_sent[scope] ?? 0)) {
-      // The sent message can own these same files.
       _dirtyScopes.add(scope);
       return;
     }
@@ -272,8 +269,6 @@ class LunaComposerDrafts {
     return flush();
   }
 
-  /// Keep both draft scopes on disk until the merged history is committed.
-  /// After an interruption, restore selects the scopes in the durable history.
   Future<void> commitConversationMerge(
     LunaChatHistorySnapshot original,
     LunaChatMergeResult merged,
@@ -474,8 +469,6 @@ class LunaComposerDrafts {
     '$dir${Platform.pathSeparator}${LunaChatStorage._coreSubdir}${Platform.pathSeparator}composer_drafts.json',
   );
 
-  // The @ keeps this namespace distinct from sanitized conversation IDs.
-  // Accepted photos stay at the same path and are removed with their messages.
   static Directory _mediaDir(String dir) => Directory(
     '$dir${Platform.pathSeparator}${LunaChatStorage._mediaSubdir}${Platform.pathSeparator}@composer',
   );

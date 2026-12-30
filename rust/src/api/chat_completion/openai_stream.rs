@@ -106,9 +106,7 @@ fn merge_stream_token(acc: &mut String, piece: &str) {
     if acc.is_empty() {
         acc.push_str(piece);
     } else if acc == piece {
-        // Relay repeated the full id/name across chunks.
     } else if piece.starts_with(acc.as_str()) {
-        // Relay sent cumulative id/name prefix.
         acc.clear();
         acc.push_str(piece);
     } else {
@@ -445,13 +443,11 @@ impl OpenAiStream {
             if event.error.is_some() {
                 return Err(StreamError::UpstreamError);
             }
-            if let Some(usage) = event.usage.as_ref().and_then(super::protocol::PromptUsage::openai) {
-                // A later totals-only event must not erase the cache breakdown.
-                if usage.cached_tokens.is_some()
-                    || self.usage.is_none_or(|prev| prev.input_tokens != usage.input_tokens)
-                {
-                    self.usage = Some(usage);
-                }
+            if let Some(usage) = event.usage.as_ref().and_then(super::protocol::PromptUsage::openai)
+                && (usage.cached_tokens.is_some()
+                    || self.usage.is_none_or(|prev| prev.input_tokens != usage.input_tokens))
+            {
+                self.usage = Some(usage);
             }
             if let Some(choice) = event.choices.and_then(|choices| choices.0) {
                 if let Some(reason) = choice.finish_reason.as_deref().map(str::trim) {
@@ -461,14 +457,13 @@ impl OpenAiStream {
                     self.finish_reason_seen |= !reason.is_empty();
                 }
                 if let Some(delta) = choice.delta {
-                    if let Some(reasoning) = delta.reasoning_content.as_deref() {
-                        if !reasoning.is_empty() {
+                    if let Some(reasoning) = delta.reasoning_content.as_deref()
+                        && !reasoning.is_empty() {
                             if reasoning.len() > MAX_OUTPUT_BYTES - self.reasoning.len() {
                                 return Err(StreamError::OutputTooLong);
                             }
                             self.reasoning.push_str(reasoning);
                         }
-                    }
                     if let Some(content) = delta.content {
                         match content {
                             DeltaContent::Text(text) => Self::push_output(&mut self.output, &text)?,
@@ -492,8 +487,8 @@ impl OpenAiStream {
                                 None => {
                                     if self.tool_calls.is_empty() {
                                         0
-                                    } else if let Some(id) = incoming_id {
-                                        let last_id = &self.tool_calls.last().unwrap().id;
+                                    } else if let (Some(id), Some(last)) = (incoming_id, self.tool_calls.last()) {
+                                        let last_id = &last.id;
                                         if !last_id.is_empty()
                                             && last_id != id
                                             && !id.starts_with(last_id.as_str())

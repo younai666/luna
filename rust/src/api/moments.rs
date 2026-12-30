@@ -1,5 +1,3 @@
-//! Local timeline. A post is private to the device until the user explicitly
-//! invites a role. No private chat, contact marks or other roles' prompts enter it.
 use super::provider_config::{
     character_reply_context, compose_role_system_prompt_with,
     RolePromptOptions,
@@ -25,7 +23,6 @@ pub struct MomentDto {
     pub liked: bool,
     pub comments: Vec<MomentCommentDto>,
 }
-// Limit posts before joining: large threads never push posts off the page.
 fn read_range(db: &Connection, low: i64, high: i64) -> DbResult<Vec<MomentDto>> {
     let mut query = db.prepare_cached(
         "WITH page AS (
@@ -56,8 +53,10 @@ fn read_range(db: &Connection, low: i64, high: i64) -> DbResult<Vec<MomentDto>> 
                 comments: Vec::new(),
             });
         }
-        if let Some(id) = row.get(6)? {
-            posts.last_mut().unwrap().comments.push(MomentCommentDto {
+        if let Some(id) = row.get(6)?
+            && let Some(post) = posts.last_mut()
+        {
+            post.comments.push(MomentCommentDto {
                 id,
                 author: row.get(7)?,
                 body: row.get(8)?,
@@ -71,7 +70,6 @@ fn read_range(db: &Connection, low: i64, high: i64) -> DbResult<Vec<MomentDto>> 
 fn read(db: &Connection, before: i64) -> DbResult<Vec<MomentDto>> {
     read_range(db, 1, before.saturating_sub(1))
 }
-// Read back in the same transaction so a failed read also rolls back the write.
 fn changed(db: &Connection, id: i64) -> DbResult<MomentDto> {
     read_range(db, id, id)?
         .pop()
@@ -98,7 +96,6 @@ pub struct MomentDraftDto {
     pub photo: Option<Vec<u8>>,
 }
 
-// A reply belongs to a particular comment, never to a mutable display name.
 fn slot(db: &Connection, post: Option<i64>, reply: Option<i64>, photo: bool) -> DbResult<String> {
     match (post, reply, photo) {
         (None, None, true) => Ok("photo".into()),
@@ -285,7 +282,7 @@ pub fn delete_moment_comment(post: i64, id: i64) -> Result<MomentDto, String> {
 pub fn muted_moment_authors() -> Result<Vec<String>, String> {
     db()?
         .read_with(|conn| {
-            let mut q = conn.prepare("SELECT card_id FROM muted_authors")?;
+            let mut q = conn.prepare_cached("SELECT card_id FROM muted_authors")?;
             let rows = q.query_map([], |r| r.get(0))?;
             Ok(rows.collect::<Result<_, _>>()?)
         })
@@ -356,7 +353,7 @@ fn build_moment_prompt(
         let scene = group_wake_live(conn, card, &plan, at, local_offset_minutes)?;
         let today = resolve_local_clock(at, local_offset_minutes).local_date;
         let self_events = public_self_events(conn, &card.id, &today)?;
-        let mut q = conn.prepare("SELECT body FROM moments WHERE author=?1 ORDER BY id DESC LIMIT 3")?;
+        let mut q = conn.prepare_cached("SELECT body FROM moments WHERE author=?1 ORDER BY id DESC LIMIT 3")?;
         let recent = q
             .query_map([&card.id], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
@@ -440,7 +437,7 @@ mod tests {
         write_draft(&db, None, None, false, "文字", None).unwrap();
         let count = || {
             db.query_row("SELECT count(*) FROM moment_drafts", [], |r| {
-                r.get::<_, usize>(0)
+                r.get::<_, i64>(0)
             })
             .unwrap()
         };
@@ -538,19 +535,16 @@ mod tests {
         store.ensure_role(&card.id).unwrap();
         store
             .write_with(|tx| {
-                // Allowed: kind=2, is_private=0, retired=0, archived=0, is_current=1
                 tx.execute(
                     "INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,importance,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,source_scope,is_private)
                      VALUES('m_card','pub_self',2,0,'self','','去花店买了白玫瑰','去花店买了白玫瑰','花店 白玫瑰',3,?1,?1,?1,?2,?2,'dm',0)",
                     params![now, day],
                 )?;
-                // Excluded: private self-event
                 tx.execute(
                     "INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,importance,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,source_scope,is_private)
                      VALUES('m_card','priv_self',2,0,'self2','','偷偷藏起来的日记','偷偷藏起来的日记','日记',3,?1,?1,?1,?2,?2,'dm',1)",
                     params![now, day],
                 )?;
-                // Excluded: DM user fact (kind=0, even if is_private=0)
                 tx.execute(
                     "INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,importance,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,source_scope,is_private)
                      VALUES('m_card','user_fact',0,0,'job','','用户秘密工作信息','用户秘密工作信息','秘密',5,?1,?1,?1,?2,?2,'dm',0)",

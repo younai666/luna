@@ -8,7 +8,6 @@ impl Fence {
         self.0.is_some()
     }
 
-    /// True for every line of a fenced block, including both delimiters.
     pub(crate) fn consume(&mut self, line: &str) -> bool {
         let line = line.trim();
         if let Some((marker, width)) = self.0 {
@@ -212,8 +211,6 @@ fn pause_offsets(text: &str, sentence_pauses: bool) -> Option<Vec<usize>> {
     closers.is_empty().then_some(cuts)
 }
 
-/// A narrow fast path: complete, independently punctuated sentences only.
-/// Commas, fragments, abbreviations, quotes and complex layouts stay with the model.
 pub(super) fn complete_sentences(text: &str) -> Option<Vec<String>> {
     if protected(text)
         || !text.ends_with(['。', '？', '！'])
@@ -240,7 +237,6 @@ pub(super) fn complete_sentences(text: &str) -> Option<Vec<String>> {
     Some(result)
 }
 
-/// Only short, unbroken conversational speech with several distinct breaths qualifies.
 pub(super) fn clause_split(text: &str) -> Option<Vec<String>> {
     let size = text.chars().filter(|c| !c.is_whitespace()).count();
     if size >= 32 || protected(text) {
@@ -299,7 +295,6 @@ fn natural_cut(text: &str, min_size: usize, mentions: &[Range<usize>]) -> Option
         .map(|(cut, _, _)| cut)
 }
 
-/// Prefer sentence ends, then balanced comma pauses, in overlong prose.
 pub(in super::super) fn group_clause_cut(
     text: &str,
     mention_ranges: impl FnOnce(&str) -> Vec<Range<usize>>,
@@ -309,7 +304,6 @@ pub(in super::super) fn group_clause_cut(
 
 pub(super) const LONG_BUBBLE: usize = 42;
 
-// Half-width Latin text fits roughly twice as many characters per line.
 pub(super) fn bubble_width(text: &str) -> usize {
     text.chars()
         .filter(|c| !c.is_whitespace())
@@ -322,7 +316,6 @@ pub(super) fn is_overlong(text: &str) -> bool {
     bubble_width(text) >= LONG_BUBBLE
 }
 
-/// Local fallback split for overlong single-line non-protected bubbles.
 pub(super) fn overlong_split(text: &str) -> Option<Vec<String>> {
     if protected(text) || !is_overlong(text) {
         return None;

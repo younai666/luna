@@ -1,8 +1,3 @@
-// Curated re-export of `prism_ui` primitives used by Luna.
-//
-// Avoids `prism_ui/prism_list.dart` and `prism_ui/route_motion_hold.dart`,
-// which reference `ScrollCacheExtent` without importing `flutter/rendering.dart`
-// in `prism_ui 0.1.3` under Flutter 3.47.x.
 export 'package:prism_ui/card_surface.dart';
 export 'package:prism_ui/color.dart';
 export 'package:prism_ui/color_scheme.dart';
@@ -11,7 +6,7 @@ export 'package:prism_ui/context_menu.dart';
 export 'package:prism_ui/dialog.dart';
 export 'package:prism_ui/fade_box.dart';
 export 'package:prism_ui/fade_through.dart';
-export 'package:prism_ui/icons/icons.dart' show Glyph;
+export 'package:prism_ui/icons/icons.dart' show Glyph, Glyphs;
 export 'package:prism_ui/l10n.dart';
 export 'package:prism_ui/liquid_glass.dart';
 export 'package:prism_ui/list_row.dart';

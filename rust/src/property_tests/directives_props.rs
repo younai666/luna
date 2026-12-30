@@ -1,11 +1,5 @@
-//! Property tests for directives, echo/placeholder cleaning, timestamps, and group drafts.
-//!
-//! Covers historical bugs & invariants across:
-//! - `api::chat_completion::directives::{cleaning, context, mod, sticker, syntax, time}`
-//! - `api::chat_completion::group::{group_directive_draft, group_reaction_emoji}`
-//! - `api::voice::strip_history_prefix`
 
-use chrono::TimeDelta;
+use crate::chat_time::{parse_datetime_fmt, parse_time_fmt, SignedDuration};
 
 use crate::api::chat_completion::{
     format_elapsed, group_directive_draft, group_reaction_emoji, is_chat_timestamp,
@@ -17,7 +11,6 @@ use super::harness::{
     check, check_property, fail, gen_directive_text, gen_unicode_string, shrink_string, Rng,
 };
 
-/// INV-R01: `sanitize_assistant_history_content` is total on all UTF-8 strings (no panics/UB).
 #[test]
 fn prop_sanitize_never_panics() {
     check(
@@ -32,17 +25,12 @@ fn prop_sanitize_never_panics() {
         |s| shrink_string(s),
         |raw| {
             let out = sanitize_assistant_history_content(raw);
-            // Sanity: result is valid UTF-8 (guaranteed by String) and never panics when re-read.
             let _ = out.chars().count();
             Ok(())
         },
     );
 }
 
-/// INV-R02: Idempotence of history sanitization: `sanitize(sanitize(x)) == sanitize(x)`.
-///
-/// Property hunt: nested/interleaved directives like `[[ST[[SILENT]]ATE:busy]]` or
-/// double-wrapped tags can synthesize a fresh directive on pass 1 that pass 2 strips.
 #[test]
 fn prop_sanitize_idempotent() {
     check_property(
@@ -63,7 +51,6 @@ fn prop_sanitize_idempotent() {
     );
 }
 
-/// INV-R03: Uncorrupted fenced code blocks containing literal prose or code survive sanitization.
 #[test]
 fn prop_sanitize_preserves_fenced_code_lines() {
     let code_lines = [
@@ -98,7 +85,6 @@ fn prop_sanitize_preserves_fenced_code_lines() {
     );
 }
 
-/// INV-R04: Background timeline echoes and control-key JSON lines outside fences are stripped.
 #[test]
 fn prop_sanitize_strips_background_echoes() {
     let echoes = [
@@ -151,7 +137,6 @@ fn prop_sanitize_strips_background_echoes() {
     );
 }
 
-/// INV-R05: `group_directive_draft` is total and enforces `remember.len() <= 2`.
 #[test]
 fn prop_group_directive_draft_bounded_and_total() {
     check(
@@ -172,7 +157,6 @@ fn prop_group_directive_draft_bounded_and_total() {
     );
 }
 
-/// INV-R06: `status_tag_len` returns valid UTF-8 byte boundary matching a balanced status bracket.
 #[test]
 fn prop_status_tag_len_contract() {
     let openers = ['[', '【', '［', '(', '（', 'a', ' ', '中'];
@@ -222,7 +206,6 @@ fn prop_status_tag_len_contract() {
     );
 }
 
-/// INV-R07: `is_chat_timestamp` accepts only valid `HH:MM` or `YYYY-MM-DD HH:MM`.
 #[test]
 fn prop_is_chat_timestamp_soundness() {
     check_property(
@@ -244,9 +227,9 @@ fn prop_is_chat_timestamp_soundness() {
         |s| {
             let got = is_chat_timestamp(s);
             let expected = match s.len() {
-                5 => chrono::NaiveTime::parse_from_str(s, "%H:%M").is_ok()
+                5 => parse_time_fmt("%H:%M", s).is_some()
                     && s.as_bytes().iter().enumerate().all(|(i, b)| if i == 2 { *b == b':' } else { b.is_ascii_digit() }),
-                16 => chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").is_ok()
+                16 => parse_datetime_fmt("%Y-%m-%d %H:%M", s).is_some()
                     && s.as_bytes().iter().enumerate().all(|(i, b)| match i {
                         4 | 7 => *b == b'-',
                         10 => *b == b' ',
@@ -263,7 +246,6 @@ fn prop_is_chat_timestamp_soundness() {
     );
 }
 
-/// INV-R08: `strip_recalled_placeholders` is idempotent and preserves inline backtick spans.
 #[test]
 fn prop_strip_recalled_placeholders_idempotent_and_code_safe() {
     let tokens = [
@@ -295,15 +277,14 @@ fn prop_strip_recalled_placeholders_idempotent_and_code_safe() {
     );
 }
 
-/// INV-R09: `format_elapsed` is total and non-empty on all non-negative durations up to 1000 days.
 #[test]
 fn prop_format_elapsed_total_and_non_empty() {
     check(
         "INV-R09 format_elapsed total & non-empty",
         |rng: &mut Rng| rng.range_i64(0, 1000 * 86_400),
-        |secs| super::harness::shrink_i64(secs),
+        super::harness::shrink_i64,
         |&secs| {
-            let out = format_elapsed(TimeDelta::seconds(secs));
+            let out = format_elapsed(SignedDuration::from_secs(secs));
             if out.is_empty() {
                 return fail(format!("empty output for {secs}s"));
             }
@@ -315,7 +296,6 @@ fn prop_format_elapsed_total_and_non_empty() {
     );
 }
 
-/// INV-R10: `group_reaction_emoji` enforces length <= 36 bytes and rejects ASCII prose.
 #[test]
 fn prop_group_reaction_emoji_bounds() {
     check(
@@ -343,7 +323,6 @@ fn prop_group_reaction_emoji_bounds() {
     );
 }
 
-/// INV-R11: `strip_history_prefix` is idempotent and returns a valid suffix of its input.
 #[test]
 fn prop_strip_history_prefix_idempotent_suffix() {
     let prefixes = [

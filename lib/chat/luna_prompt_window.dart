@@ -23,8 +23,6 @@ extension _LunaPromptSelection on LunaChatEngine {
       prefix,
     );
     if (!_isCurrentReply(turn)) return null;
-    // UI pagination must not truncate an otherwise valid model window. Read
-    // just the missing pages, without publishing them to the feed.
     final budget = LunaRustBridge.textModelFor(cardId).value.contextLength;
     if (retained < 0 && prefix != null) {
       final pages = <List<LunaChatMessage>>[];
@@ -46,7 +44,6 @@ extension _LunaPromptSelection on LunaChatEngine {
         ...allMessages,
       ];
     }
-    // Failed sends have memory positions but aren't part of the dialogue.
     final history = allMessages;
     retained = retained.clamp(0, history.length);
     if (history.any((m) => m.replyState == LunaReplyState.failed)) {
@@ -84,8 +81,6 @@ extension _LunaPromptSelection on LunaChatEngine {
   int _promptCost(List<LunaChatMessage> rows) =>
       rows.fold(0, (sum, m) => sum + _messageCost(m));
 
-  // Skip history that cannot possibly fit before resolving photos, quotes and
-  // sticker labels. Rust computes the final budget per request, including search.
   int _dispatchStart(
     List<LunaChatMessage> messages,
     int retained,
@@ -95,8 +90,6 @@ extension _LunaPromptSelection on LunaChatEngine {
     final anchor = turn.followup == null
         ? messages.indexWhere((m) => m.replyTurnId == turn.id)
         : messages.lastIndexWhere((m) => m.isUser && !m.isRecalled);
-    // A recovered detached reply can be the first visible turn. Its delivered
-    // assistant bubbles are the anchor; there is no user text to synthesize.
     if (anchor < 0) {
       if (turn.followup != null &&
           messages.isNotEmpty &&
@@ -125,7 +118,6 @@ extension _LunaPromptSelection on LunaChatEngine {
   }
 }
 
-// Only index targets referenced in the prompt, not the whole visible history.
 Map<String, int> _quoteSourceIndices(_LunaPromptWindow prompt) {
   final pending = <String>{
     for (final message in prompt.window)

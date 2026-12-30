@@ -11,9 +11,16 @@ PRIVATE = re.compile(
     r'.*\.(?:jks|keystore|p12|pem|key|luna|(?:db|sqlite3?)(?:-wal|-shm)?|apk|aab))$'
 )
 SECRET = re.compile(rb'\bsk-[a-zA-Z0-9_-]{32,}|-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----')
-RAW_ICON = re.compile(rb'\b(?:Icon\s*\(|(?:Icons|CupertinoIcons)\s*\.)')
+RAW_ICON = re.compile(r'\b(?:Icon\s*\(|(?:Icons|CupertinoIcons)\s*\.)')
 
-CHECKED_DOCS = ('AGENTS.md', 'docs/HANDOFF.md', 'docs/ARCHITECTURE.md')
+CHECKED_DOCS = (
+    'AGENTS.md',
+    'rust/AGENTS.md',
+    'lib/AGENTS.md',
+    'android/AGENTS.md',
+    'docs/HANDOFF.md',
+    'docs/ARCHITECTURE.md',
+)
 DOC_PREFIXES = ('lib/', 'rust/', 'android/', 'tool/', 'docs/', 'test/')
 MD_LINK = re.compile(r'\[[^\]]+\]\(([^)]+)\)')
 BACKTICK = re.compile(r'`([^`]+)`')
@@ -38,6 +45,72 @@ COHESION_EXEMPT_NAMES = frozenset({'tests.rs', 'luna_icons.dart'})
 
 def is_cohesion_exempt(path: Path) -> bool:
     return path.name in COHESION_EXEMPT_NAMES or path.name.endswith('_tests.rs')
+
+
+def strip_dart_comments(text: str) -> str:
+    """Replace Dart // and /* */ comments with spaces (preserving newlines and string literals)."""
+    out: list[str] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ''
+        if ch == 'r' and nxt in ("'", '"') and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == '_')):
+            triple = text[i + 1:i + 4] in ("'''", '"""')
+            quote = text[i + 1:i + 4] if triple else nxt
+            out.append(text[i:i + 1 + len(quote)])
+            i += 1 + len(quote)
+            while i < n:
+                if text.startswith(quote, i):
+                    out.append(quote)
+                    i += len(quote)
+                    break
+                out.append(text[i])
+                i += 1
+            continue
+        # Normal / triple-quoted strings
+        if ch in ("'", '"'):
+            triple = text[i:i + 3] in ("'''", '"""')
+            quote = text[i:i + 3] if triple else ch
+            out.append(quote)
+            i += len(quote)
+            while i < n:
+                if text[i] == '\\' and i + 1 < n:
+                    out.append(text[i:i + 2])
+                    i += 2
+                    continue
+                if text.startswith(quote, i):
+                    out.append(quote)
+                    i += len(quote)
+                    break
+                out.append(text[i])
+                i += 1
+            continue
+        if ch == '/' and nxt == '/':
+            while i < n and text[i] != '\n':
+                out.append(' ')
+                i += 1
+            continue
+        if ch == '/' and nxt == '*':
+            depth = 1
+            out.append('  ')
+            i += 2
+            while i < n and depth > 0:
+                if text[i] == '/' and i + 1 < n and text[i + 1] == '*':
+                    depth += 1
+                    out.append('  ')
+                    i += 2
+                elif text[i] == '*' and i + 1 < n and text[i + 1] == '/':
+                    depth -= 1
+                    out.append('  ')
+                    i += 2
+                else:
+                    out.append('\n' if text[i] == '\n' else ' ')
+                    i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return ''.join(out)
 
 
 def extract_frb_functions(api_rel: str) -> set[str]:
@@ -92,14 +165,9 @@ def check_doc_links() -> list[str]:
     return errors
 
 
-def strip_dart_comments(text: str) -> str:
-    return re.sub(r'//[^\n]*', lambda m: ' ' * len(m.group(0)), text)
-
-
-def check_stateful_frb_calls(rel_name: str, data: bytes, restricted: dict[str, set[str]]) -> list[str]:
+def check_stateful_frb_calls(rel_name: str, text: str, restricted: dict[str, set[str]]) -> list[str]:
     if not rel_name.startswith(UI_PREFIXES) or not rel_name.endswith('.dart'):
         return []
-    text = strip_dart_comments(data.decode('utf-8', errors='ignore'))
     hits: list[str] = []
     for m in DART_IMPORT.finditer(text):
         uri, tail = m.group(1), m.group(2)
@@ -137,6 +205,8 @@ def main() -> None:
     problems: list[str] = []
     hotspots: list[tuple[int, str]] = []
     for name in filter(None, names):
+        if '__pycache__' in Path(name).parts or name.endswith('.pyc'):
+            continue
         path = ROOT / name
         if not path.is_file():
             continue
@@ -148,20 +218,22 @@ def main() -> None:
             problems.append(name)
         if name.startswith('lib/src/rust/') or name == 'rust/src/frb_generated.rs':
             continue
-        if name.startswith('lib/') and name.endswith('.dart') and RAW_ICON.search(data):
-            problems.append(f'{name}: use Luna icons')
-        problems.extend(check_stateful_frb_calls(name, data, restricted))
+        if name.startswith('lib/') and name.endswith('.dart'):
+            stripped = strip_dart_comments(data.decode('utf-8', errors='ignore'))
+            if name != 'lib/widgets/luna_icons.dart' and RAW_ICON.search(stripped):
+                problems.append(f'{name}: use Luna icons')
+            problems.extend(check_stateful_frb_calls(name, stripped, restricted))
         if name.startswith(('lib/', 'rust/src/', 'android/app/src/')) and path.suffix in ('.dart', '.rs', '.kt'):
             if not is_cohesion_exempt(path):
                 lines = data.count(b'\n')
-                if lines > 1500:
+                if lines > 1200:
                     print(f'Review cohesion: {name} ({lines} lines)')
-                if report_hotspots and lines > 1200:
+                if report_hotspots and lines > 800:
                     hotspots.append((lines, name))
     problems.extend(check_doc_links())
     if report_hotspots:
-        print('Hotspots (>1200 lines, top 15):')
-        for lines, name in sorted(hotspots, reverse=True)[:15]:
+        print('Hotspots (>800 lines, top 20):')
+        for lines, name in sorted(hotspots, reverse=True)[:20]:
             print(f'  {lines:5d} {name}')
     if problems:
         raise SystemExit('Review before committing:\n' + '\n'.join(problems))

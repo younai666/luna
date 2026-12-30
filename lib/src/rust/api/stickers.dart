@@ -8,7 +8,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `read_store`, `write_store`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<List<StickerDto>> listStickers({required StickerLibraryScope scope}) =>
     RustLib.instance.api.crateApiStickersListStickers(scope: scope);
@@ -132,8 +132,6 @@ class StickerDto {
 
 enum StickerLibraryScope { user, ai }
 
-/// Media already owned by the conversation. The library can delete its copy
-/// independently, including while a detached reply is being delivered.
 class StickerMediaDto {
   final String? stickerId;
   final String filePath;

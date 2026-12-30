@@ -1,5 +1,3 @@
-//! Keyless pure-HTTPS AI search & semantic fetch legs distilled from
-//! `Agent-Reach` (Exa MCP) and `muse-xkit` (Exa MCP / Tavily keyless / You.com MCP).
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -115,7 +113,6 @@ async fn exa_call_tool(
             "arguments": arguments,
         }
     });
-    // Try stateless call first for minimum RTT; fall back to initialize handshake if required.
     let direct = exa_rpc(&call_payload, None, deadline).await;
     match direct {
         Ok((_, body)) => {
@@ -416,7 +413,6 @@ pub(super) async fn search_tavily(
     if !hits.is_empty() || !x_only || total_raw == 0 {
         return Ok(hits);
     }
-    // Generic single-word X queries can return only profile homepages; retry once with "latest".
     if !terms.to_ascii_lowercase().contains("latest")
         && deadline.saturating_duration_since(Instant::now()) >= MIN_RETRY_HEADROOM
     {
@@ -463,11 +459,11 @@ async fn run_tavily_once(
     if !(200..=299).contains(&status) {
         return Err(FailureKind::SoftError);
     }
-    Ok(parse_tavily_json(
+    parse_tavily_json(
         &raw,
         query.platform == Some(SocialPlatform::X),
         limit,
-    )?)
+    )
 }
 
 pub(super) fn parse_tavily_json(

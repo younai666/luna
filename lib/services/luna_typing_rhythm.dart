@@ -4,8 +4,6 @@ import 'dart:math' as math;
 import 'package:luna/src/rust/api/chat_completion.dart';
 import 'package:luna/src/rust/api/reply_delivery.dart';
 
-/// Drives the visible portions of an absolute delivery schedule. The wall
-/// clock lets a paused isolate rejoin whichever portion is currently due.
 class LunaTypingRhythm {
   LunaTypingRhythm(this.onTypingChanged, {required this.nowMs});
 
@@ -72,8 +70,6 @@ class LunaTypingRhythm {
   }
 }
 
-/// The app normally calls the Rust planner shared with Android headless jobs.
-/// The same cadence is available to simulated chats when Rust is unavailable.
 abstract final class LunaLocalCadence {
   static final _turn = RegExp('^[但…而]');
   static final _hesitation = RegExp('^(不过|但是|其实|算了|只是)');

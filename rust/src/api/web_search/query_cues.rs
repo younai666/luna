@@ -122,7 +122,6 @@ pub(super) fn news_terms(query: &str) -> String {
             },
         )
     });
-    // Preserve authored Chinese phrases as a whole. CJK bigrams are relevance anchors.
     let terms = if contains_cjk(&cleaned) {
         let without_fillers = ["网上", "有消息"]
             .iter()
@@ -167,8 +166,6 @@ fn extract_host_label(raw_url: &str) -> Option<String> {
     }
 }
 
-/// Formats search results into a concise, token-budgeted hidden reference block
-/// ready for silent second-pass LLM grounding without ever exposing raw URLs.
 #[flutter_rust_bridge::frb(ignore)]
 pub(crate) fn format_silent_search_context(
     label: &str,
@@ -178,8 +175,6 @@ pub(crate) fn format_silent_search_context(
     format_tool_search_context(label, query, hits, &[], MAX_CONTEXT_CHARS)
 }
 
-/// Same privacy-safe JSONL context as `format_silent_search_context`, plus optional
-/// opaque per-turn `ref` handles (`"web:1"`) for follow-up `read_url(ref_id=...)`.
 #[flutter_rust_bridge::frb(ignore)]
 pub(crate) fn format_tool_search_context(
     label: &str,
@@ -303,8 +298,6 @@ pub(super) fn has_kana(text: &str) -> bool {
     text.chars().any(|ch| matches!(ch, '\u{3041}'..='\u{30fa}'))
 }
 
-// Compare Chinese spelling variants locally. Never transliterate a Japanese query
-// or replace the source text quoted back to the model.
 pub(super) fn search_spelling(text: &str) -> String {
     if contains_cjk(text) && !has_kana(text) {
         hanconv::t2s(text)

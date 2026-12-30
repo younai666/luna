@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// Cache cleanup statistics returned by Android native storage maintenance.
 @immutable
 class LunaCacheClearResult {
   const LunaCacheClearResult({
@@ -15,9 +14,6 @@ class LunaCacheClearResult {
   final int freedBytes;
 }
 
-/// Android Keystore (AES-256-GCM) secret vault channel for API keys
-/// and app-private storage helpers. Never stores API keys in plain SharedPreferences
-/// or JSON files.
 class LunaSecureVault {
   const LunaSecureVault._();
 
@@ -88,8 +84,6 @@ class LunaSecureVault {
     return LunaCacheClearResult(deletedCount: deleted, freedBytes: bytes);
   }
 
-  /// Copies a picked image into app-private permanent storage so silent cache
-  /// pruning never deletes user-selected custom wallpapers.
   static Future<String> persistBackgroundImage({
     required String sourcePath,
     required String slot,
@@ -136,7 +130,6 @@ class LunaSecureVault {
       return reply;
     } on MissingPluginException {
       if (Platform.isAndroid) rethrow;
-      // Headless widget tests run without the native Android host.
       return missingPluginValue;
     }
   }

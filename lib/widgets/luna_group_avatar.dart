@@ -5,7 +5,6 @@ import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/luna_character_avatar.dart';
 import 'package:luna/widgets/luna_icons.dart';
 
-/// Up to nine member avatars arranged in a rounded, centered collage.
 class LunaGroupAvatar extends StatelessWidget {
   const LunaGroupAvatar({
     super.key,

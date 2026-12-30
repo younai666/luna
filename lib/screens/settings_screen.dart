@@ -30,7 +30,6 @@ import 'package:luna/widgets/luna_update_island.dart';
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, this.embeddedInTab = false});
 
-  /// When true, renders as Tab 3 (`我`) with no back button and bottom dock clearance.
   final bool embeddedInTab;
 
   static const Key screenKey = Key('luna_settings_screen');

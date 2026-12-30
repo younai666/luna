@@ -3,6 +3,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/src/rust/api/private_chat.dart';
+import 'package:luna/models/luna_chat_models.dart' show LunaChatMessage, LunaConversationSummary;
 
 final _fixtures = <String, PrivateChatFixture>{};
 PrivateChatFixture privateChatFixture(String root) =>
@@ -217,7 +218,7 @@ Future<bool> seedPrivateHistory(LunaChatHistorySnapshot history) async {
           if (!chat.isGroup) LunaPrivateChatStorage.conversationDto(chat),
       ],
       deletedIds: [
-        for (final chat in current?.conversations ?? const [])
+        for (final chat in current?.conversations ?? const <LunaConversationSummary>[])
           if (!ids.contains(chat.id)) chat.id,
       ],
       edits: [
@@ -225,7 +226,7 @@ Future<bool> seedPrivateHistory(LunaChatHistorySnapshot history) async {
             in history.messagesByConversation.entries)
           ?LunaPrivateChatStorage.messageEdit(
             key,
-            current?.messagesByConversation[key] ?? const [],
+            current?.messagesByConversation[key] ?? const <LunaChatMessage>[],
             value,
           ),
       ],

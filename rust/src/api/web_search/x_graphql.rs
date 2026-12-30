@@ -1,11 +1,8 @@
-//! Guest GraphQL channel for login-free X (Twitter) posts, threads, and X Articles (`muse-tan`):
-//! - TweetResultByRestId, TweetDetail, ArticleByTweetId `content_state` reconstruction
-//! - Guest token rotation and `routeChunkHrefs` `queryId` refresh
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use chrono::DateTime;
+use crate::chat_time::MessageTime;
 use serde_json::{json, Value};
 use url::Url;
 
@@ -15,7 +12,6 @@ use super::transport::{
 use super::x_channel::{valid_ascii_id, XReadMode};
 use super::{decode_xml_entities, FailureKind, WebSearchHit};
 
-// Public X Web app Bearer (documented public constant, not a user credential).
 const PUBLIC_WEB_BEARER: &str = "Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
 
 const RID_RELAY_FLAGS: &[&str] = &[
@@ -143,7 +139,7 @@ fn extract_chunk_hrefs(html: &str) -> Vec<String> {
     while let Some(p) = rest.find(prefix) {
         let after = &rest[p..];
         let len = after
-            .find(|c: char| matches!(c, '"' | '\\' | ' ' | ',' | ']'))
+            .find(['"', '\\', ' ', ',', ']'])
             .unwrap_or(after.len());
         let candidate = &after[..len];
         if candidate.ends_with(".js") && !urls.contains(&candidate.to_owned()) {
@@ -438,12 +434,11 @@ fn parse_gql_result(raw: &Value, id_hint: Option<&str>) -> ParsedGql {
     let mut obj = raw;
     for _ in 0..6 {
         let tn = obj["__typename"].as_str().unwrap_or_default();
-        if matches!(tn, "TweetWithVisibilityResults" | "TweetPreviewDisplay") {
-            if let Some(next) = obj.get("tweet").filter(|v| v.is_object()) {
+        if matches!(tn, "TweetWithVisibilityResults" | "TweetPreviewDisplay")
+            && let Some(next) = obj.get("tweet").filter(|v| v.is_object()) {
                 obj = next;
                 continue;
             }
-        }
         break;
     }
     match obj["__typename"].as_str().unwrap_or_default() {
@@ -502,17 +497,16 @@ fn parse_gql_result(raw: &Value, id_hint: Option<&str>) -> ParsedGql {
         obj["legacy"]["entities"]["urls"].as_array(),
     ] {
         for item in arr.into_iter().flatten() {
-            if let (Some(tco), Some(exp)) = (item["url"].as_str(), item["expanded_url"].as_str()) {
-                if tco.starts_with("https://t.co/") && !exp.is_empty() {
+            if let (Some(tco), Some(exp)) = (item["url"].as_str(), item["expanded_url"].as_str())
+                && tco.starts_with("https://t.co/") && !exp.is_empty() {
                     links.push((tco.to_owned(), exp.to_owned()));
                 }
-            }
         }
     }
     let text = expand_tco_single_pass(&decode_xml_entities(raw_text), &links);
     let created_at = obj["details"]["created_at_ms"]
         .as_i64()
-        .and_then(DateTime::from_timestamp_millis)
+        .and_then(MessageTime::from_timestamp_millis)
         .map(|dt| dt.date_naive().to_string());
     let parent = obj["reply_to_results"]["rest_id"]
         .as_str()
@@ -540,11 +534,10 @@ fn parse_gql_detail_entries(doc: &Value) -> Vec<GqlTweet> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut push = |raw: &Value| {
-        if let ParsedGql::Tweet(tw) = parse_gql_result(raw, None) {
-            if seen.insert(tw.id.clone()) {
+        if let ParsedGql::Tweet(tw) = parse_gql_result(raw, None)
+            && seen.insert(tw.id.clone()) {
                 out.push(tw);
             }
-        }
     };
     let tcv = &doc["data"]["threaded_conversation_with_injections_v2"];
     for ins in tcv["instructions"].as_array().into_iter().flatten() {
@@ -620,11 +613,10 @@ pub(super) async fn read_guest_graphql(
     let mut detail_calls = 0;
     if matches!(mode, XReadMode::Auto | XReadMode::Thread | XReadMode::Comments) {
         let mut focus_ids = vec![start_id.to_owned()];
-        if let Some(last_id) = chain.last().map(|t| t.id.clone()) {
-            if last_id != start_id {
+        if let Some(last_id) = chain.last().map(|t| t.id.clone())
+            && last_id != start_id {
                 focus_ids.push(last_id);
             }
-        }
         let mut seen: HashSet<String> = chain.iter().map(|t| t.id.clone()).collect();
         for fid in focus_ids {
             if detail_calls >= MAX_GQL_DETAIL_CALLS || Instant::now() >= deadline {
@@ -647,7 +639,6 @@ pub(super) async fn read_guest_graphql(
         chain.sort_by_key(|tw| (tw.id.len(), tw.id.clone()));
     }
 
-    // Complete X Article body via ArticleByTweetId when present.
     for tw in chain.iter_mut().take(2) {
         if !tw.is_article || Instant::now() >= deadline {
             continue;
@@ -658,12 +649,11 @@ pub(super) async fn read_guest_graphql(
                 if matches!(
                     art_obj["__typename"].as_str(),
                     Some("TweetWithVisibilityResults" | "TweetPreviewDisplay")
-                ) {
-                    if let Some(next) = art_obj.get("tweet").filter(|v| v.is_object()) {
+                )
+                    && let Some(next) = art_obj.get("tweet").filter(|v| v.is_object()) {
                         art_obj = next;
                         continue;
                     }
-                }
                 break;
             }
             let art = &art_obj["article"]["article_results"]["result"];
@@ -700,11 +690,10 @@ pub(super) async fn read_guest_graphql(
         for r in replies.iter().take(shown) {
             parts.push(format!("@{}: {}", r.author, r.text.trim()));
         }
-        if let Some(expected) = chain.iter().filter_map(|t| t.reply_count).max() {
-            if expected > replies.len() as u64 {
+        if let Some(expected) = chain.iter().filter_map(|t| t.reply_count).max()
+            && expected > replies.len() as u64 {
                 notes.push(format!("回复枚举不完整：原帖标注 {expected} 条回复，当前仅获取到 {} 条", replies.len()));
             }
-        }
     }
     if !notes.is_empty() {
         parts.push(format!("[完整度说明：{}]", notes.join("；")));

@@ -5,15 +5,12 @@ import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/src/rust/api/reply_delivery.dart';
 import 'package:luna/src/rust/api/stickers.dart';
 
-/// Identifies who authored a message in Luna's conversation feed.
 enum LunaMessageSender { user, ai }
 
 enum LunaReplyState { pending, failed }
 
-/// Live reply activity for the open conversation.
 enum LunaTopPillStatus { idle, typing }
 
-/// A history-owned copy of the sticker and its static first frame.
 @immutable
 class LunaStickerAttachment {
   const LunaStickerAttachment({
@@ -82,7 +79,6 @@ class LunaStickerAttachment {
       LunaPickedPhoto(path: thumbPath, name: 'sticker.png');
 }
 
-/// Payload submitted through the chat composer.
 @immutable
 class LunaOutgoingMessage {
   const LunaOutgoingMessage({
@@ -98,7 +94,6 @@ class LunaOutgoingMessage {
   LunaPickedPhoto? get photo => photos.isNotEmpty ? photos.first : null;
 }
 
-/// Lightweight immutable in-memory message entry for Luna's conversation feed.
 @immutable
 class LunaChatMessage {
   const LunaChatMessage({
@@ -140,11 +135,9 @@ class LunaChatMessage {
   final List<LunaPickedPhoto> photos;
   final LunaStickerAttachment? sticker;
 
-  /// Group history keeps the sender's name even after a card is removed.
   final String? senderCardId;
   final String? voicePath;
   final String? callId;
-  // Local references, never a second copy of the conversation or an image.
   final List<String>? snapshotIds;
 
   final String? senderName;
@@ -155,33 +148,23 @@ class LunaChatMessage {
   final bool isSystemEvent;
   final int? groupPosition;
 
-  /// The latest emoji reaction by each group member, keyed by card ID.
   final Map<String, String> groupReactions;
 
-  /// Groups store recall as a flag without a separate recall timestamp.
   final bool groupRecalled;
 
-  /// Optional native Android emoji reaction added by the AI onto a specific
-  /// meaningful user message (e.g. `👍`, `❤️`, `🥰`).
   final String? reactionEmoji;
 
-  /// When the bubble entered the conversation, as Unix milliseconds.
-  /// Older messages and undelivered bubbles may have no timestamp.
   final int? sentAtMs;
 
-  /// Local offset at send time, retained when the device changes time zone.
   final int? sentAtOffsetMinutes;
   final String? localDate;
   final ({String text, int atMs})? recall;
   final String? replyToMessageId;
 
-  /// The durable group shared by the messages of a reply turn.
   final String? replyGroupId;
 
-  /// The visible reply still being delivered when this pending send arrived.
   final String? interjectedDuringReplyId;
 
-  /// The attempt shared by pending user messages and their staged reply.
   final String? replyTurnId;
   final LunaReplyState? replyState;
   final bool replyDeferred;
@@ -200,8 +183,6 @@ class LunaChatMessage {
       hasText &&
       text.length <= 180;
 
-  // Only the contiguous text exchange before the request. Never cross a
-  // missing, withdrawn or non-text row looking for something to include.
   static List<String>? snapshotBefore(List<LunaChatMessage> rows, int owner) {
     if (owner < 2 || owner >= rows.length || !rows[owner].isUser) return null;
     final ids = <String>[];
@@ -239,7 +220,6 @@ class LunaChatMessage {
   }
 
   bool get isUser => !isSystemEvent && sender == LunaMessageSender.user;
-  // The call itself owns the call ID. Speech and photos have their own msg_* IDs.
   bool get isCallRecord => id == callId;
   bool get isCallTranscript => callId != null && !isCallRecord && !hasPhotos;
   bool get hasText => text.trim().isNotEmpty;
@@ -328,7 +308,6 @@ class LunaChatMessage {
   }
 }
 
-/// Lightweight summary model for a conversation item in the sidebar history.
 @immutable
 class LunaConversationSummary {
   const LunaConversationSummary({

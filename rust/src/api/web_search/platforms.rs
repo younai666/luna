@@ -1,9 +1,6 @@
-//! Login-free pure-HTTPS structured platform readers and real-time quotes
-//! distilled from `Agent-Reach` (GitHub REST, V2EX API, Bilibili view/popular,
-//! Reddit JSON + block guard, Tencent stock quotes via UTF-8 smartbox + ASCII qt).
 use std::time::{Duration, Instant};
 
-use chrono::DateTime;
+use crate::chat_time::utc_date_from_timestamp;
 use serde_json::Value;
 use url::{form_urlencoded, Url};
 
@@ -59,13 +56,12 @@ pub(super) fn detect_platform_target(url: &Url) -> Option<PlatformTarget> {
         };
     }
     if is_domain(&host, "v2ex.com") {
-        if let ["t", id] = segs.as_slice() {
-            if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+        if let ["t", id] = segs.as_slice()
+            && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
                 return Some(PlatformTarget::V2exTopic {
                     id: (*id).to_owned(),
                 });
             }
-        }
         return None;
     }
     if is_domain(&host, "b23.tv") {
@@ -98,8 +94,6 @@ fn extract_bvid(text: &str) -> Option<String> {
     None
 }
 
-/// Detects Reddit's network-policy / login block pages so neither direct, Jina,
-/// nor Exa relays treat a block page as valid article text or bench other sites.
 pub(super) fn is_reddit_block_page(url: &Url, text: &str) -> bool {
     let Some(host) = url.host_str() else {
         return false;
@@ -317,9 +311,9 @@ async fn read_github_issue(
         "[{owner}/{repo} {kind} #{number}] {state} · @{author}\n{}",
         issue["body"].as_str().unwrap_or_default().trim()
     )];
-    if let Ok((200, _, cb)) = comments_res {
-        if let Ok(list) = serde_json::from_str::<Vec<Value>>(&cb) {
-            if !list.is_empty() {
+    if let Ok((200, _, cb)) = comments_res
+        && let Ok(list) = serde_json::from_str::<Vec<Value>>(&cb)
+            && !list.is_empty() {
                 parts.push("--- 评论摘录 ---".to_owned());
                 for c in list.iter().take(GITHUB_MAX_COMMENTS) {
                     let who = c["user"]["login"].as_str().unwrap_or("?");
@@ -335,8 +329,6 @@ async fn read_github_issue(
                     ));
                 }
             }
-        }
-    }
     Ok(WebSearchHit {
         title: format!("{owner}/{repo} #{number} {title}"),
         snippet: parts.join("\n\n"),
@@ -392,7 +384,6 @@ pub(super) async fn search_v2ex_node_or_hot(
         }
         return Ok(parse_v2ex_topics(&body, limit));
     }
-    // V2EX has no public keyword search API; filter hot topics first (fast 1-RTT).
     let hot = fetch_v2ex_hot(30, deadline).await?;
     let tokens = ranking::extract_subject_tokens(raw);
     if tokens.is_empty() {
@@ -427,8 +418,8 @@ pub(super) fn parse_v2ex_topics(body: &str, limit: usize) -> Vec<WebSearchHit> {
             let content = clean_snippet(t["content"].as_str().unwrap_or_default(), 220);
             let date = t["created"]
                 .as_i64()
-                .and_then(|ts| DateTime::from_timestamp(ts, 0))
-                .map(|dt| dt.date_naive().to_string());
+                .and_then(utc_date_from_timestamp)
+                .map(|dt| dt.to_string());
             let prefix = if node.is_empty() {
                 format!("{replies} 回复")
             } else {
@@ -474,15 +465,15 @@ async fn read_v2ex_topic(
     let total_replies = topic["replies"].as_u64().unwrap_or(0);
     let date = topic["created"]
         .as_i64()
-        .and_then(|ts| DateTime::from_timestamp(ts, 0))
-        .map(|dt| dt.date_naive().to_string());
+        .and_then(utc_date_from_timestamp)
+        .map(|dt| dt.to_string());
     let mut parts = vec![format!(
         "@{author}: {}",
         topic["content"].as_str().unwrap_or_default().trim()
     )];
-    if let Ok((200, _, rb)) = replies_res {
-        if let Ok(list) = serde_json::from_str::<Vec<Value>>(&rb) {
-            if !list.is_empty() {
+    if let Ok((200, _, rb)) = replies_res
+        && let Ok(list) = serde_json::from_str::<Vec<Value>>(&rb)
+            && !list.is_empty() {
                 parts.push("--- 回复摘录 ---".to_owned());
                 for r in list.iter().take(V2EX_MAX_REPLIES) {
                     let who = r["member"]["username"].as_str().unwrap_or("?");
@@ -498,8 +489,6 @@ async fn read_v2ex_topic(
                     ));
                 }
             }
-        }
-    }
     Ok(WebSearchHit {
         title: clean_snippet(title, 140),
         snippet: parts.join("\n\n"),
@@ -550,8 +539,8 @@ pub(super) fn parse_bilibili_view(url: &Url, body: &str) -> Option<WebSearchHit>
     let pub_date = d["pubdate"]
         .as_i64()
         .and_then(|ts| ts.checked_add(8 * 3600))
-        .and_then(|ts| DateTime::from_timestamp(ts, 0))
-        .map(|dt| dt.date_naive().to_string());
+        .and_then(utc_date_from_timestamp)
+        .map(|dt| dt.to_string());
     let mut text = format!(
         "UP主 {author} · 分区 {tname} · 时长 {}:{:02} · 播放 {view} · 点赞 {like} · 投币 {coin} · 评论 {reply}",
         duration / 60,
@@ -608,8 +597,8 @@ pub(super) async fn fetch_bilibili_popular(
             let pub_date = v["pubdate"]
                 .as_i64()
                 .and_then(|ts| ts.checked_add(8 * 3600))
-                .and_then(|ts| DateTime::from_timestamp(ts, 0))
-                .map(|dt| dt.date_naive().to_string());
+                .and_then(utc_date_from_timestamp)
+                .map(|dt| dt.to_string());
             let snippet = if desc.is_empty() {
                 format!("UP主 {owner} · 播放 {view}")
             } else {
@@ -655,8 +644,8 @@ pub(super) fn parse_reddit_thread_json(url: &Url, body: &str) -> Option<WebSearc
     let selftext = post["selftext"].as_str().unwrap_or_default().trim();
     let pub_date = post["created_utc"]
         .as_f64()
-        .and_then(|s| DateTime::from_timestamp(s as i64, 0))
-        .map(|dt| dt.date_naive().to_string());
+        .and_then(|s| utc_date_from_timestamp(s as i64))
+        .map(|dt| dt.to_string());
     let mut parts = vec![format!("u/{author} · ▲{score} · {num_comments} 评论")];
     if !selftext.is_empty() {
         parts.push(selftext.to_owned());
@@ -698,8 +687,6 @@ pub(super) fn parse_reddit_thread_json(url: &Url, body: &str) -> Option<WebSearc
     })
 }
 
-/// Detects explicit stock tickers (`600519`, `SH600519`, `HK00700`) or minimal
-/// quote keywords (`股价`/`stock price`/`quote`) without a large Chinese phrase list.
 pub(super) fn stock_query_term(keywords: &str) -> Option<String> {
     let trimmed = keywords.trim();
     let compact = trimmed.trim_start_matches('$').to_ascii_uppercase();
@@ -757,11 +744,10 @@ pub(super) fn direct_tencent_code(term: &str) -> Option<String> {
         };
         return Some(format!("{prefix}{raw}"));
     }
-    if let Some(hk) = raw.strip_prefix("HK") {
-        if (1..=5).contains(&hk.len()) && hk.bytes().all(|b| b.is_ascii_digit()) {
+    if let Some(hk) = raw.strip_prefix("HK")
+        && (1..=5).contains(&hk.len()) && hk.bytes().all(|b| b.is_ascii_digit()) {
             return Some(format!("hk{hk:0>5}"));
         }
-    }
     if (1..=5).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_digit()) {
         return Some(format!("hk{raw:0>5}"));
     }
@@ -858,7 +844,6 @@ pub(super) async fn search_stock_quote(
     let headers = [("User-Agent", APP_UA)];
     let (code, utf8_name) = match direct_tencent_code(&term) {
         Some(c) => {
-            // Best-effort smartbox lookup for UTF-8 display name when budget allows.
             let name = if deadline.saturating_duration_since(Instant::now()) >= Duration::from_millis(1_100) {
                 let encoded: String = form_urlencoded::byte_serialize(term.as_bytes()).collect();
                 let sb_url = format!("https://smartbox.gtimg.cn/s3/?v=2&q={encoded}&t=all");

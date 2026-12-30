@@ -13,8 +13,6 @@ pub(super) fn turn_times(source: Option<MessageTime>, device: Option<MessageTime
     (source_at, source_at.max(dispatch))
 }
 
-// Only the normal DM scheduler may use a cold snapshot to enqueue a plan.
-// Calls read the same slot through living_timeline::call_timeline_note.
 fn private_timeline(
     store: Store,
     card: &str,
@@ -86,7 +84,6 @@ pub(crate) async fn complete_chat_internal(
     let mut clean_turns: Vec<ChatTurnInput> =
         messages.into_iter().map(sanitize_chat_turn).collect();
     let has_content = message_flow::turn_has_wire_content;
-    // A discarded current turn must not move its time note onto an older turn.
     let time_context = time_context.as_ref().filter(|_| {
         clean_turns
             .last()
@@ -114,7 +111,6 @@ pub(crate) async fn complete_chat_internal(
     {
         return err_reply(0, 0, "续发轮缺少已投递的角色回复", model, effort);
     }
-    // Sticker suggestions should not predict typing pauses, reactions or recalls.
     let (interaction_roll, sticker_roll) =
         ring::rand::generate::<[u8; 2]>(&ring::rand::SystemRandom::new())
             .map(|value| {
@@ -149,7 +145,7 @@ pub(crate) async fn complete_chat_internal(
     let query = plain_query.trim();
     let history_recall = asks_about_chat(query);
     let prefers_english = query.is_ascii();
-    let local_offset = device_time.as_ref().map(|(_, time)| *time.offset());
+    let local_offset = device_time.as_ref().map(|(_, time)| time.offset());
     let forget_request = ForgetTarget::from_request(query);
     let remember_request = forget_request.is_none() && asks_to_remember(query);
     let current_stickers = interaction_context.current_stickers.as_deref().unwrap_or_default();
@@ -179,11 +175,9 @@ pub(crate) async fn complete_chat_internal(
     let (source_at, timeline_now_ms) = turn_times(source_time, device_time.map(|(_, time)| time));
     let card_id = active_card.id.clone();
     let timeline_card = active_card;
-    let timeline_offset_minutes = local_offset.map_or(8 * 60, |o| o.local_minus_utc() / 60);
-    // Independent reads (stickers, memory recall, timeline/check-in) share one wall-clock budget.
+    let timeline_offset_minutes = local_offset.map_or(8 * 60, |o| o.seconds() / 60);
     let deadline = Instant::now() + MEMORY_READ_BUDGET;
     let sticker_input = need_labels.then(|| {
-        // A caption may guide a visual reply, but it isn't the user's utterance for memory.
         let cue = if !current_stickers.is_empty() {
             message_flow::current_sticker_cue(&canonical)
                 .or_else(|| {
@@ -312,8 +306,6 @@ pub(crate) async fn complete_chat_internal(
         }
         _ => {
             memory_unavailable = true;
-            // Preserve the last known sticker readiness on transient SQLite timeouts
-            // so the static system prompt prefix does not flap and bust Prompt Cache.
             (
                 LAST_STICKER_READY.load(std::sync::atomic::Ordering::Relaxed),
                 StickerMenu::default(),
@@ -352,8 +344,6 @@ pub(crate) async fn complete_chat_internal(
         ),
     );
     if followup.is_some() {
-        // Carry the relationship and current events across a short continuation,
-        // without creating a second set of topics, quotes, or stylistic cues.
         memory.learned_expressions.clear();
         memory.earlier_user_words.clear();
         memory.dialogue_quotes = None;
@@ -650,7 +640,6 @@ pub(crate) async fn complete_chat_internal(
                     memory_unavailable |= !matches!(committed, Ok(Ok(())));
                 }
             let image_gen_request = parsed.image_gen_request;
-            // The character owns short pauses. A comma is not a send action.
             let mut plan = segmentation::ReplyPlan::authored(
                 parsed.visible,
                 parsed.post_image,
@@ -684,8 +673,6 @@ pub(crate) async fn complete_chat_internal(
                     Err(_) => { memory_unavailable = true; None }
                 }
             } else { None };
-            // A suppressed reaction-only reply has already passed the provider
-            // delivery check and can complete quietly.
             let reaction_emoji = parsed.reaction_emoji.filter(|_| {
                 keep_reaction(
                     interaction_context.consecutive_reactions,
@@ -713,20 +700,17 @@ pub(crate) async fn complete_chat_internal(
                 command.delay_sec.unwrap_or_else(|| {
                     let gap = time_context.and_then(|context| {
                         let previous = parse_message_time(context.previous_message_at.as_deref())?;
-                        Some(source_time?.signed_duration_since(previous).num_milliseconds())
+                        Some(source_time?.signed_duration_since(previous).as_millis() as i64)
                     });
                     state_attention.unwrap_or_default().with_chat_gap(gap).followup_delay_sec()
                 })
             });
             if followup.is_none() {
                 let ended_at = now_ms();
-                // A topic mentioned by either speaker is not a change in the role's life.
                 let cue = parsed.state.filter(|_| !crate::memory::has_scene_direction(query));
                 if cue.is_some() || (!memory_command && crate::living_timeline::is_late_night(
                     crate::living_timeline::resolve_local_clock(ended_at, timeline_offset_minutes).minute_of_day,
                 )) {
-                    // Commit reactive timeline updates off the reply critical path;
-                    // Store::write still honors request cancellation.
                     tokio::task::spawn_blocking(move || {
                         if let Ok(store) = Store::current() {
                             let _ = crate::living_timeline::apply_reactive_replan(
@@ -740,8 +724,6 @@ pub(crate) async fn complete_chat_internal(
             if let Some((store, card)) =
                 deferred_plan.filter(|_| !request_tasks::cancelled(request_id))
             {
-                // Start only after the chat and its segmentation have finished. A
-                // concurrent replan or proactive worker may already own this day.
                 tokio::spawn(async move {
                     if crate::living_timeline::ensure_daily_plan_and_live_state(
                         &store,

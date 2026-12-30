@@ -1,4 +1,3 @@
-//! Deterministic $0 offline maintenance, candidate clustering, and exact dedup.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -223,7 +222,6 @@ pub(super) fn merge_notes_tx(
     else {
         return Ok(false);
     };
-    // Never silently overwrite or retire a protected note.
     if note_is_protected(&drop, edited) {
         return Ok(false);
     }
@@ -239,7 +237,6 @@ pub(super) fn merge_notes_tx(
          FROM memory_entities WHERE card_id=?1 AND note_id=?3",
         params![card, keep_id, drop_id],
     )?;
-    // Repoint any portrait source referencing the retired duplicate to the canonical note.
     tx.execute(
         "INSERT OR IGNORE INTO portrait_sources(card_id, note_id, faded_at_reflection)
          SELECT card_id, ?2, faded_at_reflection
@@ -250,7 +247,6 @@ pub(super) fn merge_notes_tx(
         "DELETE FROM portrait_sources WHERE card_id=?1 AND note_id=?2",
         params![card, drop_id],
     )?;
-    // Repoint any topic source referencing the retired duplicate to the canonical note.
     tx.execute(
         "INSERT OR IGNORE INTO dream_topic_sources(card_id, slug, source_type, source_id, conversation_id)
          SELECT card_id, slug, 'note', ?2, ''
@@ -405,10 +401,6 @@ pub(super) fn check_consolidation_needed_in_tx(
 }
 
 impl Store {
-    /// Zero-cost offline maintenance: deletes expired `recent_states`, prunes
-    /// dead `portrait_sources` and `dream_topic_sources`, performs exact
-    /// `normalized` deduplication preserving all `memory_evidence`, recomputes
-    /// `memories.is_current`, and records `dream_runs(mode='local')`.
     pub(crate) fn run_local_maintenance(
         &self,
         card: &str,
@@ -447,8 +439,6 @@ impl Store {
             )?;
             let mut cleared_auto_impression = false;
             let dead_portrait = if dead_portrait_exists && !manual_impression && has_impression {
-                // Immediately erase the invalidated auto impression and all its
-                // portrait_sources rows (PRAGMA secure_delete=ON overwrites pages).
                 tx.execute(
                     "UPDATE role_memory SET impression='' WHERE card_id=?1 AND manual_impression=0",
                     [card],
@@ -472,9 +462,6 @@ impl Store {
                 )? as u32
             };
 
-            // Enforce the all-sources-must-be-live invariant on dream_topics BEFORE
-            // pruning any individual source row so a multi-source summary never
-            // survives after one of its citations dies.
             let dead_topics = super::delete_topics_with_dead_sources(
                 tx,
                 card,
@@ -526,7 +513,6 @@ impl Store {
                     [card],
                 )? as u32;
 
-            // Exact normalized dedup across live DM notes of the same kind.
             let edited = load_edited_ids(tx, card)?;
             let mut by_key: BTreeMap<(u8, String), Vec<Memory>> = BTreeMap::new();
             {
@@ -554,7 +540,6 @@ impl Store {
                 if group.len() < 2 {
                     continue;
                 }
-                // Pick best canonical: protected notes stay ahead in ORDER BY.
                 let canonical = &group[0];
                 for dup in &group[1..] {
                     if note_is_protected(dup, &edited) {
@@ -568,8 +553,6 @@ impl Store {
 
             recompute_card_is_current(tx, card)?;
 
-            // Clear stale pending flags on SelfEvent (`kind=2`) notes and clear
-            // `revoice_pending` when there are no consolidation notes and no impression.
             tx.execute(
                 "UPDATE memories SET pending=0 WHERE card_id=?1 AND source_scope='dm' AND kind=2 AND pending=1",
                 [card],
@@ -582,8 +565,6 @@ impl Store {
                 )?;
             }
 
-            // Wake consolidation cleanly on the surviving highest-salience note
-            // after dedup without touching `revoice_pending`.
             if cleared_auto_impression {
                 tx.execute(
                     &format!(
@@ -630,8 +611,6 @@ impl Store {
         })
     }
 
-    /// Read-only check used by `dream_delay()` to see whether automatic deep
-    /// dreaming has work to do under the internal 24h throttle.
     pub(in crate::memory) fn needs_consolidation(
         &self,
         card: &str,

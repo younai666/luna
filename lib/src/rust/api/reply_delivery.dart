@@ -9,7 +9,7 @@ import 'chat_completion.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `followup_delay_sec`, `natural_pause`, `starts_hesitation`, `with_chat_gap`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`, `fmt`
 
 PlatformInt64 replyReadingMs({
   required ReplyAttention attention,
@@ -21,8 +21,6 @@ PlatformInt64 replyReadingMs({
   photos: photos,
 );
 
-/// Absolute times shared by history, typing indicators and Android notifications.
-/// `not_before_ms` also lets a foreground continuation preload silently.
 List<ReplyDeliveryTiming> planReplyDelivery({
   required List<ReplyDeliveryBubble> bubbles,
   required ReplyAttention attention,

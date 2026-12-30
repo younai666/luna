@@ -75,7 +75,6 @@ internal class LunaForegroundTaskService : Service() {
         if (timedOut) return
         timedOut = true
         Log.i("LunaForegroundService", "shortService timed out; WorkManager recovery is already queued")
-        // Release the service without clearing process-wide execution ownership.
         finishService()
     }
 

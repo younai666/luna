@@ -13,8 +13,6 @@ use super::{
     UNWITHDRAWN_GROUP_NOTE,
 };
 
-// Unlike durable group facts, a DM projection always needs current evidence.
-// A cleared, expired or withdrawn private source cannot cross into a group.
 pub(in crate::memory) const PUBLIC_DM_LIVE_EVIDENCE: &str = "m.source_scope='dm' AND m.group_summary IS NOT NULL
     AND m.kind=0 AND m.emotion<4
     AND EXISTS(SELECT 1 FROM memory_evidence e WHERE e.card_id=m.card_id AND e.note_id=m.note_id)
@@ -143,7 +141,7 @@ pub(crate) fn group_dialogue_context(
         let rows = statement.query_map(
             named_params! {
                 ":card": card, ":group_id": group_id, ":group_scope": group_scope, ":today": today,
-                ":cutoff": cutoff, ":before": before, ":limit": pin_limit,
+                ":cutoff": cutoff, ":before": before, ":limit": pin_limit as i64,
             },
             Memory::read,
         )?;
@@ -178,8 +176,6 @@ pub(crate) fn group_dialogue_context(
             hits.extend(rank_hit(note, matched, &activity, query));
         }
 
-        // Match the projection itself. The raw DM text and its tags must not
-        // act as a keyword side channel into the group.
         let query_words = query.keywords.query_terms();
         if !query_words.is_empty() {
             let words = serde_json::to_string(&query_words)?;
@@ -267,7 +263,7 @@ pub(crate) fn group_dialogue_context(
         for note in statement.query_map(
             named_params! {
                 ":card": card, ":group_scope": group_scope, ":today": today,
-                ":cutoff": cutoff, ":before": before, ":limit": limit,
+                ":cutoff": cutoff, ":before": before, ":limit": limit as i64,
             },
             Memory::read,
         )? {
@@ -296,7 +292,7 @@ pub(crate) fn group_dialogue_context(
         let hist = super::current_state(":before");
         (make("m.is_current=1"), make(&hist))
     });
-    let after = cutoff.max(before - GAP.num_milliseconds());
+    let after = cutoff.max(before - GAP.as_millis() as i64);
     let mut daily = db.prepare_cached(pick(&DAILY_SQL))?;
     for summary in daily.query_map(
         named_params! {
@@ -356,7 +352,7 @@ pub(super) fn recent_group_updates(
                  WHERE h.card_id=?1 AND h.group_id=u.group_id AND h.message_id=u.message_id)))
          ORDER BY m.sent_at_ms DESC,m.row_id DESC LIMIT 30",
     )?;
-    let after = cutoff.max(before - GAP.num_milliseconds());
+    let after = cutoff.max(before - GAP.as_millis() as i64);
     let rows = statement.query_map(params![card, after, before, cutoff], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -386,7 +382,6 @@ pub(super) fn recent_group_updates(
         let score = if hit.precise { hit.relevance } else { 0.0 };
         candidates.push((hit.precise, score, id, turn, line));
     }
-    // Stable sort keeps recency on ties; apply per-group limits after ranking.
     candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)));
     let mut counts = BTreeMap::<_, usize>::new();
     let mut updates = Vec::new();

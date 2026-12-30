@@ -238,7 +238,6 @@ fn read_png(bytes: &[u8]) -> Result<(Vec<u8>, TavernCard), String> {
     let (reader, image, pixels) = decode_pixels(bytes, true)?;
     let info = reader.info();
     let mut metadata = None;
-    // Luna exports V2. When both tags occur in an external PNG, use its V3 card.
     for key in ["ccv3", "chara"] {
         let encoded = if let Some(chunk) = info
             .utf8_text
@@ -278,7 +277,6 @@ fn read_png(bytes: &[u8]) -> Result<(Vec<u8>, TavernCard), String> {
         }
     }
     let metadata = metadata.ok_or("PNG 未包含 chara 或 ccv3 角色卡数据")?;
-    // A fresh PNG contains only decoded pixels, never embedded third-party metadata.
     let avatar = if metadata
         .extensions
         .luna
@@ -326,8 +324,6 @@ fn encode_card(source: CharacterCardExportSourceDto) -> Result<Vec<u8>, String> 
         return Err("角色卡设定超过 512 KiB".into());
     }
     let text = general_purpose::STANDARD.encode(json);
-    // Android supplies just the initial's alpha mask for the placeholder.
-    // Rust creates the colored carrier and encodes the PNG in both cases.
     let (image, pixels) = if generated_avatar {
         const SIDE: usize = 128;
         if source.artwork.len() != SIDE * SIDE {

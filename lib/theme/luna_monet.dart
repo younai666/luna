@@ -4,8 +4,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-/// Reads Android 12+ system Monet accent colors and extracts wallpaper seeds
-/// off the build path using Flutter's built-in `ColorScheme.fromImageProvider`.
 class LunaMonetService {
   const LunaMonetService._();
 
@@ -15,7 +13,6 @@ class LunaMonetService {
 
   static bool get _isAndroid => !kIsWeb && Platform.isAndroid;
 
-  /// Fetches `android.R.color.system_accent1_500` on Android 12+ (API 31+).
   static Future<Color?> refreshSystemAccent() async {
     if (!_isAndroid) return systemAccent.value;
     try {
@@ -34,8 +31,6 @@ class LunaMonetService {
     }
   }
 
-  /// Asynchronously extracts a dominant Monet seed ARGB from a persisted
-  /// wallpaper file without heavy third-party plugins.
   static Future<int> extractWallpaperSeed(String imagePath) async {
     final String trimmed = imagePath.trim();
     if (trimmed.isEmpty) return 0;

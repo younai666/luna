@@ -13,7 +13,6 @@ import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_surface.dart';
 
-/// A transient preview. Only the explicit check button returns a color to save.
 Future<Color?> showLunaColorPalette(
   BuildContext anchorContext, {
   required Color initialColor,

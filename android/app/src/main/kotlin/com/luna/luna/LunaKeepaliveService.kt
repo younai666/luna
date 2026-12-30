@@ -11,10 +11,6 @@ import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 
-/**
- * Optional user-enabled keepalive service (default OFF; zero background footprint when idle).
- * Only started from foreground or when battery-optimization exemption is active.
- */
 internal class LunaKeepaliveService : Service() {
     companion object {
         private const val TAG = "LunaKeepaliveService"
@@ -28,7 +24,6 @@ internal class LunaKeepaliveService : Service() {
                 return
             }
             if (!fromForeground && !LunaBatteryOptimizationHelper.isIgnoringBatteryOptimizations(appContext)) {
-                // Follow Android 14+ / ntfy rules: never attempt illegal background FGS start.
                 return
             }
             try {

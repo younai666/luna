@@ -26,7 +26,6 @@ fn group_image_policy_grants_independent_slots_to_director_speakers_and_shares_f
     assert!(policy.allowed_for("card_2", &["card_1".into()]));
     assert!(!policy.allowed_for("card_0", &[]));
 
-    // Director omitted or timed out -> single shared fallback slot.
     let fallback = images::ImagePolicy::from_turn(&user, None);
     assert_eq!(
         fallback.permission("card_0", true, false, true, &[]),
@@ -39,7 +38,6 @@ fn group_image_policy_grants_independent_slots_to_director_speakers_and_shares_f
     assert!(fallback.allowed_for("card_0", &[]));
     assert!(!fallback.allowed_for("card_1", &["card_0".into()]));
 
-    // Legacy plan JSON without `image_speakers` deserializes cleanly.
     let legacy_json = r#"{"turn_id":"t1","user_message_id":"u1","mode":"respond","speakers":[],"reactions":[],"late_lurker":null,"ai_sticker_budget":1}"#;
     let decoded: GroupTurnPlanDto = serde_json::from_str(legacy_json).unwrap();
     assert_eq!(decoded.image_speakers, None);
@@ -72,7 +70,6 @@ async fn director_driven_image_intent_handles_multiple_speakers_unconfigured_fil
         .map(|entry| entry["n"].as_u64().unwrap() as usize)
         .collect();
     assert_eq!(can_image_flags.len(), 3);
-    // Ask director for 3 capable speakers plus one non-capable speaker (`image:true` on unconfigured must be ignored).
     let capable_1 = can_image_flags[0];
     let capable_2 = can_image_flags[1];
     let capable_3 = can_image_flags[2];
@@ -91,7 +88,6 @@ async fn director_driven_image_intent_handles_multiple_speakers_unconfigured_fil
     }
     assert_ne!(plan.late_lurker.as_deref(), Some("card_1"));
 
-    // Every designated speaker receives ImagePermission::Requested and keeps static system identical.
     let policy = images::ImagePolicy::from_turn(&user, plan.image_speakers.as_deref());
     let mut sys_bytes = None;
     for (idx, id) in chosen_images.iter().enumerate() {
@@ -108,7 +104,6 @@ async fn director_driven_image_intent_handles_multiple_speakers_unconfigured_fil
         }
     }
 
-    // A lone image-capable member outside the top 6 still enters the director shortlist.
     let lone_selection = director::Preselection::new(
         director::TurnContext {
             turn_id: "lone-image", user: &user, quote: None, history: &[], relations: &[],

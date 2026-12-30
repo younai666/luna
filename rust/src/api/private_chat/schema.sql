@@ -26,8 +26,6 @@ CREATE INDEX private_chat_timed ON private_chat_messages(conversation_id, positi
 CREATE INDEX private_chat_deferred ON private_chat_messages(conversation_id)
     WHERE deferred = 1;
 
--- Existence of this row marks legacy import committed. An outstanding archive
--- rename is recorded here so a restart can finish it without rereading JSON.
 CREATE TABLE private_chat_state (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     active_conversation_id TEXT REFERENCES private_chat_conversations(id) ON DELETE SET NULL,

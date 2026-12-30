@@ -2,13 +2,12 @@ use super::*;
 
 #[test]
 fn continuous_chat_dates_and_three_hour_exchange_boundaries() {
-    use chrono::TimeZone;
     let fixture = Fixture::new();
     let store = fixture.open();
-    let base = chrono::Utc
-        .with_ymd_and_hms(2026, 12, 3, 8, 0, 0)
+    let base = jiff::tz::Offset::UTC
+        .to_timestamp(jiff::civil::date(2026, 12, 3).at(8, 0, 0, 0))
         .unwrap()
-        .timestamp_millis();
+        .as_millisecond();
     let hour = 3_600_000;
     let mut messages = vec![];
     for (i, (offset, date, text)) in [
@@ -153,7 +152,6 @@ fn editing_shared_evidence_keeps_subject_and_source_and_explicit_deletion_hides_
             Ok(())
         })
         .unwrap();
-    // An explicit memory may have been created before its source was indexed.
     store
         .write_with(|tx| {
             tx.execute("UPDATE memories SET origin=2", [])?;

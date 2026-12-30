@@ -142,8 +142,6 @@ fn private_recall_does_not_send_a_lookup_without_an_explicit_public_subject() {
 fn weekday_weather_can_prefetch_a_public_city() {
     let current = "查苏州周六天气";
     let turns = [turn("user", current)];
-    // Native-tool sessions leave text weather queries to the model's tool call,
-    // while the underlying directive planner still normalizes the public city.
     assert!(plan_preflight_for_tools(&turns, current).is_none());
     let Some(Lookup::Explicit(query)) = plan(&turns) else {
         panic!("explicit weekday weather did not normalize");
@@ -382,8 +380,6 @@ fn photo_caption_and_previous_turn_cannot_trigger_new_public_search() {
     let memory = DialogueContext::default();
     let photos = [turn_with_photo];
     assert!(plan_preflight_for_tools(&photos, "看这个").is_none());
-    // Under Decision #3, visual turns only require non-empty authored text;
-    // caption-only turns remain blocked.
     assert!(matches!(from_web_search_tool(&args, "看这个", &photos, &memory), ToolDecision::Run(_)));
     assert!(matches!(from_web_search_tool(&args, "", &photos, &memory), ToolDecision::Blocked(_)));
     let older = [turn("user", "联网查一下苏州博物馆票价"), turn("assistant", "上一条已经说完。")];
@@ -681,7 +677,6 @@ fn explicit_queries_keep_private_data_local_and_public_terms_intact() {
 #[test]
 fn native_web_tool_drops_rigid_keyword_gates_and_keeps_precise_privacy_firewall() {
     let empty = DialogueContext::default();
-    // Colloquial / rewritten / non-question / no-quotes queries are naturally authorized.
     let ToolDecision::Run(SearchTarget::Query(q)) = from_web_search_tool(
         &serde_json::json!({
             "query": "达芬奇密码 小说 结局",
@@ -723,7 +718,6 @@ fn native_web_tool_drops_rigid_keyword_gates_and_keeps_precise_privacy_firewall(
     assert!(q.release.is_some());
     assert!(q.refresh);
 
-    // Real secrets, phones, private passwords, addresses, and explicit suppression stay blocked.
     for (args, current) in [
         (serde_json::json!({"query": "password=hunter2"}), "帮我找密码"),
         (serde_json::json!({"query": "sk-1234567890abcdefghij"}), "密钥"),
@@ -742,7 +736,6 @@ fn native_web_tool_drops_rigid_keyword_gates_and_keeps_precise_privacy_firewall(
         );
     }
 
-    // Weather tool still refuses a fictional persona city not grounded in user dialogue/memory.
     let persona_only = DialogueContext {
         impression: "你是住在巴黎的虚构角色。".into(),
         observations: vec!["用户现在在杭州。".into()],
@@ -767,7 +760,6 @@ fn native_web_tool_drops_rigid_keyword_gates_and_keeps_precise_privacy_firewall(
     };
     assert_eq!(weather_q.keywords, "杭州 天气");
 
-    // read_url only authorizes exact user-provided public HTTPS links (no injected query params).
     let turns = [turn("user", "帮我看看 https://example.org/notes")];
     assert!(matches!(
         from_read_url_tool(
@@ -777,8 +769,6 @@ fn native_web_tool_drops_rigid_keyword_gates_and_keeps_precise_privacy_firewall(
         ),
         ToolDecision::Run(SearchTarget::Article(_))
     ));
-    // Under Decision #5, read_url allows credential-free public HTTPS URLs;
-    // access_token/private/local URLs remain blocked.
     assert!(matches!(
         from_read_url_tool(
             &serde_json::json!({"url": "https://example.org/notes?access_token=secret"}),
@@ -796,8 +786,6 @@ fn native_web_tool_drops_rigid_keyword_gates_and_keeps_precise_privacy_firewall(
         ToolDecision::Blocked(_)
     ));
 
-    // Native-tool preflight only fast-paths pasted public HTTPS links and
-    // memory-scoped privacy boundaries; text queries stay in the native tool loop.
     assert!(plan_preflight_for_tools(&[turn("user", "今天北京天气怎么样？")], "今天北京天气怎么样？").is_none());
     assert!(plan_preflight_for_tools(&[turn("user", "搜一下八股鱼")], "搜一下八股鱼").is_none());
     assert!(matches!(
@@ -819,7 +807,6 @@ fn memory_search_taint_guard_allows_weather_city_and_blocks_private_quotes() {
             "[ref: msg:chat_1:7] 2026-12-05 · 对方说「我叫张三，住在幸福路」".into(),
         ],
     };
-    // Round 2 weather query using verified public city from Round 1 memory_search succeeds & normalizes.
     match from_web_search_tool_with_taint(
         &serde_json::json!({"query": "杭州天气", "category": "weather"}),
         "我那边今天需要带伞吗？",
@@ -830,7 +817,6 @@ fn memory_search_taint_guard_allows_weather_city_and_blocks_private_quotes() {
         ToolDecision::Run(SearchTarget::Query(q)) => assert_eq!(q.keywords, "杭州 天气"),
         other => panic!("expected normalized weather query, got {other:?}"),
     }
-    // Detailed street address span does NOT ground a weather city query.
     assert!(matches!(
         from_web_search_tool_with_taint(
             &serde_json::json!({"query": "成都天气", "category": "weather"}),
@@ -841,7 +827,6 @@ fn memory_search_taint_guard_allows_weather_city_and_blocks_private_quotes() {
         ),
         ToolDecision::Blocked(_)
     ));
-    // Round 2 general query echoing private L2 quote span is blocked!
     assert!(matches!(
         from_web_search_tool_with_taint(
             &serde_json::json!({"query": "蓝鲸七号 什么意思"}),
@@ -852,7 +837,6 @@ fn memory_search_taint_guard_allows_weather_city_and_blocks_private_quotes() {
         ),
         ToolDecision::Blocked(_)
     ));
-    // Bypass 1 regression: " · " inside a recalled quote must NOT hide earlier private details.
     assert!(matches!(
         from_web_search_tool_with_taint(
             &serde_json::json!({"query": "王小明"}),
@@ -863,7 +847,6 @@ fn memory_search_taint_guard_allows_weather_city_and_blocks_private_quotes() {
         ),
         ToolDecision::Blocked(_)
     ));
-    // Bypass 2 regression: 2-char CJK personal name bounded by punctuation must be blocked.
     assert!(matches!(
         from_web_search_tool_with_taint(
             &serde_json::json!({"query": "张三"}),
@@ -874,7 +857,6 @@ fn memory_search_taint_guard_allows_weather_city_and_blocks_private_quotes() {
         ),
         ToolDecision::Blocked(_)
     ));
-    // Round 2 general query about a public entity authored by the user still passes.
     assert!(matches!(
         from_web_search_tool_with_taint(
             &serde_json::json!({"query": "Rust 最新版本", "category": "release"}),
@@ -963,7 +945,6 @@ fn discovered_refs_and_new_tools_enforce_privacy_and_slug_guards() {
     );
     assert!(refs.resolve("web:2").is_none());
 
-    // ref_id allowed on public turn with focus/mode; blocked on chat-memory turns and unknown ids.
     let ToolDecision::Run(SearchTarget::Read(req)) = from_read_url_tool_with_refs(
         &serde_json::json!({"ref_id": "web:1", "mode": "thread", "focus": "async runtime"}),
         "帮我查一下 Rust 仓库",
@@ -978,7 +959,6 @@ fn discovered_refs_and_new_tools_enforce_privacy_and_slug_guards() {
     assert_eq!(req.focus.as_deref(), Some("async runtime"));
     assert_eq!(req.max_chars, 2400);
 
-    // Sensitive focus must be dropped silently rather than passed along.
     let ToolDecision::Run(SearchTarget::Read(req_scrub)) = from_read_url_tool_with_refs(
         &serde_json::json!({"ref_id": "web:1", "focus": "我的手机号 13812345678"}),
         "帮我查一下 Rust 仓库",
@@ -990,7 +970,6 @@ fn discovered_refs_and_new_tools_enforce_privacy_and_slug_guards() {
     };
     assert!(req_scrub.focus.is_none());
 
-    // Under Decision #4, ref_id reads are allowed on mixed memory turns; MemoryTaintContext guards outbound queries.
     assert!(matches!(
         from_read_url_tool_with_refs(
             &serde_json::json!({"ref_id": "web:1"}),
@@ -1012,7 +991,6 @@ fn discovered_refs_and_new_tools_enforce_privacy_and_slug_guards() {
         ToolDecision::Blocked(_)
     ));
 
-    // web_trends allows valid sources/region slugs and blocks injection/memory turns.
     let ToolDecision::Run(SearchTarget::Trends(tr)) = from_web_trends_tool(
         &serde_json::json!({"source": "x_trends", "region": "Japan", "limit": 10}),
         "日本 X 上现在什么火",
@@ -1029,7 +1007,6 @@ fn discovered_refs_and_new_tools_enforce_privacy_and_slug_guards() {
         ),
         ToolDecision::Blocked(_)
     ));
-    // Under Decision #4, web_trends stays open on memory-referencing turns (still respects suppression).
     assert!(matches!(
         from_web_trends_tool(
             &serde_json::json!({"source": "weibo"}),
@@ -1045,7 +1022,6 @@ fn discovered_refs_and_new_tools_enforce_privacy_and_slug_guards() {
         ToolDecision::Blocked(_)
     ));
 
-    // New web_search platforms & market category.
     let empty_mem = DialogueContext::default();
     for (plat, expected) in [
         ("github", SocialPlatform::GitHub),

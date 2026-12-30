@@ -7,7 +7,6 @@ use super::{
 };
 use serde_json::Value;
 
-/// Parses RSS 2.0 item entries from Bing and Google News.
 pub(crate) fn parse_rss_items(xml: &str, source: &'static str, limit: usize) -> Vec<WebSearchHit> {
     if limit == 0 {
         return Vec::new();
@@ -29,7 +28,6 @@ pub(crate) fn parse_rss_items(xml: &str, source: &'static str, limit: usize) -> 
         let raw_desc = extract_xml_tag(block, "description")
             .map(|s| clean_snippet(&decode_xml_entities(s), 300))
             .unwrap_or_default();
-        // Google's single-article description is the linked headline and publisher.
         let repeated_title =
             !title.is_empty() && normalize_title_key(&raw_desc) == normalize_title_key(&title);
         let snippet = if repeated_title {
@@ -60,17 +58,15 @@ pub(crate) fn parse_rss_items(xml: &str, source: &'static str, limit: usize) -> 
 }
 
 fn compact_rss_date(raw: &str, source: &str) -> Option<String> {
-    let date = chrono::DateTime::parse_from_rfc2822(raw.trim()).ok()?;
+    let date = crate::chat_time::MessageTime::parse_from_rfc2822(raw.trim())?;
     let day = if matches!(source, "bing_news_zh" | "google_news_rss_zh") {
-        date.with_timezone(&chrono::FixedOffset::east_opt(8 * 3600)?)
-            .date_naive()
+        date.with_timezone(jiff::tz::Offset::constant(8)).date_naive()
     } else {
         date.date_naive()
     };
     Some(day.to_string())
 }
 
-/// Parses 360 Search HTML (`li class="res-list"`) distilled from `free-search-mcp/so360.rs`.
 pub(crate) fn parse_so360_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
     if limit == 0 {
         return Vec::new();
@@ -177,8 +173,8 @@ pub(super) fn parse_bilibili_json(
             let pub_date = published_at
                 .and_then(|date| i64::try_from(date).ok())
                 .and_then(|date| date.checked_add(8 * 3600))
-                .and_then(|date| chrono::DateTime::from_timestamp(date, 0))
-                .map(|date| date.date_naive().to_string());
+                .and_then(crate::chat_time::utc_date_from_timestamp)
+                .map(|date| date.to_string());
             Some(WebSearchHit {
                 title,
                 snippet,
@@ -191,7 +187,6 @@ pub(super) fn parse_bilibili_json(
         .collect())
 }
 
-/// Brave's organic result markup is keyed by data-type="web".
 pub(super) fn parse_brave_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
     opening_tags(html, "div")
         .filter_map(|(start, tag)| {
@@ -296,7 +291,6 @@ fn element_with_class<'a>(html: &'a str, element: &'static str, class: &str) -> 
     })
 }
 
-/// Parses Yahoo! JAPAN organic Google-indexed HTML (`sw-Card Algo`, with `sw-CardBase` fallback).
 pub(crate) fn parse_yahoojp_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
     if limit == 0 {
         return Vec::new();
@@ -424,9 +418,9 @@ pub(in crate::api) fn decode_xml_entities(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
-        if bytes[i] == b'&' {
-            if let Some(semi_rel) = bytes[i..].iter().take(11).position(|&byte| byte == b';') {
-                if semi_rel <= 10 {
+        if bytes[i] == b'&'
+            && let Some(semi_rel) = bytes[i..].iter().take(11).position(|&byte| byte == b';')
+                && semi_rel <= 10 {
                     let entity = &input[i + 1..i + semi_rel];
                     let decoded = match entity {
                         "amp" => Some('&'),
@@ -451,8 +445,6 @@ pub(in crate::api) fn decode_xml_entities(input: &str) -> String {
                         continue;
                     }
                 }
-            }
-        }
         if let Some(ch) = input[i..].chars().next() {
             out.push(ch);
             i += ch.len_utf8();
@@ -521,7 +513,7 @@ mod tests {
 
     #[test]
     fn bilibili_json_normalizes_public_video_citations_and_reports_walls() {
-        let t = chrono::DateTime::parse_from_rfc3339("2026-12-07T19:00:00Z")
+        let t = crate::chat_time::MessageTime::parse_from_rfc3339("2026-12-07T19:00:00Z")
             .unwrap()
             .timestamp() as u64;
         let body = serde_json::json!({"code":0,"data":{"result":[

@@ -131,7 +131,7 @@ fn dream(
         ensure_headless_storage(std::str::from_utf8(storage)?)?;
     }
     let Some((card, _)) = character_reply_context(Some(id)) else {
-        return Ok(json!({"ok":true})); // Removed while queued.
+        return Ok(json!({"ok":true}));
     };
     let Some(text) = vault else {
         let delay = Store::current()?.dream_delay(&card, at, offset)?;
@@ -139,7 +139,6 @@ fn dream(
     };
     let _guard = HeadlessVaultGuard::enter(text, &[])?;
     let today = crate::living_timeline::resolve_local_clock(at, offset).local_date;
-    // Run CoW-staged sleep consolidation under the same per-card flight as manual refresh.
     let outcome = runtime()?.block_on(crate::memory::consolidate(
         card.id,
         today,
@@ -281,9 +280,6 @@ pub(crate) fn jni_finalize_inbox_media(
     })())
 }
 
-// ============================================================================
-// Raw JNI C-ABI bindings matching Android NDK `jni.h` JNINativeInterface slots
-// ============================================================================
 
 pub(crate) type JniEnv = *const *const *const c_void;
 pub(crate) type Jobject = *mut c_void;
@@ -295,43 +291,54 @@ const SLOT_NEW_BYTE_ARRAY: usize = 176;
 const SLOT_GET_BYTE_ARRAY_REGION: usize = 200;
 const SLOT_SET_BYTE_ARRAY_REGION: usize = 208;
 
+// SAFETY: Caller must pass a valid JNIEnv pointer and either null or a valid jbyteArray owned by the current JNI frame.
 unsafe fn read_jbyte_array(env: JniEnv, arr: JbyteArray) -> Zeroizing<Vec<u8>> {
     if env.is_null() || arr.is_null() {
         return Zeroizing::new(Vec::new());
     }
-    let vtable = *env;
+    let vtable = unsafe { *env };
+    if vtable.is_null() {
+        return Zeroizing::new(Vec::new());
+    }
     let get_len: unsafe extern "system" fn(JniEnv, JbyteArray) -> Jsize =
-        std::mem::transmute(*vtable.add(SLOT_GET_ARRAY_LENGTH));
-    let len = get_len(env, arr);
+        unsafe { std::mem::transmute(*vtable.add(SLOT_GET_ARRAY_LENGTH)) };
+    let len = unsafe { get_len(env, arr) };
     if len <= 0 {
         return Zeroizing::new(Vec::new());
     }
     let mut buf = Zeroizing::new(vec![0u8; len as usize]);
     let get_region: unsafe extern "system" fn(JniEnv, JbyteArray, Jsize, Jsize, *mut i8) =
-        std::mem::transmute(*vtable.add(SLOT_GET_BYTE_ARRAY_REGION));
-    get_region(env, arr, 0, len, buf.as_mut_ptr().cast::<i8>());
+        unsafe { std::mem::transmute(*vtable.add(SLOT_GET_BYTE_ARRAY_REGION)) };
+    unsafe { get_region(env, arr, 0, len, buf.as_mut_ptr().cast::<i8>()) };
     buf
 }
 
+// SAFETY: Caller must pass a valid JNIEnv pointer attached to the current thread.
 unsafe fn write_jbyte_array(env: JniEnv, data: &[u8]) -> JbyteArray {
     if env.is_null() {
         return std::ptr::null_mut();
     }
-    let vtable = *env;
+    let vtable = unsafe { *env };
+    if vtable.is_null() {
+        return std::ptr::null_mut();
+    }
     let new_arr: unsafe extern "system" fn(JniEnv, Jsize) -> JbyteArray =
-        std::mem::transmute(*vtable.add(SLOT_NEW_BYTE_ARRAY));
-    let len = i32::try_from(data.len()).unwrap_or(0);
-    let out = new_arr(env, len);
+        unsafe { std::mem::transmute(*vtable.add(SLOT_NEW_BYTE_ARRAY)) };
+    let Ok(len) = i32::try_from(data.len()) else {
+        return std::ptr::null_mut();
+    };
+    let out = unsafe { new_arr(env, len) };
     if out.is_null() || len == 0 {
         return out;
     }
     let set_region: unsafe extern "system" fn(JniEnv, JbyteArray, Jsize, Jsize, *const i8) =
-        std::mem::transmute(*vtable.add(SLOT_SET_BYTE_ARRAY_REGION));
-    set_region(env, out, 0, len, data.as_ptr().cast::<i8>());
+        unsafe { std::mem::transmute(*vtable.add(SLOT_SET_BYTE_ARRAY_REGION)) };
+    unsafe { set_region(env, out, 0, len, data.as_ptr().cast::<i8>()) };
     out
 }
 
-#[no_mangle]
+// SAFETY: Invoked by the Android JVM with valid JNI references for the duration of the call.
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeExecuteDetachedJob(
     env: JniEnv,
     _class: Jobject,
@@ -340,15 +347,18 @@ pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeExecuteD
     image_vault_json: JbyteArray,
     job_id: JbyteArray,
 ) -> JbyteArray {
-    let dir = read_jbyte_array(env, storage_dir);
-    let text_vault = read_jbyte_array(env, text_vault_json);
-    let image_vault = read_jbyte_array(env, image_vault_json);
-    let job = read_jbyte_array(env, job_id);
-    let res = jni_exec_detached_job(&dir, &text_vault, &image_vault, &job);
-    write_jbyte_array(env, &res)
+    unsafe {
+        let dir = read_jbyte_array(env, storage_dir);
+        let text_vault = read_jbyte_array(env, text_vault_json);
+        let image_vault = read_jbyte_array(env, image_vault_json);
+        let job = read_jbyte_array(env, job_id);
+        let res = jni_exec_detached_job(&dir, &text_vault, &image_vault, &job);
+        write_jbyte_array(env, &res)
+    }
 }
 
-#[no_mangle]
+// SAFETY: Invoked by the Android JVM with valid JNI references for the duration of the call.
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeDream(
     env: JniEnv,
     _class: Jobject,
@@ -358,18 +368,21 @@ pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeDream(
     now_ms: i64,
     offset: i32,
 ) -> JbyteArray {
-    let dir = read_jbyte_array(env, storage);
-    let id = read_jbyte_array(env, card);
-    let text = read_jbyte_array(env, text_vault);
-    let vault = (!text_vault.is_null()).then_some(text.as_slice());
-    let response = match dream(&dir, &id, vault, now_ms, offset) {
-        Ok(result) => json_ok(&result),
-        Err(error) => json_err(&error.to_string()),
-    };
-    write_jbyte_array(env, &response)
+    unsafe {
+        let dir = read_jbyte_array(env, storage);
+        let id = read_jbyte_array(env, card);
+        let text = read_jbyte_array(env, text_vault);
+        let vault = (!text_vault.is_null()).then_some(text.as_slice());
+        let response = match dream(&dir, &id, vault, now_ms, offset) {
+            Ok(result) => json_ok(&result),
+            Err(error) => json_err(&error.to_string()),
+        };
+        write_jbyte_array(env, &response)
+    }
 }
 
-#[no_mangle]
+// SAFETY: Invoked by the Android JVM with valid JNI references for the duration of the call.
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeExecuteProactiveTick(
     env: JniEnv,
     _class: Jobject,
@@ -380,22 +393,25 @@ pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeExecuteP
     now_ms: i64,
     local_offset_minutes: i32,
 ) -> JbyteArray {
-    let dir = read_jbyte_array(env, storage_dir);
-    let text_vault = read_jbyte_array(env, text_vault_json);
-    let image_vault = read_jbyte_array(env, image_vault_json);
-    let cid = read_jbyte_array(env, card_id);
-    let res = jni_exec_proactive_tick(
-        &dir,
-        &text_vault,
-        &image_vault,
-        &cid,
-        now_ms,
-        local_offset_minutes,
-    );
-    write_jbyte_array(env, &res)
+    unsafe {
+        let dir = read_jbyte_array(env, storage_dir);
+        let text_vault = read_jbyte_array(env, text_vault_json);
+        let image_vault = read_jbyte_array(env, image_vault_json);
+        let cid = read_jbyte_array(env, card_id);
+        let res = jni_exec_proactive_tick(
+            &dir,
+            &text_vault,
+            &image_vault,
+            &cid,
+            now_ms,
+            local_offset_minutes,
+        );
+        write_jbyte_array(env, &res)
+    }
 }
 
-#[no_mangle]
+// SAFETY: Invoked by the Android JVM with valid JNI references for the duration of the call.
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeExecuteGroupProactiveTick(
     env: JniEnv,
     _class: Jobject,
@@ -407,24 +423,27 @@ pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeExecuteG
     now_ms: i64,
     local_offset_minutes: i32,
 ) -> JbyteArray {
-    let dir = read_jbyte_array(env, storage_dir);
-    let text_vault = read_jbyte_array(env, text_vault_json);
-    let image_vault = read_jbyte_array(env, image_vault_json);
-    let group = read_jbyte_array(env, group_id);
-    let wave = read_jbyte_array(env, wave_id);
-    let result = jni_exec_group_proactive_tick(
-        &dir,
-        &text_vault,
-        &image_vault,
-        &group,
-        &wave,
-        now_ms,
-        local_offset_minutes,
-    );
-    write_jbyte_array(env, &result)
+    unsafe {
+        let dir = read_jbyte_array(env, storage_dir);
+        let text_vault = read_jbyte_array(env, text_vault_json);
+        let image_vault = read_jbyte_array(env, image_vault_json);
+        let group = read_jbyte_array(env, group_id);
+        let wave = read_jbyte_array(env, wave_id);
+        let result = jni_exec_group_proactive_tick(
+            &dir,
+            &text_vault,
+            &image_vault,
+            &group,
+            &wave,
+            now_ms,
+            local_offset_minutes,
+        );
+        write_jbyte_array(env, &result)
+    }
 }
 
-#[no_mangle]
+// SAFETY: Invoked by the Android JVM with valid JNI references for the duration of the call.
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeLoadGroupProactiveSchedule(
     env: JniEnv,
     _class: Jobject,
@@ -433,31 +452,37 @@ pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeLoadGrou
     now_ms: i64,
     local_offset_minutes: i32,
 ) -> JbyteArray {
-    let dir = read_jbyte_array(env, storage_dir);
-    let group = read_jbyte_array(env, group_id);
-    let result = jni_load_group_proactive_schedule(&dir, &group, now_ms, local_offset_minutes);
-    write_jbyte_array(env, &result)
+    unsafe {
+        let dir = read_jbyte_array(env, storage_dir);
+        let group = read_jbyte_array(env, group_id);
+        let result = jni_load_group_proactive_schedule(&dir, &group, now_ms, local_offset_minutes);
+        write_jbyte_array(env, &result)
+    }
 }
 
-#[no_mangle]
+// SAFETY: Invoked by the Android JVM with valid JNI references for the duration of the call.
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeRegisterDetachedJob(
     env: JniEnv,
     _class: Jobject,
     storage_dir: JbyteArray,
     job_id: JbyteArray,
 ) -> JbyteArray {
-    let dir = read_jbyte_array(env, storage_dir);
-    let id = read_jbyte_array(env, job_id);
-    let res = jni_json((|| {
-        let dir = utf8(&dir, "后台任务参数编码无效")?;
-        let id = utf8(&id, "后台任务参数编码无效")?;
-        let ready = register_detached_job(dir, id)?;
-        Ok(json!({"ok": true, "ready_to_type_ms": ready}))
-    })());
-    write_jbyte_array(env, &res)
+    unsafe {
+        let dir = read_jbyte_array(env, storage_dir);
+        let id = read_jbyte_array(env, job_id);
+        let res = jni_json((|| {
+            let dir = utf8(&dir, "后台任务参数编码无效")?;
+            let id = utf8(&id, "后台任务参数编码无效")?;
+            let ready = register_detached_job(dir, id)?;
+            Ok(json!({"ok": true, "ready_to_type_ms": ready}))
+        })());
+        write_jbyte_array(env, &res)
+    }
 }
 
-#[no_mangle]
+// SAFETY: Invoked by the Android JVM with valid JNI references for the duration of the call.
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeStopDetachedJob(
     env: JniEnv,
     _class: Jobject,
@@ -465,20 +490,23 @@ pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeStopDeta
     job_id: JbyteArray,
     error: JbyteArray,
 ) -> JbyteArray {
-    let dir = read_jbyte_array(env, storage_dir);
-    let id = read_jbyte_array(env, job_id);
-    let error = read_jbyte_array(env, error);
-    let res = jni_json((|| {
-        let dir = utf8(&dir, "后台任务参数编码无效")?;
-        let id = utf8(&id, "后台任务参数编码无效")?;
-        let error = utf8(&error, "后台任务参数编码无效")?;
-        stop_detached_job(dir, id, error)?;
-        Ok(json!({"ok": true}))
-    })());
-    write_jbyte_array(env, &res)
+    unsafe {
+        let dir = read_jbyte_array(env, storage_dir);
+        let id = read_jbyte_array(env, job_id);
+        let error = read_jbyte_array(env, error);
+        let res = jni_json((|| {
+            let dir = utf8(&dir, "后台任务参数编码无效")?;
+            let id = utf8(&id, "后台任务参数编码无效")?;
+            let error = utf8(&error, "后台任务参数编码无效")?;
+            stop_detached_job(dir, id, error)?;
+            Ok(json!({"ok": true}))
+        })());
+        write_jbyte_array(env, &res)
+    }
 }
 
-#[no_mangle]
+// SAFETY: Invoked by the Android JVM with valid JNI references for the duration of the call.
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeListProactiveSchedules(
     env: JniEnv,
     _class: Jobject,
@@ -486,25 +514,31 @@ pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeListProa
     now_ms: i64,
     local_offset_minutes: i32,
 ) -> JbyteArray {
-    let dir = read_jbyte_array(env, storage_dir);
-    let res = jni_list_proactive_schedules(&dir, now_ms, local_offset_minutes);
-    write_jbyte_array(env, &res)
+    unsafe {
+        let dir = read_jbyte_array(env, storage_dir);
+        let res = jni_list_proactive_schedules(&dir, now_ms, local_offset_minutes);
+        write_jbyte_array(env, &res)
+    }
 }
 
-#[no_mangle]
+// SAFETY: Invoked by the Android JVM with valid JNI references for the duration of the call.
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeGetDetachedJobStatus(
     env: JniEnv,
     _class: Jobject,
     storage_dir: JbyteArray,
     job_id: JbyteArray,
 ) -> JbyteArray {
-    let dir = read_jbyte_array(env, storage_dir);
-    let jid = read_jbyte_array(env, job_id);
-    let res = jni_get_detached_job_status(&dir, &jid);
-    write_jbyte_array(env, &res)
+    unsafe {
+        let dir = read_jbyte_array(env, storage_dir);
+        let jid = read_jbyte_array(env, job_id);
+        let res = jni_get_detached_job_status(&dir, &jid);
+        write_jbyte_array(env, &res)
+    }
 }
 
-#[no_mangle]
+// SAFETY: Invoked by the Android JVM with valid JNI references for the duration of the call.
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeFinalizeInboxMedia(
     env: JniEnv,
     _class: Jobject,
@@ -512,9 +546,11 @@ pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeFinalize
     event_id: JbyteArray,
     final_path: JbyteArray,
 ) -> JbyteArray {
-    let dir = read_jbyte_array(env, storage_dir);
-    let eid = read_jbyte_array(env, event_id);
-    let path = read_jbyte_array(env, final_path);
-    let res = jni_finalize_inbox_media(&dir, &eid, &path);
-    write_jbyte_array(env, &res)
+    unsafe {
+        let dir = read_jbyte_array(env, storage_dir);
+        let eid = read_jbyte_array(env, event_id);
+        let path = read_jbyte_array(env, final_path);
+        let res = jni_finalize_inbox_media(&dir, &eid, &path);
+        write_jbyte_array(env, &res)
+    }
 }

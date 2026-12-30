@@ -4,7 +4,7 @@ use super::*;
 fn group_formatter_renders_history_quotes_reactions_time_gap_last_spoke_and_away() {
     let (card, mut group, speaker) = prompt_fixture();
     let base = 1_796_663_400_000;
-    group.members[0].last_spoke_at_ms = Some(base); // 2h ago relative to `now` below
+    group.members[0].last_spoke_at_ms = Some(base);
     let u0 = message("u0", None, "我", "今晚谁来带路");
     let mut ai_reply_user = message("a0", Some("card_0"), "晚晚", "我来吧");
     ai_reply_user.reply_to_message_id = Some("u0".into());
@@ -33,8 +33,6 @@ fn group_formatter_renders_history_quotes_reactions_time_gap_last_spoke_and_away
         &rows,
         formatter::Current { search_user_id: Some("u1"), bubbles: 2, away_members: &away, ..base_current(&speaker, now) },
     );
-    // Assistant turns preserve no [date hh:mm | name] prefix or own [回复 ...] leak,
-    // while keeping [回复 ...] prefixes on non-own ("user" role) turns.
     let wire: Vec<_> = prompt.turns.iter().map(|t| (t.role.as_str(), t.content.as_str())).collect();
     assert_eq!(wire[1].0, "assistant");
     assert!(!wire[1].1.contains("| 晚晚]"));
@@ -43,13 +41,11 @@ fn group_formatter_renders_history_quotes_reactions_time_gap_last_spoke_and_away
     assert!(wire[2].1.contains(r#"群友1]: [回复 晚晚: "我来吧"] 顺便带上伞"#));
     assert!(wire[2].1.contains(r#"我]: [回复 群友1: "顺便带上伞"] 我刚才是不是漏看那句"#));
 
-    // Depth-0 LUNA_CONTEXT carries recent_reactions, time_gap, my_last_spoke_ago, and away_members.
     assert!(prompt.tail.contains(r#""recent_reactions":[{"by":"群友2","emoji":"👍","excerpt":"顺便带上伞","to":"群友1"}]"#));
     assert!(prompt.tail.contains(r#""time_gap":{"#));
     assert!(prompt.tail.contains(r#""my_last_spoke_ago":"2小时前""#));
     assert!(prompt.tail.contains(r#""away_members":[{"name":"群友3","status":"忙碌"},{"name":"群友4","status":"睡眠中"}]"#));
 
-    // Unspoken member reports "未发过言", and < 5 min gaps omit time_gap.
     let mut rows = rows;
     rows[2].sent_at_ms = now - 25_000;
     let mut silent_card = card.clone();
@@ -66,7 +62,6 @@ fn group_formatter_renders_history_quotes_reactions_time_gap_last_spoke_and_away
     assert!(!silent_prompt.system.contains("<relationship_start>"));
     assert!(!silent_prompt.system.contains("私聊里非常亲近"));
 
-    // >= 5 min and < 20 min emits human-readable elapsed without elapsed_seconds.
     rows[2].sent_at_ms = now - 7 * 60_000;
     let gap_prompt = formatter::format(
         &silent_card,
@@ -184,7 +179,6 @@ fn group_interrupted_mid_wave_and_self_followup_depth0_and_followup_stripping() 
     assert_eq!(first_pieces.len(), 1);
     assert_eq!(first_pieces[0].content, "等一下我去翻照片");
 
-    // In a self_followup turn, any secondary [[FOLLOWUP]] is stripped silently.
     let mut nested = group_directive_draft("补完这一句\n[[FOLLOWUP]]");
     let _ = nested.take_followup();
     let nested_pieces = nested.pieces(false, false, &[], false);
@@ -223,7 +217,6 @@ fn group_hysteresis_cut_keeps_wire_prefix_identical_for_many_turns_after_36kb_ov
         })
         .unwrap();
 
-    // Crossing 36_000 bytes during begin() steps history_cut_position down to ~26_000 bytes.
     execution::append(
         &store,
         id,
@@ -278,7 +271,6 @@ fn group_hysteresis_cut_keeps_wire_prefix_identical_for_many_turns_after_36kb_ov
         &base_prompt.tail,
     );
 
-    // Over several subsequent short turns (<36KB total), cut stays locked and prefix bytes stay identical.
     for step in 1..=6 {
         let user_id = format!("follow_{step}");
         execution::append(
@@ -434,7 +426,6 @@ fn w1_strips_inline_quote_prefixes_backfills_reply_to_and_cleans_body() {
     group.effective_user_name = "阿茶".into();
     let msg_ai = message("msg_ai_1", Some("card_b"), "Claude", "[回复 阿茶: \"早点睡\"] 夜猫子上线了");
     let msg_user = message("msg_user_2", None, "我", "今晚一起打游戏吗？");
-    // formatter::body strips leaked inline quote prefixes on stored AI messages.
     assert_eq!(formatter::body(&msg_ai), "夜猫子上线了");
 
     let (stripped, quote) = formatter::strip_inline_quote_prefix(r#"【回复 阿茶：“今晚一起打游戏”】算我一个"#);
@@ -452,7 +443,6 @@ fn w1_strips_inline_quote_prefixes_backfills_reply_to_and_cleans_body() {
     );
     assert_eq!(resolved.as_deref(), Some("msg_user_2"));
 
-    // Normal bracketed text with no 回复 speaker: is left untouched.
     let (plain, no_quote) = formatter::strip_inline_quote_prefix("[回复率还行] 真的吗");
     assert_eq!(plain, "[回复率还行] 真的吗");
     assert!(no_quote.is_none());
@@ -612,7 +602,6 @@ fn group_photo_attribution_assistant_fallback_and_synthetic_isolation() {
         source_message_id: id.map(str::to_owned),
     };
 
-    // 1. Visible user photo, own assistant photo, off-window quoted photo, and bubble-level @addressed.
     let mut off_window = message("q_off", Some("card_2"), "Momo", "很久前的海边");
     off_window.photo_count = 1;
     off_window.photo_desc = Some("sunset beach".into());
@@ -650,7 +639,6 @@ fn group_photo_attribution_assistant_fallback_and_synthetic_isolation() {
         },
     );
 
-    // Bubble-level addressed_names, is_peer, and is_mention_all are preserved.
     let hist_bubbles = prompt.turns[0].bubbles.as_ref().unwrap();
     assert_eq!(hist_bubbles[0].addressed_names.as_deref(), Some(&["Luna".to_owned()][..]));
     assert_eq!(hist_bubbles[0].is_peer, None);
@@ -672,10 +660,8 @@ fn group_photo_attribution_assistant_fallback_and_synthetic_isolation() {
     assert!(prompt.turns[2].images.iter().any(|p| p.source_message_id.as_deref() == Some("a_self")));
     assert!(prompt.turns[2].images.iter().any(|p| p.source_message_id.as_deref() == Some("q_off")));
 
-    // Mixed old peer + current user batch populates LUNA_CONTEXT.turn.current_turn.
     assert!(prompt.tail.contains(r#""current_turn":{"earlier_count":1,"new_messages":["#));
 
-    // Wire payload puts assistant photo under [你此前发出的图片] and off-window quote under [所引用历史消息的附图].
     let wire = String::from_utf8(group_wire_prefix(
         ApiProtocol::OpenAiCompatible,
         &prompt.system,
@@ -683,7 +669,6 @@ fn group_photo_attribution_assistant_fallback_and_synthetic_isolation() {
         &prompt.tail,
     ))
     .unwrap();
-    // Full rendered turn check via message_flow normalization (prefix stops before final turn).
     let canonical = crate::api::chat_completion::message_flow::normalize_turns(&prompt.turns);
     assert_eq!(canonical[2].fallback_images.len(), 2);
     assert_eq!(
@@ -697,7 +682,6 @@ fn group_photo_attribution_assistant_fallback_and_synthetic_isolation() {
     assert!(wire.contains("[图片: window cat]"));
     assert!(wire.contains("[图片: my tea cup]"));
 
-    // 2. Legacy unattributed photo attaches to last real non-synthetic user bubble, NEVER to "接续当前群聊。".
     let trail_rows = [
         message("u_real", None, "我", "刚拍的猫"),
         message("a_last", Some("card_0"), "晚晚", "让我看看"),
@@ -721,14 +705,11 @@ fn group_photo_attribution_assistant_fallback_and_synthetic_isolation() {
     assert_eq!(trail_prompt.turns[0].bubbles.as_ref().unwrap()[0].images.len(), 1);
     assert_eq!(trail_prompt.turns[0].bubbles.as_ref().unwrap()[0].images[0].base64_data, "TEVHQUNZ");
 
-    // 3. Real human search turns strictly exclude peer AI bubbles and synthetic triggers.
     assert!(formatter::user_search_turns(&trail_rows, "a_last", &group).is_empty());
     let search = formatter::user_search_turns(&rows, "u_curr", &group);
     assert_eq!(search.len(), 2);
     assert!(search.iter().all(|t| t.bubbles.as_ref().unwrap()[0].is_peer != Some(true)));
 
-    // 4. Uncaptioned attached photo omits duplicate [图片] with vision and restores [图片]
-    //    after clear_turn_images (non-vision fallback); system/recalled bubbles reject photos.
     let mut uncaptioned = message("u_nocap", None, "我", "快看");
     uncaptioned.photo_count = 1;
     let mut sys_event = message("sys_ev", None, "我", "改了群名");

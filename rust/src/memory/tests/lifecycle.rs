@@ -32,7 +32,6 @@ fn incremental_observation_and_archival_keep_the_raw_tail_and_cached_prefix() {
                 }),
         );
         let at = i64::from(turn) * 10_000 + 2_000;
-        // Short exchanges must not evict each other just because 24 turns passed.
         if turn == 24 || turn == 40 {
             assert!(store
                 .observation(CHAT, CARD, TODAY, at, Mode::Archive { threshold: LIMIT })

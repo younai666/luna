@@ -26,11 +26,11 @@ pub(crate) fn status_tag_len(text: &str) -> Option<usize> {
 pub(crate) fn is_chat_timestamp(text: &str) -> bool {
     match text.as_bytes() {
         [h1, h2, b':', m1, m2] => [h1, h2, m1, m2].into_iter().all(u8::is_ascii_digit)
-            && chrono::NaiveTime::parse_from_str(text, "%H:%M").is_ok(),
+            && crate::chat_time::parse_time_fmt("%H:%M", text).is_some(),
         [year @ .., b' ', h1, h2, b':', m1, m2] if year.len() == 10 => {
             [h1, h2, m1, m2].into_iter().all(u8::is_ascii_digit)
                 && year.iter().enumerate().all(|(i, b)| if i == 4 || i == 7 { *b == b'-' } else { b.is_ascii_digit() })
-                && chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M").is_ok()
+                && crate::chat_time::parse_datetime_fmt("%Y-%m-%d %H:%M", text).is_some()
         }
         _ => false,
     }
@@ -387,8 +387,6 @@ pub(super) fn scrub_leaked_directives(
         {
             continue;
         }
-        // Drop standalone lines that are purely a fake image placeholder (e.g. `[图片]` / `[用户发送了一张图片]`),
-        // skipping code blocks and inline backticks.
         if !inside_fence && !trimmed.starts_with('`') {
             let unwrapped = trimmed
                 .trim_start_matches(['[', '【', '［', '(', '（'])
@@ -397,7 +395,6 @@ pub(super) fn scrub_leaked_directives(
                 continue;
             }
         }
-        // Drop standalone leaked JSON image payloads if brackets were completely stripped/omitted.
         if !inside_fence
             && trimmed
                 .strip_prefix('{')
@@ -411,8 +408,6 @@ pub(super) fn scrub_leaked_directives(
             continue;
         }
 
-        // Remove inline placeholders (`[图片: 描述]`, `[用户发送了一张图片]`, `[已撤回一条消息]`)
-        // outside code blocks and inline backticks.
         let bare_cleaned = if inside_fence {
             Cow::Borrowed(raw_line)
         } else {
@@ -432,11 +427,10 @@ pub(super) fn scrub_leaked_directives(
         if !out.is_empty() {
             out.push('\n');
         }
-        if !fence.inside() {
-            if let Some(slot) = quote {
+        if !fence.inside()
+            && let Some(slot) = quote {
                 clean_quotes.push((out.len(), slot));
             }
-        }
         fence.consume(trimmed_line);
         if preserve_layout {
             out.push_str(line_str);

@@ -12,9 +12,7 @@ use crate::api::provider_config::{
 };
 use crate::provider_endpoint;
 
-/// Maximum downloaded remote image size (48 MB) to support full 4K lossless PNGs.
 const MAX_DOWNLOAD_IMAGE_BYTES: usize = 48 * 1024 * 1024;
-/// Maximum JSON response size for base64 image APIs (64 MB, accommodates 4K PNG b64_json).
 const MAX_IMAGE_JSON_BYTES: usize = 64 * 1024 * 1024;
 const IMAGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(150);
 
@@ -55,7 +53,6 @@ async fn post_image_json_request(
     }
 }
 
-/// Result of a live autonomous image / img2img / animated GIF generation call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneratedImageResultDto {
     pub ok: bool,
@@ -63,16 +60,12 @@ pub struct GeneratedImageResultDto {
     pub latency_ms: u32,
     pub mime_type: String,
     pub base64_data: String,
-    /// When `true`, the image is a 2x2 4-frame animation sprite sheet that Android
-    /// slices and encodes into a looping animated GIF89a.
+    pub saved_path: Option<String>,
     pub is_sprite_sheet_for_gif: bool,
     pub error_message: String,
     pub used_model: String,
 }
 
-/// Generates a static photo, image-to-image transformation, or 4-frame GIF sprite
-/// sheet using the user's configured Image Model (`OpenAiImages`, `GeminiImage`,
-/// or `OpenAiChatImage`).
 pub fn generate_luna_image(
     prompt: String,
     is_gif: bool,
@@ -90,8 +83,6 @@ pub fn generate_luna_image(
     ))
 }
 
-/// Shares the configured image transport with private chat and drops the HTTP
-/// operation when the foreground turn cancels its request.
 pub async fn generate_luna_image_cancellable(
     prompt: String,
     is_gif: bool,
@@ -187,12 +178,19 @@ async fn generate_image(
     match result {
         Ok((status_code, mime_type, base64_data)) => {
             let already_gif = mime_type.eq_ignore_ascii_case("image/gif");
+            let saved_path = write_generated_image_spool(&mime_type, &base64_data);
+            let inline_base64 = if saved_path.is_some() {
+                String::new()
+            } else {
+                base64_data
+            };
             GeneratedImageResultDto {
                 ok: true,
                 status_code,
                 latency_ms,
                 mime_type,
-                base64_data,
+                base64_data: inline_base64,
+                saved_path,
                 is_sprite_sheet_for_gif: is_gif && !already_gif,
                 error_message: String::new(),
                 used_model: model,
@@ -204,7 +202,79 @@ async fn generate_image(
     }
 }
 
+pub(crate) const GEN_SPOOL_DIR: &str = "luna_gen_spool";
+const GEN_SPOOL_MAX_AGE: Duration = Duration::from_secs(30 * 60);
+const GEN_SPOOL_MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+static GEN_SPOOL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn write_generated_image_spool(mime_type: &str, base64_data: &str) -> Option<String> {
+    let data_root = crate::api::provider_config::storage_dir_clone()?
+        .parent()?
+        .to_path_buf();
+    let dir = data_root.join(GEN_SPOOL_DIR);
+    std::fs::create_dir_all(&dir).ok()?;
+    prune_spool_dir(&dir, GEN_SPOOL_MAX_AGE, GEN_SPOOL_MAX_TOTAL_BYTES);
+    let bytes = decode_base64_bytes(base64_data)?;
+    if bytes.is_empty() || bytes.len() > MAX_DOWNLOAD_IMAGE_BYTES {
+        return None;
+    }
+    let ext = match mime_type.trim().to_ascii_lowercase().as_str() {
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "jpg",
+    };
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let seq = GEN_SPOOL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let target = dir.join(format!("gen_{ts}_{seq}.{ext}"));
+    crate::atomic_file::replace(&target, &bytes).ok()?;
+    Some(target.to_string_lossy().into_owned())
+}
+
+fn prune_spool_dir(dir: &std::path::Path, max_age: Duration, max_bytes: u64) {
+    let now = std::time::SystemTime::now();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut kept: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(now);
+        let age = now.duration_since(modified).unwrap_or_default();
+        if age > max_age {
+            let _ = std::fs::remove_file(&path);
+        } else {
+            kept.push((modified, meta.len(), path));
+        }
+    }
+    kept.sort_unstable_by_key(|item| std::cmp::Reverse(item.0));
+    let mut total = 0u64;
+    for (_, size, path) in kept {
+        if total + size <= max_bytes {
+            total += size;
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 fn sanitize_reference_image(mut img: ChatImageInput) -> Option<ChatImageInput> {
+    if img.base64_data.is_empty() && img.file_path.is_some() {
+        crate::api::chat_completion::hydrate_vision_spool_image(
+            &mut img,
+            crate::api::chat_completion::MAX_IMAGE_BASE64_CHARS / 4 * 3,
+        )
+        .ok()?;
+    }
     if img.base64_data.chars().any(char::is_whitespace) {
         img.base64_data.retain(|c| !c.is_whitespace());
     }
@@ -253,7 +323,6 @@ async fn call_openai_images(
 ) -> Result<(u16, String, String), (u16, String)> {
     let trimmed_base = normalized_base.trim_end_matches('/');
 
-    // Silent img2img via `/images/edits` when a reference photo is supplied.
     if let Some(ref_img) = reference_image {
         let edits_url = format!("{trimmed_base}/images/edits");
         let edited = if is_gif {
@@ -266,13 +335,10 @@ async fn call_openai_images(
                 true,
                 quality,
                 ref_img,
-            ).await {
-                if mime.eq_ignore_ascii_case("image/gif") {
+            ).await
+                && mime.eq_ignore_ascii_case("image/gif") {
                     return Ok((st, mime, b64));
                 }
-            }
-            // Upstream didn't return native GIF; request a 2x2 sprite sheet edit so
-            // Android doesn't slice a single static frame into a flickering GIF.
             let sprite_prompt = wrap_gif_sprite_prompt(clean_prompt);
             call_openai_images_edit(
                 client,
@@ -299,7 +365,6 @@ async fn call_openai_images(
         if edited.is_ok() || !allow_unreferenced_fallback {
             return edited;
         }
-        // Gracefully fall back to standard generation if upstream proxy doesn't implement /edits.
     }
 
     let gen_url = format!("{trimmed_base}/images/generations");
@@ -324,9 +389,6 @@ async fn call_openai_images(
         payload
     };
 
-    // For GIF requests: try native `output_format: "gif"` first (supported natively
-    // by gpt-image-2.6-* returning real animated GIF89a!). If the model rejects
-    // `output_format: "gif"` with HTTP 400, silently fall back to 2x2 sprite sheet.
     if is_gif {
         let gif_prompt = format!("{clean_prompt}, smooth looping animated gif");
         let native_attempts = [(Some(quality_wire), true), (None, true), (None, false)];
@@ -340,12 +402,10 @@ async fn call_openai_images(
                 &payload,
             ).await {
                 Ok((status, root)) => {
-                    if let Ok((st, mime, b64)) = extract_openai_image_result(&gen_url, status, root).await {
-                        if mime.eq_ignore_ascii_case("image/gif") {
+                    if let Ok((st, mime, b64)) = extract_openai_image_result(&gen_url, status, root).await
+                        && mime.eq_ignore_ascii_case("image/gif") {
                             return Ok((st, mime, b64));
                         }
-                    }
-                    // Upstream succeeded but returned static non-GIF; break to sprite fallback.
                     break;
                 }
                 Err((code, _, _)) => {
@@ -371,7 +431,6 @@ async fn call_openai_images(
         clean_prompt.to_string()
     };
 
-    // Try preferred quality + b64_json first; gracefully degrade on HTTP 400 proxies.
     let attempts = [
         (Some(quality_wire), true),
         (Some(quality_wire), false),
@@ -394,7 +453,6 @@ async fn call_openai_images(
             Err(err) => {
                 let code = err.0;
                 last_err = format_image_http_error(err);
-                // Retry once on transient upstream 502/503/504 gateway blips.
                 if matches!(code, 502..=504)
                     && !gateway_retry_used
                     && idx + 1 < attempts.len()
@@ -410,8 +468,6 @@ async fn call_openai_images(
         }
     }
 
-    // Silent fallback: if `/images/generations` returned 404/405/501 (e.g. a
-    // chat-routed image model like gpt-4o-image), try `/chat/completions`.
     if matches!(last_err.0, 404 | 405 | 501) {
         let chat_url = format!("{trimmed_base}/chat/completions");
         if let Ok(ok) =
@@ -515,12 +571,11 @@ async fn extract_openai_image_result(
         .and_then(Value::as_object_mut)
         .ok_or_else(|| (status, "生图响应缺少 data 字段".to_string()))?;
 
-    if let Some(Value::String(b64)) = first.remove("b64_json") {
-        if let Some(b64) = trim_image_base64(b64) {
+    if let Some(Value::String(b64)) = first.remove("b64_json")
+        && let Some(b64) = trim_image_base64(b64) {
             let mime = sniff_mime_from_b64_prefix(&b64);
             return Ok((status, mime, b64));
         }
-    }
     if let Some(url) = first.get("url").and_then(Value::as_str) {
         let (mime, b64) = download_image_as_base64(endpoint, url).await.map_err(|e| (status, e))?;
         return Ok((status, mime, b64));
@@ -576,8 +631,8 @@ async fn call_gemini_image(
                     else {
                         continue;
                     };
-                    if let Some(Value::String(data)) = inline.remove("data") {
-                        if let Some(data) = trim_image_base64(data) {
+                    if let Some(Value::String(data)) = inline.remove("data")
+                        && let Some(data) = trim_image_base64(data) {
                             let mime = inline
                                 .get("mimeType")
                                 .or_else(|| inline.get("mime_type"))
@@ -586,7 +641,6 @@ async fn call_gemini_image(
                                 .to_string();
                             return Ok((status, mime, data));
                         }
-                    }
                 }
                 return Err((status, "Gemini 未返回图片数据".to_string()));
             }
@@ -644,7 +698,6 @@ async fn extract_chat_image_result(
         .and_then(|c| c.get("message"))
         .ok_or_else(|| (status, "生图对话响应为空".to_string()))?;
 
-    // 1. OpenRouter / New-API `message.images` array.
     if let Some(images) = msg.get("images").and_then(Value::as_array) {
         for item in images {
             let url = item
@@ -660,7 +713,6 @@ async fn extract_chat_image_result(
         }
     }
 
-    // 2. Multimodal array `message.content`.
     if let Some(parts) = msg.get("content").and_then(Value::as_array) {
         for part in parts {
             let url = part
@@ -672,24 +724,21 @@ async fn extract_chat_image_result(
             {
                 return Ok((status, mime, b64));
             }
-            if let Some(text) = part.get("text").and_then(Value::as_str) {
-                if let Some(found) = extract_image_from_text_payload(endpoint, text).await
+            if let Some(text) = part.get("text").and_then(Value::as_str)
+                && let Some(found) = extract_image_from_text_payload(endpoint, text).await
                     .map_err(|e| (status, e))?
                 {
                     return Ok((status, found.0, found.1));
                 }
-            }
         }
     }
 
-    // 3. String `message.content` containing data URI or markdown image URL.
-    if let Some(text) = msg.get("content").and_then(Value::as_str) {
-        if let Some(found) =
+    if let Some(text) = msg.get("content").and_then(Value::as_str)
+        && let Some(found) =
             extract_image_from_text_payload(endpoint, text).await.map_err(|e| (status, e))?
         {
             return Ok((status, found.0, found.1));
         }
-    }
 
     Err((status, "未能从 Chat 生图响应中提取图片".to_string()))
 }
@@ -759,7 +808,6 @@ fn is_http_link(url: &str) -> bool {
 }
 
 fn extract_image_link(text: &str) -> Option<String> {
-    // Prioritize explicit Markdown image syntax `![alt](https://...)` over plain links.
     let mut search = text;
     while let Some(bang) = search.find("![") {
         let after_bang = &search[bang + 2..];
@@ -816,7 +864,6 @@ async fn download_image_as_base64(endpoint: &str, raw_url: &str) -> Result<(Stri
             .send()
             .await
             .map_err(|err| {
-                // Provider URLs can contain signed query parameters. Keep them out of errors.
                 let kind = if err.is_timeout() {
                     "Timeout"
                 } else if err.is_connect() {
@@ -865,7 +912,6 @@ pub(crate) fn encode_downloaded_image(
     reader: impl Read,
     max_bytes: usize,
 ) -> Result<(&'static str, String), String> {
-    // Full chunks contain whole base64 groups. Only the final chunk can need padding.
     let mut chunk = [0u8; 24 * 1024];
     let mut reader = reader.take((max_bytes + 1) as u64);
     let mut encoded = String::new();
@@ -991,6 +1037,7 @@ fn err_img(
         latency_ms,
         mime_type: String::new(),
         base64_data: String::new(),
+        saved_path: None,
         is_sprite_sheet_for_gif: false,
         error_message: message.to_string(),
         used_model,

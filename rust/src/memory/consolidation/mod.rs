@@ -1,11 +1,3 @@
-//! Sleep-time consolidation engine with two paths:
-//! 1. `run_local_maintenance` (`local.rs`): $0 deterministic offline cleanup
-//!    (expired states, dead source links, exact `normalized` dedup preserving
-//!    evidence, `is_current` recompute, `dream_runs(mode='local')`).
-//! 2. `stage_consolidation` -> single structured LLM call -> `validate_proposal`
-//!    -> `commit_consolidation` (`stage.rs`): CoW staging (`dream_staging`) +
-//!    atomic CAS commit (`epoch` & `revision`) with zero staging residue on
-//!    commit, abort, error, or cancellation.
 
 mod local;
 mod stage;
@@ -331,9 +323,6 @@ pub(super) fn sanitize_error_code(err: &str) -> String {
     }
 }
 
-/// SQL predicate matching `dream_topics` rows (`topic_alias`) that have at least
-/// one source and EVERY source (both `'note'` and `'message'`) is still live,
-/// non-recalled, non-forgotten, non-hidden, non-expired, and within `(cutoff, before)`.
 pub(in crate::memory) fn topic_all_sources_live_sql(
     topic_alias: &str,
     today_expr: &str,
@@ -481,8 +470,6 @@ pub(in crate::memory) fn delete_topics_with_dead_sources(
     )?)
 }
 
-/// Loads `dream_topics` with source counts for `CharacterMemoryVaultDto`,
-/// enforcing the all-sources-must-be-live invariant.
 pub(super) fn load_dream_topic_dtos(
     conn: &Connection,
     card: &str,
@@ -512,8 +499,6 @@ pub(super) fn load_dream_topic_dtos(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Builds the compact L1 topic directory lines for `LUNA_CONTEXT.memory.background`.
-/// Defaults to casual mode (`include_refs = false`) so database coordinates stay hidden.
 pub(super) fn load_topic_directory_lines(
     conn: &Connection,
     card: &str,
@@ -524,9 +509,6 @@ pub(super) fn load_topic_directory_lines(
     load_topic_directory_lines_with_refs(conn, card, today, cutoff, before_ms, false)
 }
 
-/// Builds the compact L1 topic directory lines for `LUNA_CONTEXT.memory.background`:
-/// `- title: summary` (or with `[ref: msg:<conv>:<pos> · YYYY-MM-DD]` when `include_refs` is true),
-/// total `<= 450` chars. Always enforces the all-sources-must-be-live invariant.
 pub(super) fn load_topic_directory_lines_with_refs(
     conn: &Connection,
     card: &str,
@@ -676,8 +658,6 @@ pub(super) fn load_topic_directory_lines_with_refs(
     Ok(lines)
 }
 
-/// Checks whether a note has a live DM message evidence row and returns
-/// compact pointer `msg:<conv>:<pos>`.
 pub(super) fn note_message_ref(
     conn: &Connection,
     card: &str,

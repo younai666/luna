@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
-use chrono::{Duration as CalendarDuration, NaiveDateTime};
+use crate::chat_time::{parse_date_fmt, parse_datetime_fmt, SignedDuration};
+use jiff::civil::DateTime;
 use serde_json::Value;
 use tokio::task::JoinSet;
 use url::Url;
@@ -50,7 +51,6 @@ const MAINLAND_CITIES: &[&str] = &[
     "Shanghai",
 ];
 const CHINA: (&str, &str) = ("CN", "China");
-// Each row ties public names in different languages to one administrative place.
 const OTHER_CITIES: &[(&[&str], (&str, &str))] = &[
     (&["香港", "Hong Kong"], ("HK", "Hong Kong")),
     (&["澳门", "Macao", "Macau"], ("MO", "Macao")),
@@ -497,7 +497,6 @@ pub(crate) fn contains_detailed_location(text: &str) -> bool {
                     {
                         return false;
                     }
-                    // Only public mission names can disambiguate a numbered spacecraft.
                     let name = prefix.trim_end_matches(digit);
                     ch != '号'
                         || prefix[name.len()..].chars().count() > 3
@@ -787,7 +786,7 @@ pub(super) async fn search(location: &Location, search_deadline: Instant) -> Opt
                 }
                 place = Some(resolved);
             }
-            Ok(None) => (), // Not every locality is present in the names database.
+            Ok(None) => (),
             Err(error) => mark_engine_outcome(SearchEngine::OpenMeteo, Err(error), Instant::now()),
         }
     }
@@ -806,7 +805,6 @@ pub(super) async fn search(location: &Location, search_deadline: Instant) -> Opt
 }
 
 fn wttr_deadline(now: Instant, search_deadline: Instant) -> Option<Instant> {
-    // Avoid opening a connection when most of the shared budget is spent.
     (search_deadline.saturating_duration_since(now) >= MIN_WTTR_HEADROOM)
         .then(|| (now + WTTR_REQUEST_BUDGET).min(search_deadline))
 }
@@ -846,8 +844,6 @@ fn parse_open_meteo(body: &str, place: &Place, url: &str) -> Option<WebSearchHit
     let mut snippet = format!("{zone} 当地时间，温度 ℃ / 降水量 mm / 降水概率\n");
     for (index, time) in times.iter().enumerate() {
         let time = parse_local_hour(time.as_str()?)?;
-        // Global locations with a daylight saving transition can repeat or skip
-        // a local hour; the upstream still returns 24 distinct forecast steps.
         use std::fmt::Write as _;
         let temp = hourly["temperature_2m"][index].as_f64()?;
         let rain = hourly["precipitation"][index].as_f64()?;
@@ -856,8 +852,11 @@ fn parse_open_meteo(body: &str, place: &Place, url: &str) -> Option<WebSearchHit
             .map_or_else(|| "—".to_owned(), |probability| format!("{probability}%"));
         writeln!(
             snippet,
-            "{} {temp:.1}℃ 降水 {rain:.1}mm {probability}",
-            time.format("%m-%d %H:%M")
+            "{:02}-{:02} {:02}:{:02} {temp:.1}℃ 降水 {rain:.1}mm {probability}",
+            time.month(),
+            time.day(),
+            time.hour(),
+            time.minute(),
         )
         .ok()?;
     }
@@ -870,8 +869,8 @@ fn parse_open_meteo(body: &str, place: &Place, url: &str) -> Option<WebSearchHit
     })
 }
 
-fn parse_local_hour(time: &str) -> Option<NaiveDateTime> {
-    NaiveDateTime::parse_from_str(time, "%Y-%m-%dT%H:%M").ok()
+fn parse_local_hour(time: &str) -> Option<DateTime> {
+    parse_datetime_fmt("%Y-%m-%dT%H:%M", time)
 }
 
 fn parse_wttr(
@@ -911,7 +910,7 @@ fn parse_wttr(
     };
     let local_now = root["current_condition"][0]["localObsDateTime"]
         .as_str()
-        .and_then(|time| NaiveDateTime::parse_from_str(time, "%Y-%m-%d %I:%M %p").ok())
+        .and_then(|time| parse_datetime_fmt("%Y-%m-%d %I:%M %p", time))
         .or_else(|| {
             let offset = match timezone {
                 "Asia/Shanghai" | "Asia/Hong_Kong" | "Asia/Taipei" | "Asia/Singapore" => 8,
@@ -919,17 +918,18 @@ fn parse_wttr(
                 "UTC" | "Etc/UTC" => 0,
                 _ => return None,
             };
-            chrono::DateTime::from_timestamp(unix_now() as i64 + offset * 3600, 0)
-                .map(|now| now.naive_utc())
+            jiff::Timestamp::from_second(unix_now() as i64 + offset * 3600)
+                .ok()
+                .map(|now| jiff::tz::Offset::UTC.to_datetime(now))
         })?;
-    let through = local_now + CalendarDuration::hours(24);
+    let through = local_now.checked_add(SignedDuration::from_hours(24)).ok()?;
     let mut snippet = String::from("当地时间，wttr.in 每3小时提供一个预报值\n");
     let mut count = 0;
     for day in root["weather"].as_array()? {
-        let date = chrono::NaiveDate::parse_from_str(day["date"].as_str()?, "%Y-%m-%d").ok()?;
+        let date = parse_date_fmt("%Y-%m-%d", day["date"].as_str()?)?;
         for hour in day["hourly"].as_array()? {
-            let hour_number = hour["time"].as_str()?.parse::<u32>().ok()? / 100;
-            let time = date.and_hms_opt(hour_number, 0, 0)?;
+            let hour_number = hour["time"].as_str()?.parse::<i8>().ok()? / 100;
+            let time = date.to_datetime(jiff::civil::Time::new(hour_number, 0, 0, 0).ok()?);
             if time <= local_now || time > through {
                 continue;
             }
@@ -942,8 +942,11 @@ fn parse_wttr(
             let chance = probability.map_or_else(|| "—".to_owned(), |value| format!("{value}%"));
             writeln!(
                 snippet,
-                "{} {temp:.1}℃ 降水 {rain:.1}mm {chance}",
-                time.format("%m-%d %H:%M")
+                "{:02}-{:02} {:02}:{:02} {temp:.1}℃ 降水 {rain:.1}mm {chance}",
+                time.month(),
+                time.day(),
+                time.hour(),
+                time.minute(),
             )
             .ok()?;
             count += 1;

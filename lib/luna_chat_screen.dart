@@ -357,7 +357,6 @@ class _LunaChatScreenState extends State<LunaChatScreen>
               );
               return Stack(
                 children: <Widget>[
-                  // 1. Continuous conversation feed for this character
                   Positioned.fill(
                     child: RepaintBoundary(
                       child: GestureDetector(
@@ -418,7 +417,6 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                     ),
                   ),
 
-                  // 2. Floating Liquid Glass input bar
                   Positioned(
                     left: 0.0,
                     right: 0.0,
@@ -492,7 +490,6 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                     ),
                   ),
 
-                  // 2.5 Floating scroll-to-bottom pill above the composer
                   ListenableBuilder(
                     listenable: Listenable.merge(<Listenable>[
                       _feedScroll,
@@ -532,7 +529,6 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                     },
                   ),
 
-                  // 3. Top-left circular Liquid Glass back button (`←`)
                   Positioned(
                     left: _topHorizontalInset,
                     top: topButtonTop,
@@ -551,7 +547,6 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                     ),
                   ),
 
-                  // 4. Top-center Dynamic Liquid Glass status capsule
                   Positioned(
                     left: 0.0,
                     right: 0.0,
@@ -587,7 +582,6 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                     ),
                   ),
 
-                  // 5. Top-right circular Liquid Glass role settings button (`⚙`)
                   Positioned(
                     right: _topHorizontalInset,
                     top: topButtonTop,

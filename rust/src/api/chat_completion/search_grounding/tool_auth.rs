@@ -6,9 +6,6 @@ pub(in crate::api::chat_completion) enum ToolDecision {
     Blocked(&'static str),
 }
 
-/// Tracks whether `memory_search` ran in an earlier tool round of the same turn,
-/// enabling safe public-city weather grounding while preventing private L2 quote
-/// spans or personal details from leaking verbatim into external web queries.
 #[flutter_rust_bridge::frb(ignore)]
 #[derive(Clone, Debug, Default)]
 pub(in crate::api::chat_completion) struct MemoryTaintContext {
@@ -16,9 +13,6 @@ pub(in crate::api::chat_completion) struct MemoryTaintContext {
     pub memory_lines: Vec<String>,
 }
 
-/// Per-turn allowlist of top-level public URLs returned by `web_search` or
-/// `web_trends`, exposed to the model solely as opaque handles (`"web:1"`).
-/// Links embedded inside `read_url` bodies are never registered here.
 #[flutter_rust_bridge::frb(ignore)]
 #[derive(Clone, Debug, Default)]
 pub(in crate::api::chat_completion) struct DiscoveredRefs {
@@ -55,10 +49,6 @@ impl DiscoveredRefs {
     }
 }
 
-/// Fast-path preflight for native-tool sessions: only run zero-RTT lookups for
-/// pasted public HTTPS links and empty-subject search prompts; leave text
-/// queries (including mixed memory turns) to native tools guarded by
-/// `MemoryTaintContext` so the model can freely combine recall and web lookup.
 pub(in crate::api::chat_completion) fn plan_preflight_for_tools(
     turns: &[ChatTurnInput],
     current: &str,
@@ -133,8 +123,6 @@ fn has_tainted_leak(query: &str, current_user: &str, memory_lines: &[String]) ->
             spans
         };
         for span in candidates {
-            // Check clause-bounded personal-detail markers (handles 2-char CJK
-            // names/secrets like "我叫张三，住在幸福路" without bleeding across clauses).
             for part in span.split(['，', '。', '！', '？', '；', '：', '、', ',', '.', '!', '?', ';', ':', '\n', '·']) {
                 let p_norm = normalize_for_taint(part);
                 if p_norm.is_empty() {
@@ -165,8 +153,6 @@ fn has_tainted_leak(query: &str, current_user: &str, memory_lines: &[String]) ->
             if s_norm.is_empty() {
                 continue;
             }
-            // Block verbatim private quote span overlap (>=6 CJK or >=10 ASCII chars)
-            // that was not already authored by the user in the current turn.
             let win = if s_norm.is_ascii() && q_norm.is_ascii() {
                 10
             } else {
@@ -185,8 +171,6 @@ fn has_tainted_leak(query: &str, current_user: &str, memory_lines: &[String]) ->
     false
 }
 
-/// Authorize and normalize a native `web_search` tool call from the model.
-/// Drops rigid keyword/punctuation gates while keeping the privacy firewall intact.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(in crate::api::chat_completion) fn from_web_search_tool(
     args: &serde_json::Value,
@@ -284,9 +268,6 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
         let Some(place) = place else {
             return ToolDecision::Blocked("查询天气需要明确的公开城市或行政区名称。");
         };
-        // Authorize the public city from user dialogue, non-private memory, or
-        // Round-1 `memory_search` results (strictly normalized to `<city> 天气`).
-        // Never from the character's fictional persona/impression.
         let canonical = normalize_turns(turns);
         let recent = recent_human_turn_texts(&canonical, 6);
         let memory_sources: Vec<_> = memory
@@ -363,9 +344,6 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
         }));
     }
 
-    // Taint / Anti-Leak Guard: once `memory_search` has run in this turn, block
-    // external non-weather queries that echo verbatim private L2 quote spans or
-    // personal details returned from memory that were not in the user's message.
     if taint.tainted
         && (has_tainted_leak(raw_query, current, &taint.memory_lines)
             || raw_exact_subject
@@ -479,8 +457,6 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
     if release.is_some() {
         final_exact = None;
     }
-    // Models sometimes echo an entire multi-word prose query into `exact_subject`,
-    // which over-filters valid hits on repository/web searches.
     if final_exact
         .as_deref()
         .is_some_and(|subj| is_prose_query(subj, platform))
@@ -497,8 +473,6 @@ pub(in crate::api::chat_completion) fn from_web_search_tool_with_taint(
     }))
 }
 
-/// Authorize a native `read_url` tool call via either a user-supplied link or
-/// an opaque `ref_id` (`"web:N"`) registered by `web_search`/`web_trends` this turn.
 pub(in crate::api::chat_completion) fn from_read_url_tool_with_refs(
     args: &serde_json::Value,
     current: &str,
@@ -558,7 +532,6 @@ pub(in crate::api::chat_completion) fn from_read_url_tool_with_refs(
     }
 }
 
-/// Authorize a native `web_trends` tool call (public hot lists & X trends).
 pub(in crate::api::chat_completion) fn from_web_trends_tool(
     args: &serde_json::Value,
     current: &str,
@@ -609,8 +582,6 @@ pub(in crate::api::chat_completion) fn from_web_trends_tool(
     }))
 }
 
-/// Authorize a native `read_url` tool call for any credential-free public HTTPS
-/// URL (still SSRF-guarded by `public_article_url` + `PublicWebDns`).
 pub(in crate::api::chat_completion) fn from_read_url_tool(
     args: &serde_json::Value,
     current: &str,

@@ -110,7 +110,6 @@ class LunaModelPicker extends StatelessWidget {
   );
 }
 
-/// Shared inset picker. Preset choices can have localized names and no delete action.
 class LunaModelOptions extends StatelessWidget {
   const LunaModelOptions({
     super.key,
@@ -198,7 +197,6 @@ class LunaModelOptions extends StatelessWidget {
       builder: (context, child) {
         if (!expanded && motion.isDismissed) return const SizedBox.shrink();
         final progress = motion.value;
-        // Resize the surface itself so both lower corners stay round in motion.
         return Padding(
           padding: EdgeInsets.fromLTRB(12, 0, 12, 12 * progress),
           child: Opacity(
@@ -507,9 +505,6 @@ List<ModelCatalogEntry> mergeModelCatalog(
   ];
 }
 
-/// Tracks a key slot explicitly saved or selected while editing an endpoint,
-/// so probes against a not-yet-saved origin send that chosen key without
-/// reusing credentials that belonged to a previously saved origin.
 final class DraftEndpointKeyBinding {
   String? _slotId;
   String? _origin;

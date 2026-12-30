@@ -35,11 +35,6 @@ import 'package:luna/widgets/luna_wallpaper_availability.dart';
 import 'luna_chat_engine.dart';
 import 'luna_chat_screen.dart';
 
-/// Root 3-tab shell hosting:
-/// - Tab 0 (`Luna`): WeChat-style character message list
-/// - Tab 1 (`朋友圈`): Local Moments timeline
-/// - Tab 2 (`我`): Global settings & management hub
-/// Floating above all tabs is [LunaFloatingNavigationDock].
 class LunaHomePage extends StatefulWidget {
   const LunaHomePage({super.key, this.chatCompletion, this.onResume});
 
@@ -667,9 +662,6 @@ class _LunaHomePageState extends State<LunaHomePage>
   }
 }
 
-/// Persistent tab viewport slot that smoothly cross-fades (opacity + gentle
-/// depth scale) between tabs while keeping each tab's state & scroll offset
-/// alive and taking zero hit-test or ticker cost once fully hidden.
 class _LunaCrossFadeTabSlot extends StatelessWidget {
   const _LunaCrossFadeTabSlot({
     super.key,
@@ -687,7 +679,6 @@ class _LunaCrossFadeTabSlot extends StatelessWidget {
     final bool disable = MediaQuery.disableAnimationsOf(context);
     return AnimatedBuilder(
       animation: animation,
-      // The tab scales outside the cached layer; glass needs its screen coordinates each frame.
       child: LiquidGlassTransformScope(
         repaint: animation,
         child: RepaintBoundary(child: child),
@@ -696,7 +687,6 @@ class _LunaCrossFadeTabSlot extends StatelessWidget {
         final double v = animation.value.clamp(0.0, 1.0);
         final bool hidden = !active && v <= 0.004;
         final double scale = disable || !active ? 1.0 : 0.985 + 0.015 * v;
-        // Removing the transform at rest would remount the entire tab.
         final slot = Transform.scale(
           scale: scale,
           child: Opacity(opacity: v, child: cachedChild),
@@ -716,6 +706,3 @@ class _LunaCrossFadeTabSlot extends StatelessWidget {
   }
 }
 
-/// Dedicated single-role continuous chat screen pushed via [LunaGlassPageRoute].
-/// Top bar: back button (`←`), Liquid Glass character name/typing pill, and
-/// role settings gear (`⚙`). Zero sidebar drawer or "new chat" concept.

@@ -28,10 +28,6 @@ internal object LunaImageExif {
         else -> false
     }
 
-    /**
-     * Returns an upright copy when EXIF requests rotation/flip and recycles [source];
-     * returns [source] unchanged when no transform is needed.
-     */
     fun applyOrientation(source: Bitmap, orientation: Int): Bitmap {
         if (!needsTransform(orientation)) return source
         val matrix = Matrix()
@@ -63,7 +59,6 @@ internal object LunaImageExif {
         return transformed
     }
 
-    /** Maps a slice rect in upright display coordinates back to raw sensor coordinates. */
     fun toRawRegion(upright: Rect, rawW: Int, rawH: Int, orientation: Int): Rect {
         val l = upright.left
         val t = upright.top

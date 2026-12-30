@@ -40,7 +40,6 @@ internal class LunaStickerFiles(private val context: Context, private val maxByt
         val known = knownHashes.toMutableSet()
         val items = mutableListOf<Map<String, Any>>()
         var unreadable = false
-        // Stage one extra unique image so SQLite can report an actual overflow.
         try {
             for (open in sources) {
                 val staged = try {
@@ -160,11 +159,11 @@ internal class LunaStickerFiles(private val context: Context, private val maxByt
                     if (++frames == 2) return true
                     input.skipBytes(8)
                     skipColorTable(input.readUnsignedByte())
-                    input.readUnsignedByte() // LZW minimum code size.
+                    input.readUnsignedByte()
                     skipBlocks()
                 }
                 0x21 -> {
-                    input.readUnsignedByte() // Extension label.
+                    input.readUnsignedByte()
                     skipBlocks()
                 }
                 0x3b -> return false

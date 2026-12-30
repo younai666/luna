@@ -309,7 +309,6 @@ internal class LunaBackgroundBridge(
     fun onBatteryPermissionResult() {
         val callback = pendingBatteryPermissionResult ?: return
         pendingBatteryPermissionResult = null
-        // The system action does not return a reliable permission result code.
         val allowed = LunaBatteryOptimizationHelper.isIgnoringBatteryOptimizations(activity)
         callback.success(allowed || LunaBatteryOptimizationHelper.openAppDetailsSettings(activity))
     }

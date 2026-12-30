@@ -139,8 +139,6 @@ impl Memory {
         }
     }
 
-    // The original exchange stays visible in the vault. Only the user side
-    // can support a portrait, even when the role made a genuine promise.
     pub fn portrait_text(&self) -> String {
         if self.role_quote.is_some()
             || (self.origin == 0
@@ -156,8 +154,6 @@ impl Memory {
         }
     }
 
-    /// Context text used inside `continuity.rs` where `kind == 2` already carries
-    /// a `你的近况：` label, avoiding double-wrapped prefixes.
     pub fn continuity_text(&self) -> String {
         if self.kind == 2 {
             self.content.clone()
@@ -262,7 +258,6 @@ pub(in crate::memory) struct PortraitStatus {
     pub newly_faded: Vec<String>,
 }
 
-// Decay changes when to reconsider an impression. Only invalid evidence hides it.
 pub(in crate::memory) fn portrait_status(
     conn: &Connection,
     card: &str,
@@ -329,8 +324,6 @@ pub(super) fn link_at(conn: &Connection, card: &str, id: &str, at: i64) -> DbRes
 }
 
 pub(super) fn revisions(conn: &Connection, card: &str, at: i64) -> DbResult<()> {
-    // Editing, forgetting or pinning invalidates in-flight observation as
-    // well as reflection so an older remote reply cannot undo that action.
     conn.execute(
         "UPDATE role_memory SET epoch=epoch+1 WHERE card_id=?1",
         [card],
@@ -521,7 +514,6 @@ impl Store {
                 let (previous_subject, role, previous_content) = previous.ok_or("这条记忆已变更")?;
                 let subject = subject.unwrap_or(&previous_subject);
                 let terms = index(&[text,subject,role.as_deref().unwrap_or("")]);
-                // Protect a manual correction without detaching the original retraction chain.
                 tx.execute("INSERT INTO note_context(card_id,note_id,phase)
                     SELECT card_id,note_id,'edited' FROM memories WHERE card_id=?1 AND note_id=?2 AND content<>?3
                     ON CONFLICT(card_id,note_id) DO UPDATE SET phase='edited',previous_id=NULL",params![card,key,text])?;
@@ -721,8 +713,6 @@ impl Store {
                 }
             }
             let at = now_ms();
-            // A request about a superseded value must sever that historic link
-            // without erasing the current value or revealing the older record.
             let mut history=tx.prepare_cached("SELECT n.note_id,n.content,n.topic FROM note_context c JOIN memories n
                 ON n.card_id=c.card_id AND n.note_id=c.previous_id WHERE n.card_id=?1 AND n.retired=1 AND c.phase<>'review'")?;
             let mut removed=false;
@@ -847,12 +837,10 @@ impl Store {
                 return revisions(tx, card, at);
             }
             let edited = edited_content.map(str::trim).filter(|s| !s.is_empty());
-            if let Some(text) = edited {
-                if text.chars().count() > MAX_NOTE {
+            if let Some(text) = edited
+                && text.chars().count() > MAX_NOTE {
                     return Err("记忆内容或重要度无效".into());
                 }
-            }
-            // Promote proposal first so existing triggers discard only competing reviews.
             tx.execute(
                 "UPDATE note_context SET phase=?3 WHERE card_id=?1 AND note_id=?2",
                 params![card, entry_id, if edited.is_some() { "edited" } else { "update" }],
@@ -959,7 +947,6 @@ fn set_visibility(
         let previous: Option<String> = conn.query_row("SELECT previous_id FROM note_context WHERE card_id=?1 AND note_id=?2 AND phase='review'",
             params![card,id],|r|r.get(0)).optional()?;
         if let Some(old) = previous {
-            // Promote first so the trigger discards only competing proposals.
             conn.execute(
                 "UPDATE note_context SET phase='update' WHERE card_id=?1 AND note_id=?2",
                 params![card, id],
@@ -993,10 +980,10 @@ fn clear_dm_raw_terms_for_note(conn: &Connection, card: &str, note_id: &str) -> 
              JOIN memories m USING(card_id, note_id)
              WHERE e.card_id=?1 AND e.note_id=?2 AND m.source_scope='dm'",
         )?;
-        let rows = stmt
+        
+        stmt
             .query_map(params![card, note_id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<Vec<_>, _>>()?;
-        rows
+            .collect::<Result<Vec<_>, _>>()?
     };
     for (conv, msg_id) in sources {
         super::history::clear_dm_message_raw_terms(conn, &conv, &msg_id)?;

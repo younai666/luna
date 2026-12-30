@@ -42,7 +42,6 @@ impl Flight {
                     }
                 }
             };
-            // A completed or cancelled job drops the sender and wakes each waiter.
             let _ = done.changed().await;
         }
     }
@@ -120,7 +119,6 @@ async fn ask_group(plan: &GroupPlan, call: ModelCall) -> Result<Option<String>, 
     else {
         return Ok(None);
     };
-    // At most one group call can occupy the shared memory request slots.
     let _group_slot = GROUP_PROVIDER_SLOT
         .acquire()
         .await
@@ -135,8 +133,6 @@ async fn observe_group_batches(
     open_store: impl FnOnce() -> DbResult<Store> + Send + 'static,
     model: impl AsyncFn(&GroupPlan, ModelCall) -> Result<Option<String>, String>,
 ) -> Result<MemoryMaintenanceDto, String> {
-    // A queued trigger rechecks the watermark, including messages that arrived
-    // during the previous provider call.
     let _flight = Flight::claim(Job::ObserveGroup(group.clone()), true)
         .await
         .expect("waiting group observer");
@@ -342,8 +338,6 @@ async fn consolidate_once(
         return Ok(outcome);
     }
 
-    /// RAII guard guaranteeing a cancelled `consolidate_once` future immediately
-    /// aborts the `dream_runs` row and deletes its `dream_staging` entry.
     struct StagingGuard {
         store: Store,
         run_id: String,
@@ -364,12 +358,11 @@ async fn consolidate_once(
                 let run = move || {
                     let _ = store.abort_staged_run(&run_id, "cancelled", now_ms());
                 };
-                if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+                if let Ok(handle) = tokio::runtime::Handle::try_current()
+                    && handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
                         tokio::task::block_in_place(run);
                         return;
                     }
-                }
                 run();
             }
         }

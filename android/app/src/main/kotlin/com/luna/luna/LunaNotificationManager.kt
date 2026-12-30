@@ -49,7 +49,7 @@ internal object LunaNotificationManager {
     const val EXTRA_DEEP_LINK_GROUP_ID = "luna_deep_link_group_id"
     const val KEY_QUICK_REPLY_TEXT = "luna_quick_reply_text"
 
-    private const val GROUP_NOTIFICATION_ID = 1 // Always posted with a group-specific tag.
+    private const val GROUP_NOTIFICATION_ID = 1
     private const val ACTION_OPEN_GROUP = "com.luna.luna.ACTION_OPEN_GROUP"
     private const val EXTRA_WAVE_ID = "luna_group_wave_id"
     private const val EXTRA_MESSAGE_ID = "luna_group_message_id"
@@ -178,13 +178,11 @@ internal object LunaNotificationManager {
         try {
             NotificationManagerCompat.from(context).cancel(notifId)
         } catch (_: SecurityException) {
-            // Ignore.
         }
     }
 
     private fun groupTag(groupId: String) = "luna_group:$groupId"
 
-    // Group notification state is read or cleared on the main thread.
     fun clearGroupNotification(context: Context, groupId: String) {
         clearedGroupThrough.put(groupId, System.currentTimeMillis())
         NotificationManagerCompat.from(context).cancel(groupTag(groupId), GROUP_NOTIFICATION_ID)
@@ -217,7 +215,6 @@ internal object LunaNotificationManager {
                 postGroupMessage(context, groupId, response, sender)
                 delivered.complete(Unit)
             } catch (error: SecurityException) {
-                // POST_NOTIFICATIONS can be revoked between check and post.
                 delivered.complete(Unit)
             } catch (error: Exception) {
                 delivered.completeExceptionally(error)
@@ -264,8 +261,6 @@ internal object LunaNotificationManager {
         style.addMessage(message)
 
         val intent = Intent(context, MainActivity::class.java).apply {
-            // Android delivers the extra to MainActivity. Avoid Flutter's
-            // built-in URI router also opening a second route on cold start.
             action = "$ACTION_OPEN_GROUP.$groupId"
             putExtra(EXTRA_DEEP_LINK_GROUP_ID, groupId)
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -318,14 +313,9 @@ internal object LunaNotificationManager {
     private data class TimedBubble(val text: String, val deliverAtMs: Long)
 
     fun trimRoleDelivery(eventId: String, keepThroughMs: Long) {
-        // A foreground interruption can race registration of the notification timer.
         roleDeliveryCutoffs.put(eventId, keepThroughMs)
     }
 
-    /**
-     * The SQLite event and this notification share the same absolute times.
-     * Recheck UI ownership at each deadline, including after a return to Home.
-     */
     fun deliverRoleBubbles(
         context: Context,
         cardId: String,
@@ -348,8 +338,6 @@ internal object LunaNotificationManager {
         val bubbles = buildList {
             for (index in 0 until times.length()) {
                 val timing = times.getJSONObject(index)
-                // An AI draft that will be recalled should not survive in a
-                // system notification or Android notification history.
                 if (timing.isNull("recall_until_ms")) {
                     val text = texts.next()
                     val due = timing.getLong("deliver_at_ms")
@@ -503,7 +491,6 @@ internal object LunaNotificationManager {
         try {
             NotificationManagerCompat.from(context).notify(notifId, builder.build())
         } catch (_: SecurityException) {
-            // POST_NOTIFICATIONS revoked concurrently.
         }
     }
 

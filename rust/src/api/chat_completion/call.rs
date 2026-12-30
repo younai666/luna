@@ -2,7 +2,6 @@ use super::*;
 use crate::frb_generated::StreamSink;
 use std::cell::Cell;
 
-// Scoped to one request: private and group requests never publish to a call.
 tokio::task_local! { static SPEECH: (StreamSink<String>, Cell<usize>); }
 
 pub(super) fn streaming() -> bool {
@@ -11,7 +10,6 @@ pub(super) fn streaming() -> bool {
 
 pub(super) const PAUSES: [char; 8] = ['。', '？', '！', '…', '；', '!', '?', '\n'];
 fn boundary(text: &str) -> usize {
-    // Hold structured output for the normal directive parser. Never read hidden thinking.
     text.split(['<', '[', '【', '［', '{', '`'])
         .next()
         .unwrap_or_default()
@@ -34,7 +32,6 @@ pub(super) fn on_progress(raw: &str) {
 }
 
 fn call_gap(messages: &[ChatTurnInput], connected_at: Option<MessageTime>) -> Option<crate::chat_time::MessageGap> {
-    // At connection the clock is the endpoint, not an invented user message.
     let mut times = messages.iter().rev().filter_map(|turn| {
         if turn
             .bubbles
@@ -81,9 +78,9 @@ async fn context(
     let last = last_owned.as_deref().unwrap_or("");
     let query = RecallQuery::new(
         asks_about_chat(last),
-        message_flow::recent_user_messages(&canonical, RECENT_QUERY_MESSAGES).into_iter(),
+        message_flow::recent_user_messages(&canonical, RECENT_QUERY_MESSAGES),
     )
-    .with_current_text(last, Some(*time.offset()), time.timestamp_millis());
+    .with_current_text(last, Some(time.offset()), time.timestamp_millis());
     let card = card_id.to_owned();
     let day = time.date_naive().to_string();
     let deadline = Instant::now() + MEMORY_READ_BUDGET;
@@ -103,7 +100,7 @@ async fn context(
                         tx,
                         &card,
                         time.timestamp_millis(),
-                        time.offset().local_minus_utc() / 60,
+                        time.offset().seconds() / 60,
                         opening,
                     )
                 },
@@ -149,8 +146,6 @@ fn realtime_instructions(
     retained_start: u32,
     local_time: &str,
 ) -> Result<String, String> {
-    // Realtime instructions go to the voice provider's session, independently
-    // of the text model. Leave the same 1/8 of Luna's 16,000-unit budget free.
     const INPUT_UNITS: usize = 14_000;
     const HISTORY: &str = "\n历史对话：";
     const OPENING: &str = "\n如果接通时对方还没开口，你可以先简短出声。历史对话不是对方刚说的话。";
@@ -175,14 +170,11 @@ fn realtime_instructions(
     Ok(instructions)
 }
 
-// A transient event for text APIs that require a final user turn. It never
-// enters recall, the transcript or long-term memory as something the user said.
 fn connected_event() -> ChatTurnInput {
     message_flow::synthetic_trigger_turn("[通话事件：刚刚接通，对方还没开口。]")
 }
 
-/// A call shares identity and recall, not the message delivery protocol. The
-/// client commits only utterances actually played, never speculative speech.
+#[allow(clippy::too_many_arguments, reason = "preserve the generated Flutter bridge signature")]
 pub async fn voice_call_reply(
     sink: StreamSink<String>,
     card_id: String,
@@ -266,7 +258,6 @@ pub async fn voice_call_reply(
             Ok(())
         })
     };
-    // The generated bridge starts the producer unawaited: errors belong to the stream.
     let result: Option<Result<(), String>> = request_tasks::run(
         request_id,
         SPEECH.scope((sink.clone(), Cell::new(0)), respond),
@@ -290,8 +281,8 @@ mod tests {
         })).unwrap();
         let history = [turn("2026-12-11T03:09:00+09:00"), turn("2026-12-11T03:09:35+09:00")];
         let now = super::parse_message_time(Some("2026-12-11T03:10:00+09:00"));
-        assert_eq!(super::call_gap(&history, now).unwrap().elapsed.num_seconds(), 25);
-        assert_eq!(super::call_gap(&history, None).unwrap().elapsed.num_seconds(), 35);
+        assert_eq!(super::call_gap(&history, now).unwrap().elapsed.as_secs(), 25);
+        assert_eq!(super::call_gap(&history, None).unwrap().elapsed.as_secs(), 35);
         assert!(super::call_gap(&[connected_event()], now).is_none());
     }
 

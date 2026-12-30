@@ -5,10 +5,6 @@ import android.os.Looper
 import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.atomic.AtomicReference
 
-/**
- * Tracks the visible app for notification ownership, the open role for
- * notification clearing, and callbacks to the attached Flutter engine.
- */
 internal object LunaForegroundState {
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -81,7 +77,6 @@ internal object LunaForegroundState {
             try {
                 backgroundChannel?.invokeMethod("onDetachedJobUpdated", payload)
             } catch (_: Throwable) {
-                // Flutter engine detached mid-dispatch; state remains durable in SQLite inbox.
             }
         }
     }

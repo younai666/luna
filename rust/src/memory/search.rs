@@ -1,9 +1,3 @@
-//! Read-only model-requested lookup in local, visible memory and raw history.
-//! Supports three safe modes without exposing arbitrary SQL:
-//! - `search` (default): FTS5 lookup over `memory_fts`, `chat_raw_fts` (DM only),
-//!   and `group_messages_fts` (turns where the role participated, or a single group).
-//! - `describe`: compact timeline overview + `dream_topics` directory map.
-//! - `around_ref`: 1-hop drill-down into verbatim L2 turns around `msg:<conv>:<pos>`.
 
 use rusqlite::{named_params, params, Connection, OptionalExtension};
 use serde_json::Value;
@@ -234,11 +228,10 @@ impl MemorySearch {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .optional()?;
-        if let Some((total, Some(min_date), Some(max_date))) = summary {
-            if total > 0 {
+        if let Some((total, Some(min_date), Some(max_date))) = summary
+            && total > 0 {
                 out.push(format!("私聊跨度：{min_date} 至 {max_date}（共 {total} 条可见消息）"));
             }
-        }
         let mut months = tx.prepare_cached(
             "SELECT substr(m.local_date,1,7) AS ym, count(*)
              FROM chat_messages m
@@ -308,14 +301,13 @@ impl MemorySearch {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })
             .optional()?;
-        if let Some((name, total, Some(min_date), Some(max_date))) = summary {
-            if total > 0 {
+        if let Some((name, total, Some(min_date), Some(max_date))) = summary
+            && total > 0 {
                 out.push(format!(
                     "{} 跨度：{min_date} 至 {max_date}（共 {total} 条可见消息）",
                     group_citation(&name)
                 ));
             }
-        }
         let mut lore = tx.prepare_cached(
             "SELECT content FROM group_lore WHERE group_id=?1
              ORDER BY updated_at_ms DESC LIMIT 6",
@@ -475,7 +467,6 @@ impl MemorySearch {
         let expression = keywords.expression();
         let mut output = Vec::new();
 
-        // 1. Atomic notes from memory_fts (up to MAX_NOTES)
         if !self.words.is_empty() && !expression.is_empty() || self.words.is_empty() {
             let (source, order) = if self.words.is_empty() {
                 ("memories m", "m.source_at_ms DESC")
@@ -528,7 +519,6 @@ impl MemorySearch {
             }
         }
 
-        // 2. Lossless visible DM raw history via chat_raw_fts (NO instr() full-table scan!)
         let mut quotes = Vec::new();
         let speaker_clause = match self.speaker {
             None => "",
@@ -602,7 +592,6 @@ impl MemorySearch {
             }
         }
 
-        // 3. Group turns where this role actually participated
         let group_matches = if self.words.is_empty() {
             "1"
         } else {
@@ -684,7 +673,6 @@ impl MemorySearch {
                 ));
             }
         }
-        // 4. Older (>3 day) interacted Moments body text only (DM scope ONLY).
         let cutoff: i64 = tx
             .prepare_cached("SELECT cleared_at_ms FROM role_memory WHERE card_id=?1 AND deleted=0")?
             .query_row([card], |r| r.get(0))
@@ -710,7 +698,6 @@ impl MemorySearch {
         Ok(output)
     }
 
-    /// Strict group-isolated lookup: NEVER touches DM `chat_raw_fts` or DM `memories`.
     fn search_group_only(
         &self,
         tx: &Connection,
@@ -723,7 +710,6 @@ impl MemorySearch {
         let expression = keywords.expression();
         let mut output = Vec::new();
 
-        // Only group_lore belonging to this group (scan deeper when filtering by keywords so older lore isn't starved).
         let lore_limit: i64 = if self.words.is_empty() { 24 } else { 256 };
         let mut lore = tx.prepare_cached(
             "SELECT lore_id, content FROM group_lore
@@ -745,8 +731,6 @@ impl MemorySearch {
             }
         }
 
-        // Only explicitly shared DM group_summary passing the exact same
-        // PUBLIC_DM_FACT live-evidence guard as group recall (never raw DM text!).
         let cutoff: i64 = tx
             .prepare_cached(
                 "SELECT coalesce(r.cleared_at_ms,0) FROM chat_group_members a
@@ -795,7 +779,6 @@ impl MemorySearch {
             }
         }
 
-        // Only this group's visible group_messages_fts
         if self.words.is_empty() || !expression.is_empty() {
             let matches = if self.words.is_empty() {
                 "1"

@@ -27,7 +27,6 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            // Flutter paints focus on its controls. The Android view spans the entire screen.
             findViewById<FlutterView>(FLUTTER_VIEW_ID)?.defaultFocusHighlightEnabled = false
         }
         if (java.io.File(noBackupFilesDir, "luna-restore-failed").delete()) {
@@ -75,7 +74,6 @@ class MainActivity : FlutterActivity() {
         super.onStart()
         LunaForegroundState.isAppInForeground = true
         voice.hideWindow()
-        // Silent, zero-jank background cache hygiene on launch/foreground.
         media.scheduleSilentCacheMaintenance(vault::pruneTemporaryFiles)
     }
 
@@ -95,13 +93,11 @@ class MainActivity : FlutterActivity() {
         LunaForegroundState.isAppInForeground = false
         voice.background()
         super.onStop()
-        // Reclaim stale temporary images/tmp artifacts silently when backgrounded.
         media.scheduleSilentCacheMaintenance(vault::pruneTemporaryFiles)
     }
 
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
-        // FlutterActivity forwards the signal to the renderer and Dart image cache.
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
             media.scheduleSilentCacheMaintenance(vault::pruneTemporaryFiles)
@@ -153,8 +149,6 @@ class MainActivity : FlutterActivity() {
             return
         }
         if (intent != null && media.acceptShareIntent(intent)) {
-            // The bridge owns the URI references until the destination is chosen.
-            // Consuming the activity intent prevents opening the picker again on recreation.
             setIntent(Intent(Intent.ACTION_MAIN))
             return
         }

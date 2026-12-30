@@ -10,8 +10,6 @@ use super::{
 use crate::api::provider_config::CharacterCardDto;
 use crate::memory::{DbResult, Store};
 
-// Recompute from the original schedule when a later conversation pushes bedtime back.
-// This also covers a plan already generated while the role was still awake after midnight.
 pub(super) fn apply_night_chat(plan: &mut DailyPlan, context: &LiveContext, now_ms: i64, offset_minutes: i32) {
     let Some((rest_from, earliest_wake)) = context
         .night_chat
@@ -115,7 +113,6 @@ impl ScheduleMutationCue {
     }
 }
 
-/// Persists the character's chat-driven changes and the latest late-night conversation.
 pub(crate) fn apply_reactive_replan(
     store: &Store,
     card: &CharacterCardDto,
@@ -149,11 +146,10 @@ pub(crate) fn apply_reactive_replan(
             let mut context = previous
                 .as_ref()
                 .map_or_else(LiveContext::default, |live| live.context.clone());
-            if let Some(effect) = &context.aftereffect {
-                if effect.expires_at_ms <= now_ms {
+            if let Some(effect) = &context.aftereffect
+                && effect.expires_at_ms <= now_ms {
                     context.aftereffect = None;
                 }
-            }
 
             if let Some(cue) = cue {
                 let active_idx = find_slot_index(&plan.slots, clock.minute_of_day);
@@ -239,11 +235,6 @@ fn replan_slots(
     }
 }
 
-/// Records a short-TTL (2h) gentle emotional aftereffect from background observation.
-/// Runs inside the caller's existing SQLite transaction so it stays atomic with memory writes.
-/// Never overrides a newer `ChatMutation` state change or an active non-observer aftereffect,
-/// never mutates slot activities/locations, and marks the aftereffect `from_observer = true`
-/// so it never leaks into group scenes.
 pub(crate) fn record_observer_aftereffect(
     tx: &Connection,
     card_id: &str,

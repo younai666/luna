@@ -1,10 +1,5 @@
 part of '../luna_cute_controls.dart';
 
-/// Spring-physics gliding liquid-capsule segmented selector.
-///
-/// The active indicator glides smoothly across segments using a real
-/// [SpringSimulation] and subtly stretches along its motion axis mid-glide
-/// like liquid mercury before settling cleanly over the target label.
 class LunaSlidingLiquidSegment extends StatefulWidget {
   const LunaSlidingLiquidSegment({
     super.key,

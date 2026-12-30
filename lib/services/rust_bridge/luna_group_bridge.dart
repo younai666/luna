@@ -35,7 +35,6 @@ export 'package:luna/src/rust/api/group_chat.dart'
         GroupUserMessageInput;
 export 'package:luna/src/rust/api/proactive.dart' show ProactiveGroupConfigDto;
 
-/// Native group storage and scheduling with a local message snapshot for Flutter.
 abstract final class LunaGroupBridge {
   static const _pageSize = 200;
   static final _snapshotOperations = <String, Future<void>>{};
@@ -134,7 +133,6 @@ abstract final class LunaGroupBridge {
         localOffsetMinutes: now.timeZoneOffset.inMinutes,
       ),
     );
-    // A switch or deletion committed while this snapshot was loading wins.
     if (identical(before, enabledProactiveGroups.value)) {
       enabledProactiveGroups.value = {
         for (final config in configs)
@@ -211,7 +209,6 @@ abstract final class LunaGroupBridge {
   static Future<void> observeMemory(String groupId, {required bool flush}) =>
       _withRust(() => rust.observeGroupMemory(groupId: groupId, flush: flush));
 
-  /// Returns each page in send order, with the first position as the next cursor.
   static Future<List<rust.GroupMessageDto>> listMessages(
     String groupId, {
     int? beforePosition,
@@ -240,8 +237,6 @@ abstract final class LunaGroupBridge {
     ),
   );
 
-  /// Commits the user's bubble without waiting for the director. Photo files
-  /// are already recoverable by message ID when SQLite accepts the message.
   static Future<({rust.GroupMessageDto row, LunaChatMessage message})>
   appendMessage(
     String groupId,
@@ -510,8 +505,6 @@ abstract final class LunaGroupBridge {
     }
   });
 
-  /// Resolve inbox IDs against SQLite so a stale event cannot undo a clear,
-  /// a recall, or a newer reaction. User attachments stay in the local archive.
   static Future<void> mergeBackgroundMessages(
     String groupId,
     Set<String> messageIds,
@@ -554,8 +547,6 @@ abstract final class LunaGroupBridge {
     }),
   );
 
-  /// Refreshes the snapshot from SQLite and keeps locally archived photos by ID.
-  /// Pass newly picked photos keyed by the user-message ID used to submit them.
   static Future<List<LunaChatMessage>> syncMessages(
     String groupId, {
     Map<String, List<LunaPickedPhoto>> newPhotos = const {},
@@ -618,8 +609,6 @@ abstract final class LunaGroupBridge {
   ) => _withSnapshot(
     groupId,
     () => _withRust(() async {
-      // Invalidate the cache first so a crash after the SQLite commit cannot
-      // resurrect cleared messages. A failed native clear can be resynced.
       await LunaChatStorage.clearGroupMessages(groupId);
       await clearNative();
     }),
@@ -630,8 +619,6 @@ abstract final class LunaGroupBridge {
     Future<T> Function() write,
   ) => _withSnapshot(groupId, () => _withRust(write));
 
-  // Only snapshot I/O and SQLite reads/clears use this queue. Turn planning
-  // and reply generation can wait on a provider while a clear proceeds.
   static Future<T> _withSnapshot<T>(String groupId, Future<T> Function() run) {
     final task = (_snapshotOperations[groupId] ?? Future<void>.value()).then(
       (_) => run(),

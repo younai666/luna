@@ -1,16 +1,26 @@
-# Windows: check the working tree without installing packages or contacting providers.
-# Runs independent verification lanes in parallel and enforces warnings-as-errors on
-# rust_lib_luna without mutating RUSTFLAGS (preserving shared dependency fingerprints
-# across check.ps1 and benchmark.ps1). Compatible with Windows PowerShell 5.1 and 7+.
 [CmdletBinding()]
 param(
     [switch]$Bridge,
     [switch]$ForceBridge,
+    [switch]$Clippy,
+    [switch]$Deny,
+    [switch]$Shear,
+    [switch]$Json,
     [int]$FlutterJobs = 0
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Split-Path $PSScriptRoot)).Path
 $totalWatch = [Diagnostics.Stopwatch]::StartNew()
+$useThreadJob = [bool](Get-Command Start-ThreadJob -ErrorAction SilentlyContinue)
+
+function Start-LunaLane {
+    param([string]$Name, [scriptblock]$ScriptBlock, [object[]]$ArgumentList)
+    if ($useThreadJob) {
+        Start-ThreadJob -Name $Name -ScriptBlock $ScriptBlock -ArgumentList $ArgumentList
+    } else {
+        Start-Job -Name $Name -ScriptBlock $ScriptBlock -ArgumentList $ArgumentList
+    }
+}
 
 $laneSourcesScript = {
     param([string]$Root)
@@ -73,7 +83,7 @@ $laneBridgeScript = {
 }
 
 $laneRustScript = {
-    param([string]$Root)
+    param([string]$Root, [bool]$RunClippy, [bool]$RunDeny, [bool]$RunShear)
     $ErrorActionPreference = 'Stop'
     Set-Location -LiteralPath $Root
     $manifestPath = Join-Path $Root 'rust/Cargo.toml'
@@ -116,7 +126,6 @@ $laneRustScript = {
                     }
                     continue
                 } catch {
-                    # Fall through for non-JSON output
                 }
             }
             if ($line.Trim()) { $rawTail.Add($line) }
@@ -132,21 +141,48 @@ $laneRustScript = {
         return [pscustomobject]@{ Ok = $true; Seconds = $swLocal.Elapsed.TotalSeconds; Error = $null; Output = '' }
     }
 
-    # Check lib target (catches #[cfg(not(test))] and build.rs warnings) without mutating RUSTFLAGS.
+    function Invoke-SimpleTool {
+        param([string]$Label, [string]$Exe, [string[]]$ToolArgs)
+        $swLocal = [Diagnostics.Stopwatch]::StartNew()
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $out = (& $Exe @ToolArgs 2>&1 | Out-String).Trim()
+            $code = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prev
+        }
+        $swLocal.Stop()
+        if ($code -ne 0) {
+            return [pscustomobject]@{ Ok = $false; Seconds = $swLocal.Elapsed.TotalSeconds; Error = "$Label failed (exit $code):`n$out"; Output = $out }
+        }
+        return [pscustomobject]@{ Ok = $true; Seconds = $swLocal.Elapsed.TotalSeconds; Error = $null; Output = $out }
+    }
+
     $res = Invoke-CargoDenyWarnings -CargoArgs @('check', '--locked', '--manifest-path', 'rust/Cargo.toml', '--lib', '--message-format=json') -Label 'Rust lib check'
     $stages.Add([pscustomobject]@{ Name = 'cargo_check_lib'; Seconds = $res.Seconds; Output = $res.Output })
-    if (-not $res.Ok) {
-        return [pscustomobject]@{ Ok = $false; Error = $res.Error; Stages = $stages }
-    }
+    if (-not $res.Ok) { return [pscustomobject]@{ Ok = $false; Error = $res.Error; Stages = $stages } }
 
-    # Build unit test binary and enforce warnings-as-errors for #[cfg(test)] code.
     $res = Invoke-CargoDenyWarnings -CargoArgs @('test', '--locked', '--manifest-path', 'rust/Cargo.toml', '--no-run', '--message-format=json') -Label 'Rust test build'
     $stages.Add([pscustomobject]@{ Name = 'cargo_test_build'; Seconds = $res.Seconds; Output = $res.Output })
-    if (-not $res.Ok) {
-        return [pscustomobject]@{ Ok = $false; Error = $res.Error; Stages = $stages }
+    if (-not $res.Ok) { return [pscustomobject]@{ Ok = $false; Error = $res.Error; Stages = $stages } }
+
+    if ($RunClippy) {
+        $res = Invoke-SimpleTool -Label 'cargo clippy' -Exe 'cargo' -ToolArgs @('clippy', '--locked', '--manifest-path', 'rust/Cargo.toml', '--all-targets', '--', '-D', 'warnings')
+        $stages.Add([pscustomobject]@{ Name = 'cargo_clippy'; Seconds = $res.Seconds; Output = $res.Output })
+        if (-not $res.Ok) { return [pscustomobject]@{ Ok = $false; Error = $res.Error; Stages = $stages } }
+    }
+    if ($RunDeny) {
+        $res = Invoke-SimpleTool -Label 'cargo deny' -Exe 'cargo' -ToolArgs @('deny', '--manifest-path', 'rust/Cargo.toml', 'check')
+        $stages.Add([pscustomobject]@{ Name = 'cargo_deny'; Seconds = $res.Seconds; Output = $res.Output })
+        if (-not $res.Ok) { return [pscustomobject]@{ Ok = $false; Error = $res.Error; Stages = $stages } }
+    }
+    if ($RunShear) {
+        $res = Invoke-SimpleTool -Label 'cargo shear' -Exe 'cargo' -ToolArgs @('shear', 'rust')
+        $stages.Add([pscustomobject]@{ Name = 'cargo_shear'; Seconds = $res.Seconds; Output = $res.Output })
+        if (-not $res.Ok) { return [pscustomobject]@{ Ok = $false; Error = $res.Error; Stages = $stages } }
     }
 
-    # Execute tests using Cargo so environment variables match standard cargo test runs.
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -211,14 +247,9 @@ $laneDartScript = {
 $jobs = [System.Collections.Generic.List[object]]::new()
 $results = [System.Collections.Generic.List[object]]::new()
 $failures = [System.Collections.Generic.List[string]]::new()
-$rustStarted = $false
 $bridgeJob = $null
-$sourcesJob = $null
-$dartJob = $null
-$rustJob = $null
 
 try {
-    # Fast-path stamp check (~0.05s) avoids Flutter/Cargo lock contention on unchanged bridges.
     $bridgeNeedsRegen = $false
     if ($Bridge -or $ForceBridge) {
         if ($ForceBridge) {
@@ -255,13 +286,11 @@ try {
     }
 
     if ($failures.Count -eq 0) {
-        $sourcesJob = Start-Job -Name 'sources' -ScriptBlock $laneSourcesScript -ArgumentList $root
+        $sourcesJob = Start-LunaLane -Name 'sources' -ScriptBlock $laneSourcesScript -ArgumentList @($root)
         $jobs.Add($sourcesJob)
 
         if ($bridgeNeedsRegen) {
-            # Run bridge regeneration before Dart/Rust so flutter pub get and FRB never
-            # contend with flutter analyze/test or cargo on shared global/target locks.
-            $bridgeJob = Start-Job -Name 'bridge' -ScriptBlock $laneBridgeScript -ArgumentList $root, ([bool]$ForceBridge)
+            $bridgeJob = Start-LunaLane -Name 'bridge' -ScriptBlock $laneBridgeScript -ArgumentList @($root, ([bool]$ForceBridge))
             $jobs.Add($bridgeJob)
             Wait-Job -Job $bridgeJob | Out-Null
             $bridgeRes = Receive-Job -Job $bridgeJob
@@ -272,11 +301,9 @@ try {
         }
 
         if ($failures.Count -eq 0) {
-            $rustJob = Start-Job -Name 'rust' -ScriptBlock $laneRustScript -ArgumentList $root
+            $rustJob = Start-LunaLane -Name 'rust' -ScriptBlock $laneRustScript -ArgumentList @($root, ([bool]$Clippy), ([bool]$Deny), ([bool]$Shear))
             $jobs.Add($rustJob)
-            $rustStarted = $true
-
-            $dartJob = Start-Job -Name 'dart' -ScriptBlock $laneDartScript -ArgumentList $root, $FlutterJobs
+            $dartJob = Start-LunaLane -Name 'dart' -ScriptBlock $laneDartScript -ArgumentList @($root, $FlutterJobs)
             $jobs.Add($dartJob)
         }
 
@@ -303,10 +330,31 @@ try {
     }
 }
 
+if ($Json) {
+    $stageList = @(foreach ($res in $results) {
+        foreach ($stage in $res.Stages) {
+            [pscustomobject]@{
+                name = $stage.Name
+                seconds = [math]::Round($stage.Seconds, 2)
+                output = $stage.Output
+            }
+        }
+    })
+    [pscustomobject]@{
+        ok = ($failures.Count -eq 0)
+        total_seconds = [math]::Round($totalWatch.Elapsed.TotalSeconds, 2)
+        stages = $stageList
+        errors = @($failures)
+    } | ConvertTo-Json -Depth 5
+    if ($failures.Count -gt 0) { exit 1 }
+    $global:LASTEXITCODE = 0
+    return
+}
+
 foreach ($res in $results) {
     foreach ($stage in $res.Stages) {
         Write-Host ('[{0}] {1:F2}s' -f $stage.Name, $stage.Seconds)
-        if ($stage.Output -and $stage.Name -in @('check_sources', 'check_bridge', 'cargo_test_run', 'flutter_test')) {
+        if ($stage.Output -and $stage.Name -in @('check_sources', 'check_bridge', 'cargo_test_run', 'flutter_test', 'cargo_clippy', 'cargo_deny', 'cargo_shear')) {
             Write-Host "  $($stage.Output)"
         }
     }

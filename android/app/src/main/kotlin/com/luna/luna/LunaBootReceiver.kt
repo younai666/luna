@@ -26,8 +26,6 @@ internal class LunaBootReceiver : BroadcastReceiver() {
         WorkManager.getInstance(appContext)
             .enqueueUniqueWork("luna_boot_resync", ExistingWorkPolicy.REPLACE, resyncRequest)
 
-        // Never start a ForegroundService from background unless keepalive is explicitly enabled
-        // AND the app holds battery optimization exemption (Android 14+ / ntfy rule).
         if (LunaRoleRegistry.isEnhancedKeepaliveEnabled(appContext) &&
             LunaBatteryOptimizationHelper.isIgnoringBatteryOptimizations(appContext)
         ) {

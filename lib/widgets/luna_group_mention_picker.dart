@@ -22,7 +22,6 @@ class LunaGroupMentionPicker extends StatefulWidget {
     required this.onHeightChanged,
   });
 
-  /// Null closes the list. An empty list still offers everyone.
   final List<GroupMemberDto>? members;
   final double maxHeight;
   final ValueChanged<GroupMemberDto?> onPick;

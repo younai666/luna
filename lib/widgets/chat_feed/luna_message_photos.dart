@@ -52,7 +52,6 @@ class _StickerBubble extends StatelessWidget {
 }
 
 extension _FeedPhotos on _LunaChatFeedState {
-  // Enumerate only on tap. Never trigger a history read or decode the whole album.
   List<LunaGalleryPhoto> _gallery() => [
     for (final message in widget.messages)
       if (!message.isRecalled)

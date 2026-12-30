@@ -3,10 +3,6 @@ package com.luna.luna
 import android.content.Context
 import androidx.core.content.edit
 
-/**
- * Persists stable, collision-free integer IDs per character `card_id` so every role
- * owns a unique notification ID and unique AlarmManager PendingIntent request code.
- */
 internal object LunaRoleRegistry {
     private const val PREFS_NAME = "luna_background_prefs"
     private const val KEY_NEXT_ROLE_ID = "next_role_int_id"

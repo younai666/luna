@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 use std::time::Instant;
 
-use chrono::{FixedOffset, TimeDelta};
+use crate::chat_time::{Offset, SignedDuration};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
@@ -23,7 +23,7 @@ use super::timeline::{
 use super::{now_ms, IMPRESSION_LIMIT, RECENT_QUERY_MESSAGES};
 
 const MAX_RECALL: usize = 5;
-const GAP: TimeDelta = TimeDelta::hours(3);
+const GAP: SignedDuration = SignedDuration::from_hours(3);
 
 mod group;
 mod social;
@@ -32,8 +32,6 @@ pub(super) use social::search_moments;
 use group::recent_group_updates;
 pub(crate) use group::{group_dialogue_context, GroupDialogueContext};
 
-// Saved notes survive a history clear. A matching, explicitly recalled source
-// withdraws a group note. Join on both scope and message ID.
 const UNWITHDRAWN_GROUP_NOTE: &str = "(m.source_scope='dm' OR NOT EXISTS(
     SELECT 1 FROM memory_evidence e JOIN group_messages s
         ON s.group_id=e.conversation_id AND s.message_id=e.message_id
@@ -71,11 +69,9 @@ pub(crate) struct DialogueContext {
 
 impl DialogueContext {
     // Keep the dated, attributed version when a note has also matched FTS.
-    // Never collapse similar wording, quoted evidence or different speakers.
     pub(crate) fn compact(&mut self) {
         let mut seen = BTreeSet::new();
         self.recent_background.retain(|line| seen.insert(line.clone()));
-        // An impression is revisable, not a replacement for its evidence.
         for line in &self.recent_background {
             if let Some(("相处边界" | "相处片段" | "共同经历" | "过往共同经历" | "已结束，勿追问" | "尚未结束，结果未知" | "你的近况" | "你的近况，已结束" | "你的近况，上次仍在进行", text)) =
                 line.split_once(" · ").and_then(|(_, entry)| entry.split_once('：'))
@@ -105,7 +101,7 @@ pub(crate) struct RecallQuery {
     explicit: bool,
     recent: bool,
     history: Option<HistoryIntent>,
-    local_offset: Option<FixedOffset>,
+    local_offset: Option<Offset>,
     before_ms: i64,
 }
 
@@ -138,7 +134,7 @@ impl RecallQuery {
             explicit,
             history: HistoryIntent::parse(text),
             recent: asks_about_recent_memory(text),
-            local_offset: time.map(|time| *time.offset()),
+            local_offset: time.map(MessageTime::offset),
             before_ms: time.map_or_else(now_ms, |time| time.timestamp_millis()),
         }
     }
@@ -146,7 +142,7 @@ impl RecallQuery {
     pub(crate) fn with_current_text(
         mut self,
         text: &str,
-        offset: Option<FixedOffset>,
+        offset: Option<Offset>,
         before_ms: i64,
     ) -> Self {
         self.raw_text = text.to_owned();
@@ -212,8 +208,6 @@ impl Store {
         Ok(output)
     }
 
-    /// Runs DM recall and an optional caller read inside a single SQLite
-    /// connection lease and consistent read snapshot transaction.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn recall_with_snapshot<T>(
         &self,
@@ -228,7 +222,7 @@ impl Store {
     ) -> DbResult<(DialogueContext, T)> {
         let mut conn = self.connect(deadline)?;
         let tx = conn.transaction()?;
-        let output = self.recall_in_tx(&tx, card, conversation, start, today, query, deadline)?;
+        let output = self.recall_in_tx(&tx, (card, conversation, start, today), query, deadline)?;
         let side = extra(&tx)?;
         tx.commit()?;
         if request_tasks::cancelled(request) {
@@ -240,13 +234,11 @@ impl Store {
     fn recall_in_tx(
         &self,
         tx: &Connection,
-        card: &str,
-        conversation: Option<&str>,
-        start: u32,
-        today: &str,
+        scope: (&str, Option<&str>, u32, &str),
         query: &RecallQuery,
         deadline: Option<Instant>,
     ) -> DbResult<DialogueContext> {
+        let (card, conversation, start, today) = scope;
         let mut group_names = HashMap::<String, String>::new();
         let role: Option<(i64, i64, bool)> = tx
             .prepare_cached("SELECT cleared_at_ms,epoch,deleted FROM role_memory WHERE card_id=?1")?
@@ -382,7 +374,7 @@ impl Store {
             let mut stmt = tx.prepare_cached(sql)?;
             let start_len = observations.len();
             for row in stmt.query_map(
-                params![card, today, query.before_ms, max_add + represented.len()],
+                params![card, today, query.before_ms, (max_add + represented.len()) as i64],
                 Memory::read,
             )? {
                 if observations.len() - start_len >= max_add {
@@ -468,10 +460,10 @@ impl Store {
                     break;
                 }
             }
-            if let Some(seed) = seed.filter(|_| output.observations.len() < limit) {
-                if deadline.is_none_or(|d| Instant::now() < d) {
-                    if let Some(note) = associated(tx, &scope, seed, &activity, &seen, query)? {
-                        if self.allow_association(card, epoch, &seed.topic) {
+            if let Some(seed) = seed.filter(|_| output.observations.len() < limit)
+                && deadline.is_none_or(|d| Instant::now() < d)
+                    && let Some(note) = associated(tx, &scope, seed, &activity, &seen, query)?
+                        && self.allow_association(card, epoch, &seed.topic) {
                             add_dm_memory(
                                 tx,
                                 &mut group_names,
@@ -483,9 +475,6 @@ impl Store {
                                 query.explicit.then_some((scope.card, scope.cutoff, query.before_ms)),
                             )?;
                         }
-                    }
-                }
-            }
         }
         if output.observations.len() == prior && query.recent {
             static RECENT_SQL: LazyLock<String> = LazyLock::new(|| {
@@ -653,9 +642,6 @@ fn associated(
     Ok(None)
 }
 
-// Retrieval is read-only. Only a distinctive match in a delivered bubble counts
-// as access, never as a new user confirmation. Replays pre-dating the note cannot
-// revive it. This runs in the same transaction as the incremental message index.
 pub(super) fn delivered_access(
     db: &Connection,
     card: &str,
@@ -799,8 +785,6 @@ fn search_history(
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
     )? {
         let (searchable, original) = row?;
-        // A short message may name the object in one sentence and explain it
-        // in the next. Never reconstruct a quote across filtered-out text.
         let whole = searchable.contains('\n') && original.chars().count() <= 180
             && searchable.split_whitespace().eq(original.split_whitespace());
         for line in searchable.lines() {
@@ -860,14 +844,16 @@ fn add_dm_memory(
                 group_names.entry(group.to_owned()).or_insert(formatted).as_str()
             }
         };
-        output.last_mut().unwrap().insert_str(0, &format!("{label} "));
-    } else if let Some((card, cutoff, before_ms)) = ref_ctx {
-        if let Some(pointer) =
-            super::consolidation::note_message_ref(conn, card, &note.id, cutoff, before_ms)?
-        {
-            output.last_mut().unwrap().push_str(&format!(" [ref: {pointer}]"));
+        if let Some(last) = output.last_mut() {
+            last.insert_str(0, &format!("{label} "));
         }
-    }
+    } else if let Some((card, cutoff, before_ms)) = ref_ctx
+        && let Some(pointer) =
+            super::consolidation::note_message_ref(conn, card, &note.id, cutoff, before_ms)?
+            && let Some(last) = output.last_mut()
+        {
+            last.push_str(&format!(" [ref: {pointer}]"));
+        }
     Ok(true)
 }
 
@@ -890,7 +876,9 @@ fn add_memory(
             (_, Phase::Faded | Phase::Dormant) => "依稀记得",
             _ => return true,
         };
-        output.last_mut().unwrap().push_str(&format!("（{hint}）"));
+        if let Some(last) = output.last_mut() {
+            last.push_str(&format!("（{hint}）"));
+        }
     }
     true
 }

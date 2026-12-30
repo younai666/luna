@@ -1,5 +1,3 @@
-//! CoW staging (`dream_staging`), deterministic proposal validation, and CAS
-//! atomic commit (`epoch` & `revision`) with immediate cleanup on abort/cancel.
 
 use std::collections::{HashMap, HashSet};
 
@@ -69,8 +67,6 @@ fn has_live_message_source(
 }
 
 impl Store {
-    /// Stages a CoW consolidation snapshot (`dream_runs(status='staged')` +
-    /// `dream_staging`) under `base_revision` and `base_epoch`.
     pub(in crate::memory) fn stage_consolidation(
         &self,
         card: &str,
@@ -192,14 +188,10 @@ impl Store {
         })
     }
 
-    /// Marks a staged run as failed with a sanitized error code and deletes its
-    /// staging row so zero plaintext residue remains.
     pub(in crate::memory) fn fail_staged_run(&self, run_id: &str, error_code: &str, at: i64) -> DbResult<()> {
         self.finish_staged_run(run_id, "failed", error_code, at)
     }
 
-    /// Marks a staged run as aborted (e.g. task cancelled mid-flight) and
-    /// immediately deletes its `dream_staging` row.
     pub(in crate::memory) fn abort_staged_run(&self, run_id: &str, error_code: &str, at: i64) -> DbResult<()> {
         self.finish_staged_run(run_id, "aborted", error_code, at)
     }
@@ -222,8 +214,6 @@ impl Store {
         })
     }
 
-    /// Deterministically validates raw LLM output against the staged snapshot
-    /// and SQLite source records BEFORE attempting commit.
     pub(in crate::memory) fn validate_proposal(
         &self,
         plan: &StagingPlan,
@@ -233,7 +223,6 @@ impl Store {
         let note_map: HashMap<&str, &Memory> =
             plan.notes.iter().map(|n| (n.id.as_str(), n)).collect();
 
-        // 1. Validate merges: never silently drop/overwrite protected notes.
         let mut merges = Vec::new();
         let mut dropped_ids = HashSet::new();
         for m in parsed.merges {
@@ -261,7 +250,6 @@ impl Store {
             }
         }
 
-        // 2. Validate supersessions: protected old notes route to `review`.
         let mut supersessions = Vec::new();
         let mut superseded_pairs = HashSet::new();
         for s in parsed.supersessions {
@@ -283,9 +271,6 @@ impl Store {
             });
         }
 
-        // 3. Validate topics: EVERY topic MUST cite >= 1 live, non-recalled,
-        // non-hidden source verified in SQLite. Any fabricated/recalled source
-        // invalidates that topic so hallucinated summaries never commit.
         let mut topics = Vec::new();
         let mut seen_slugs = HashSet::new();
         let conn = self.connect(None).map_err(|e| e.to_string())?;
@@ -378,9 +363,6 @@ impl Store {
         }
         drop(conn);
 
-        // 4. Validate impression (up to 12 supporting refs) when permitted.
-        // An impression validation failure must NOT abort valid merges,
-        // supersessions, or topics from the same dream run.
         let mut impression_error = None;
         let reflection = if plan.update_impression {
             let parsed_imp = match parsed.impression {
@@ -418,9 +400,7 @@ impl Store {
                 }
                 Ok((imp_text, imp_refs)) => {
                     // Keep validation strictly aligned with portrait.rs (up to 12 refs)
-                    // and maintenance::portrait_source() so expiring/superseded notes
-                    // never silently wipe the entire impression on recall.
-                    debug_assert!(MAX_PORTRAIT_REFS == 12);
+                    const { assert!(MAX_PORTRAIT_REFS == 12) };
                     let superseded_old_ids: HashSet<&str> = supersessions
                         .iter()
                         .filter(|s| !s.protect_old)
@@ -472,11 +452,6 @@ impl Store {
         })
     }
 
-    /// Atomic CAS commit: verifies `role_memory.epoch == base_epoch` and
-    /// `revision == base_revision` inside `BEGIN IMMEDIATE`. On drift, marks
-    /// `dream_runs.status='aborted'` and immediately clears `dream_staging`.
-    /// On success, applies all validated writes, updates `last_dream_at_ms`,
-    /// sets `dream_runs.status='committed'`, and clears `dream_staging`.
     pub(in crate::memory) fn commit_consolidation(
         &self,
         plan: &StagingPlan,
@@ -523,7 +498,6 @@ impl Store {
                 });
             }
 
-            // 1. Apply merges.
             let edited = load_edited_ids(tx, &plan.card)?;
             let mut merged_count = 0u32;
             for merge in &proposal.merges {
@@ -534,7 +508,6 @@ impl Store {
                 }
             }
 
-            // 2. Apply supersessions (ordinary -> retire + update; protected -> review).
             let mut superseded_count = 0u32;
             let mut review_count = 0u32;
             for s in &proposal.supersessions {
@@ -605,7 +578,6 @@ impl Store {
                 }
             }
 
-            // 3. Apply topics (re-verify every source inside the write tx!).
             let mut topics_updated = 0u32;
             for (idx, topic) in proposal.topics.iter().enumerate() {
                 let mut valid_sources = Vec::new();
@@ -666,8 +638,6 @@ impl Store {
                 topics_updated += 1;
             }
 
-            // 4. Apply impression if permitted. Re-verify every source against
-            // `portrait_source()` inside the write tx so recall never wipes the portrait.
             let mut impression_updated = false;
             let mut impression_skipped_tx = false;
             let clear_manual = plan.overwrite_manual_impression;
@@ -739,7 +709,6 @@ impl Store {
                 }
             }
 
-            // Clear pending flag on processed notes so they don't immediately re-trigger.
             let mut clear_pending = tx.prepare_cached(
                 "UPDATE memories SET pending=0 WHERE card_id=?1 AND note_id=?2 AND pending=1",
             )?;

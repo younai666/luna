@@ -55,7 +55,6 @@ type Attempt = Result<(u16, ModelTurn, Option<PromptUsage>), AttemptError>;
 #[flutter_rust_bridge::frb(ignore)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct PromptUsage {
-    /// Missing usage is not a cache miss. Some gateways only report input.
     pub cached_tokens: Option<u64>,
     pub input_tokens: u64,
 }
@@ -233,7 +232,6 @@ impl ChatModel<'_> {
         })
     }
 
-    /// Best-effort formatting uses one HTTP attempt under the caller's deadline.
     pub(super) async fn complete_json_once(
         &self,
         system: &str,
@@ -294,7 +292,6 @@ impl ChatModel<'_> {
                 return result;
             }
         }
-        // The group history already carries the caption or media marker.
         let mut text = turns.to_vec();
         for turn in &mut text {
             message_flow::clear_turn_images(turn);
@@ -441,9 +438,6 @@ impl ChatModel<'_> {
                 payload
             }
         };
-        // This vision task only needs a short caption. Keep the main model's
-        // configured reasoning in the chat path. OpenAI's native vision
-        // endpoints don't accept the relay-specific enable_thinking field.
         if self.protocol == ApiProtocol::OpenAiCompatible
             && self.model.to_ascii_lowercase().contains("deepseek")
         {
@@ -552,7 +546,6 @@ impl ChatModel<'_> {
                     patches = prepare(&mut payload, &known)?;
                 }
                 Err(AttemptError::Final((415 | 422 | 501, _))) if stream => {
-                    // Cache the SSE-to-JSON fallback so subsequent requests skip the failed stream hop.
                     capabilities::record(key, Rejection::Streaming);
                     known.push(Rejection::Streaming);
                     patches = prepare(&mut payload, &known)?;
@@ -560,7 +553,6 @@ impl ChatModel<'_> {
                 Err(AttemptError::Retry(_, after)) if retries < MAX_RETRIES => {
                     let delay = after.unwrap_or(Duration::from_millis(200 << retries));
                     retries += 1;
-                    // The request task owns this future and drops the timer on cancellation.
                     tokio::time::sleep(delay).await;
                 }
                 Err(AttemptError::Final(error) | AttemptError::Retry(error, _)) => {
@@ -605,7 +597,9 @@ impl ChatModel<'_> {
         match self.protocol {
             ApiProtocol::OpenAiCompatible => {
                 if Rejection::disables(known, Feature::Stream, false) {
-                    payload.as_object_mut().unwrap().remove("stream");
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.remove("stream");
+                    }
                 } else if known.contains(&Rejection::Streaming) {
                     payload["stream"] = json!(false);
                 }
@@ -619,7 +613,9 @@ impl ChatModel<'_> {
                     !known.contains(&Rejection::EffortValue(value, false))
                         && !(stream && known.contains(&Rejection::EffortValue(value, true)))
                 });
-                let payload = payload.as_object_mut().unwrap();
+                let Some(payload) = payload.as_object_mut() else {
+                    return;
+                };
                 match effort {
                     Some(value)
                         if !Rejection::disables(known, Feature::ReasoningEffort, stream) =>
@@ -660,25 +656,25 @@ impl ChatModel<'_> {
                 if Rejection::disables(known, Feature::Thinking, false)
                     && payload
                         .as_object_mut()
-                        .unwrap()
-                        .remove("thinking")
+                        .and_then(|obj| obj.remove("thinking"))
                         .is_some()
                 {
                     payload["max_tokens"] = json!(ANTHROPIC_CHAT_TOKENS);
                 }
             }
             ApiProtocol::Gemini => {
-                if Rejection::disables(known, Feature::ThinkingConfig, false) {
-                    if let Some(config) = payload
+                if Rejection::disables(known, Feature::ThinkingConfig, false)
+                    && let Some(config) = payload
                         .get_mut("generationConfig")
                         .and_then(Value::as_object_mut)
                     {
                         config.remove("thinkingConfig");
-                        if config.is_empty() {
-                            payload.as_object_mut().unwrap().remove("generationConfig");
+                        if config.is_empty()
+                            && let Some(obj) = payload.as_object_mut()
+                        {
+                            obj.remove("generationConfig");
                         }
                     }
-                }
             }
         }
     }
@@ -777,7 +773,6 @@ impl ChatModel<'_> {
         } else {
             MAX_ERROR_RESPONSE_BYTES
         } as usize;
-        // Chunk the response to enforce the limit even without Content-Length.
         let content_length = response.content_length();
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|error| {
@@ -804,19 +799,17 @@ impl ChatModel<'_> {
             let raw = String::from_utf8_lossy(&body);
             let (summary, detail) = upstream_status_message(code, &raw, self.secret, html_error);
             let reply = (code, format!("{summary}：{detail}"));
-            if matches!(code, 400 | 422 | 501) && !html_error {
-                if let Some(rejection) = capabilities::classify(self.protocol, payload, &raw) {
-                    if code == 400
+            if matches!(code, 400 | 422 | 501) && !html_error
+                && let Some(rejection) = capabilities::classify(self.protocol, payload, &raw)
+                    && (code == 400
                         || matches!(
                             rejection,
                             Rejection::Field(Feature::Tools)
                                 | Rejection::StreamingField(Feature::Tools)
-                        )
+                        ))
                     {
                         return Err(AttemptError::Rejected(reply, rejection));
                     }
-                }
-            }
             return Err(reply.into());
         }
         let root = serde_json::from_slice(&body).map_err(|_| (code, "非有效 JSON 响应".into()))?;
@@ -853,9 +846,6 @@ pub(super) fn tool_fallback_hint(tool_set: ToolSet) -> Option<&'static str> {
     }
 }
 
-/// Appends the legacy text-directive search fallback note to the final user turn
-/// (Depth-0) only when native tools are rejected/disabled for this model, so the
-/// static system prompt prefix and Prompt Cache remain untouched.
 #[cfg(test)]
 pub(super) fn apply_tools_rejection_for_test(
     protocol: ApiProtocol,
@@ -961,8 +951,8 @@ fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
     let delay = if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
         Duration::from_secs(value.parse().unwrap_or(u64::MAX))
     } else {
-        let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
-        SystemTime::from(date)
+        let date = crate::chat_time::MessageTime::parse_from_rfc2822(value)?;
+        date.into_system_time()
             .duration_since(now)
             .unwrap_or_default()
     };
@@ -1009,7 +999,6 @@ async fn read_openai_stream(mut response: reqwest::Response) -> Attempt {
             Ok(None) => break,
             Err(error) => {
                 let reply = (code, "读取响应失败".into());
-                // Check any buffered final event before deciding whether a resend is safe.
                 let finish = stream.finish_turn();
                 if transient_transport_error(&error)
                     && !stream.has_content()
@@ -1065,7 +1054,6 @@ fn trim_truncated_secret(body: &mut Vec<u8>, secret: &str) {
     if key.len() < 2 || body.ends_with(key) {
         return;
     }
-    // A clipped key cannot be matched by the usual full-key redaction.
     if let Some(length) = (1..key.len()).rev().find(|&n| body.ends_with(&key[..n])) {
         body.truncate(body.len() - length);
     }

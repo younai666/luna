@@ -15,9 +15,6 @@ extension _LunaFeedRows on _LunaChatFeedState {
     final int count = messages.length;
     final int cachedCount = cached?.messages.length ?? 0;
 
-    // Fast path for tail append / in-place replacement: compare pointer
-    // identity to find the exact unchanged prefix, then reuse prefix index,
-    // flags, and separator labels (zero regex / DateTime / Map rebuild).
     int startIndex = 0;
     Map<String, int> indexById = <String, int>{};
     Map<String, String> lastFailedByGroup = <String, String>{};
@@ -27,9 +24,6 @@ extension _LunaFeedRows on _LunaChatFeedState {
     int? lastDatedIdx;
     DateTime? lastDatedTime;
 
-    // Guard incremental reuse on cached.indexById.length == cachedCount so
-    // duplicate IDs never let tail eviction wipe an earlier prefix entry, and
-    // copy cached collections so previously returned metadata stays immutable.
     if (cached != null && cachedCount > 0 && count >= cachedCount) {
       final prev = cached.messages;
       int prefixLen = 0;
@@ -48,8 +42,6 @@ extension _LunaFeedRows on _LunaChatFeedState {
             firstDatedIndex: cached.firstDatedIndex,
           );
         }
-        // Fall back to full scan if duplicate IDs existed or if a failed-reply
-        // group ID disappears/changes on a replaced tail item.
         bool canReuse = cached.indexById.length == cachedCount;
         if (canReuse) {
           for (int i = prefixLen; i < cachedCount; i++) {
@@ -197,8 +189,6 @@ extension _LunaFeedRows on _LunaChatFeedState {
     );
   }
 
-  // This separator can change when the preceding page appears. Keep its
-  // height on the negative side of the viewport, outside the anchored page.
   Widget _historyBoundary(_FeedLayoutMeta meta, Color canvas) {
     final joined =
         (meta.groupFlags[_earlierRows] & _FeedLayoutMeta.joinsPrevBit) != 0;
@@ -283,11 +273,9 @@ extension _LunaFeedRows on _LunaChatFeedState {
               (message.hasReaction || message.hasGroupReactions)
           ? (widget.groupSpeakerFor == null ? _reactionClearance : 4.0)
           : 0.0;
-      // Consume lazy entrances once, even if a row scrolls away.
       final bool freshMessage = _freshMessageIds.remove(message.id);
       final bool freshReaction = _freshReactionIds.remove(message.id);
       final bool animate = !reduceMotion && !message.isRecalled;
-      // Stagger only the paint of a near-simultaneous reply, never delivery.
       var replyLead = Duration.zero;
       if (animate && freshMessage && !message.isSystemEvent) {
         final now = WidgetsBinding.instance.currentFrameTimeStamp;
@@ -555,8 +543,6 @@ extension _LunaFeedRows on _LunaChatFeedState {
   }
 }
 
-// The SDK 3.13 analyzer rejects Unicode property escapes even with unicode:true.
-// Covered by the grapheme cases in luna_chat_bubble_grouping_test.
 final _emoji = RegExp(
   // ignore: valid_regexps
   r'^(?:\p{Emoji_Presentation}|[0-9#*]\uFE0F?\u20E3|'
@@ -575,8 +561,6 @@ int _standaloneEmojiCount(LunaChatMessage message) {
     return 0;
   }
   final text = message.text.trim();
-  // Even 3 ZWJ emoji sequences fit well within 64 UTF-16 code units; skip
-  // Unicode property regex work on longer prose.
   if (text.isEmpty || text.length > 64 || !_emoji.hasMatch(text)) return 0;
   var count = 0;
   for (final cluster in text.characters) {
@@ -781,7 +765,6 @@ class _AnimatedMessageBubbleState extends State<_AnimatedMessageBubble>
         builder: (context, child) {
           if (widget.isUser) {
             // Keep the trailing edge fixed. Let the spring settle without
-            // stretching the text or tracking the editor across the screen.
             final remaining = 1 - controller.value;
             final scale = 1 - (widget.isSticker ? .08 : .14) * remaining;
             final rise = widget.isSticker ? 24.0 : 52.0;

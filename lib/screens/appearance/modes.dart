@@ -28,7 +28,7 @@ class _ThemeModeGrid extends StatelessWidget {
       style: colorStyle,
       pureBlack: pureBlack,
     );
-    final items = <(ThemeMode, String, Key, prism_icons.Glyph)>[
+    final items = <(ThemeMode, String, Key, prism.Glyph)>[
       (
         ThemeMode.system,
         '跟随系统',
@@ -84,7 +84,7 @@ class _ThemeModeCard extends StatelessWidget {
 
   final ThemeMode mode;
   final String label;
-  final prism_icons.Glyph glyph;
+  final prism.Glyph glyph;
   final bool selected;
   final prism.ColorScheme lightScheme;
   final prism.ColorScheme darkScheme;
@@ -481,7 +481,7 @@ class _ThemeToggleRow extends StatelessWidget {
   });
 
   final Key switchKey;
-  final prism_icons.Glyph glyph;
+  final prism.Glyph glyph;
   final String title;
   final bool value;
   final ValueChanged<bool> onChanged;

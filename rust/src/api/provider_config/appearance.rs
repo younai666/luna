@@ -196,8 +196,6 @@ pub(super) fn migrate_appearance_swatches(appearance: &mut AppearanceConfigDto) 
     appearance.custom_color_mask &= VALID_CUSTOM_COLOR_MASK;
     appearance.message_font_size = normalize_message_font_size(appearance.message_font_size);
 
-    // Only legacy configurations used aliases for particular swatches. New
-    // custom colors may exactly equal one of the retired ARGB values.
     if appearance.preset_id == APPEARANCE_COLOR_CONFIG_ID {
         return;
     }
@@ -213,7 +211,6 @@ pub(super) fn migrate_appearance_swatches(appearance: &mut AppearanceConfigDto) 
         }
     }
 
-    // Individual swatch selections also use the `custom` preset id.
     appearance.chat_bg_color = background(appearance.chat_bg_color);
     appearance.settings_bg_color = background(appearance.settings_bg_color);
     appearance.user_bubble_color = match appearance.user_bubble_color {
@@ -226,7 +223,6 @@ pub(super) fn migrate_appearance_swatches(appearance: &mut AppearanceConfigDto) 
         color => color,
     };
     appearance.ai_bubble_color = match appearance.ai_bubble_color {
-        // Beta 1 used Cocoa both for OLED Sakura and for the first swatch.
         0xFF381D1A if appearance.preset_id == "oled_sakura" => 0xFF353F54,
         0xFF381D1A => 0xFF254452,
         0xFF23262E => 0xFF353F54,

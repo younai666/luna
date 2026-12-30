@@ -1,24 +1,11 @@
-//! Zero-dependency deterministic property-based testing harness for Luna's Rust core.
-//!
-//! Provides:
-//! - Deterministic SplitMix64 PRNG seeded by property name (override via `LUNA_PROP_SEED`)
-//! - Configurable trial counts (default >= 250, floor 200; override via `LUNA_PROP_TRIALS`)
-//! - Bounded automatic shrinking with minimal counterexample reporting
-//! - Domain generators for chat text, code fences, directives, timestamps, schedules,
-//!   turns, memories, group rosters, WAV/PCM streams, and transfer entries
 
 use std::fmt::Debug;
 
-/// Minimum randomized trials enforced for every property test.
 pub(crate) const MIN_TRIALS: usize = 200;
-/// Default randomized trials when `LUNA_PROP_TRIALS` is not set.
 pub(crate) const DEFAULT_TRIALS: usize = 250;
-/// Max accepted shrink steps per failing property.
 const MAX_ACCEPTED_SHRINKS: usize = 400;
-/// Max candidate evaluations during shrinking.
 const MAX_SHRINK_ATTEMPTS: usize = 4_000;
 
-/// Fast, deterministic SplitMix64 PRNG (zero external dependencies).
 #[derive(Clone, Debug)]
 pub(crate) struct Rng {
     state: u64,
@@ -130,10 +117,6 @@ pub(crate) fn trial_count(requested: usize) -> usize {
     env_trials.unwrap_or(requested).max(MIN_TRIALS)
 }
 
-/// Core property runner with deterministic seeding and automatic shrinking.
-///
-/// The predicate returns `Ok(())` when the property holds, or `Err(reason)` on failure.
-/// On failure, `shrink` yields simpler candidate inputs to produce a minimal witness.
 pub(crate) fn check_property<T, Gen, Shrink, Pred>(
     name: &str,
     trials: usize,
@@ -188,7 +171,6 @@ pub(crate) fn check_property<T, Gen, Shrink, Pred>(
     }
 }
 
-/// Shorthand for checking a property over `DEFAULT_TRIALS` (250) trials.
 pub(crate) fn check<T, Gen, Shrink, Pred>(name: &str, generate: Gen, shrink: Shrink, predicate: Pred)
 where
     T: Debug + Clone,
@@ -199,14 +181,10 @@ where
     check_property(name, DEFAULT_TRIALS, generate, shrink, predicate);
 }
 
-/// Helper to return `Err` with formatted context.
 pub(crate) fn fail(msg: impl Into<String>) -> Result<(), String> {
     Err(msg.into())
 }
 
-// =============================================================================
-// Shrinkers
-// =============================================================================
 
 pub(crate) fn shrink_none<T>(_: &T) -> Vec<T> {
     Vec::new()
@@ -242,11 +220,10 @@ pub(crate) fn shrink_i64(v: &i64) -> Vec<i64> {
         return Vec::new();
     }
     let mut out = vec![0];
-    if v < 0 {
-        if let Some(pos) = v.checked_neg() {
+    if v < 0
+        && let Some(pos) = v.checked_neg() {
             out.push(pos);
         }
-    }
     let half = v / 2;
     if half != 0 && half != v {
         out.push(half);
@@ -258,7 +235,6 @@ pub(crate) fn shrink_i64(v: &i64) -> Vec<i64> {
     out
 }
 
-/// Shrink a UTF-8 string by dropping lines, chunks, or single chars (preserving char boundaries).
 pub(crate) fn shrink_string(s: &str) -> Vec<String> {
     if s.is_empty() {
         return Vec::new();
@@ -293,7 +269,6 @@ pub(crate) fn shrink_string(s: &str) -> Vec<String> {
     out
 }
 
-/// Shrink a `Vec<T>` via chunk halving, single-element removal, and element shrinking.
 pub(crate) fn shrink_vec<T: Clone>(
     items: &[T],
     shrink_item: impl Fn(&T) -> Vec<T>,
@@ -341,9 +316,6 @@ pub(crate) fn shrink_pair<A: Clone, B: Clone>(
     out
 }
 
-// =============================================================================
-// Domain Generators
-// =============================================================================
 
 pub(crate) const DIRECTIVE_TOKENS: &[&str] = &[
     "[[STATE:busy]]",
@@ -475,7 +447,6 @@ pub(crate) const PROSE_FRAGMENTS: &[&str] = &[
     "",
 ];
 
-/// Generates arbitrary mixed text containing prose, directives, code fences, brackets, and Unicode.
 pub(crate) fn gen_directive_text(rng: &mut Rng, max_parts: usize) -> String {
     let n = rng.range_usize(0, max_parts);
     let mut out = String::new();
@@ -488,7 +459,6 @@ pub(crate) fn gen_directive_text(rng: &mut Rng, max_parts: usize) -> String {
             0..=4 => out.push_str(rng.choose(DIRECTIVE_TOKENS)),
             5..=8 => out.push_str(rng.choose(PROSE_FRAGMENTS)),
             _ => {
-                // Inject random ASCII/CJK/punctuation chaos including UTF-8 multibyte chars.
                 let k = rng.range_usize(1, 8);
                 for _ in 0..k {
                     out.push(*rng.choose(&[
@@ -503,7 +473,6 @@ pub(crate) fn gen_directive_text(rng: &mut Rng, max_parts: usize) -> String {
     out
 }
 
-/// Generates a random Chinese casual bubble string (may include typo words, names, punctuation).
 pub(crate) fn gen_casual_chinese(rng: &mut Rng) -> String {
     let starters = ["我觉得", "其实现在", "今天真的", "刚才突然", "好像", "大概", "估计", "本来", "反正"];
     let middles = [
@@ -531,29 +500,26 @@ pub(crate) fn gen_casual_chinese(rng: &mut Rng) -> String {
     }
     s.push_str(rng.choose(&endings));
     if rng.bool_prob(1, 8) {
-        s.push_str(*rng.choose(&["123", ":foo", "`x`", "http://a.b", "www.a.b", "难过", "哭了", "痛苦"]));
+        s.push_str(rng.choose(&["123", ":foo", "`x`", "http://a.b", "www.a.b", "难过", "哭了", "痛苦"]));
     }
     s
 }
 
-/// Generates timestamps around 2025-2027 including midnight, year boundaries, and offsets.
 pub(crate) fn gen_timestamp_ms(rng: &mut Rng) -> i64 {
-    let base: i64 = 1_767_225_600_000; // 2026-01-01 00:00:00 UTC
+    let base: i64 = 1_767_225_600_000;
     match rng.usize_below(6) {
         0 => base + rng.range_i64(-365 * 86_400_000, 365 * 86_400_000),
-        1 => base + rng.range_i64(0, 86_400_000), // within day
+        1 => base + rng.range_i64(0, 86_400_000),
         2 => {
-            // near midnight
             let day = rng.range_i64(0, 365) * 86_400_000;
             base + day + rng.range_i64(-30 * 60_000, 30 * 60_000)
         }
         3 => base + rng.range_i64(0, 1000) * 60_000,
         4 => {
-            // leap/year edge
             let anchors = [
-                1_735_689_599_000i64, // 2024-12-31 23:59:59 UTC
-                1_709_164_800_000,    // 2024-02-29 00:00:00 UTC
-                1_798_761_599_999,    // 2026-12-31 23:59:59.999 UTC
+                1_735_689_599_000i64,
+                1_709_164_800_000,
+                1_798_761_599_999,
             ];
             *rng.choose(&anchors) + rng.range_i64(-120_000, 120_000)
         }
@@ -561,18 +527,16 @@ pub(crate) fn gen_timestamp_ms(rng: &mut Rng) -> i64 {
     }
 }
 
-/// Generates valid timezone offset minutes (-720..=840), plus occasional out-of-range inputs.
 pub(crate) fn gen_offset_minutes(rng: &mut Rng) -> i32 {
     match rng.usize_below(5) {
-        0 => 480,  // UTC+8
-        1 => 540,  // UTC+9
-        2 => -300, // UTC-5
+        0 => 480,
+        1 => 540,
+        2 => -300,
         3 => rng.range_i32(-720, 840),
-        _ => rng.range_i32(-2000, 2000), // tests clamping
+        _ => rng.range_i32(-2000, 2000),
     }
 }
 
-/// Generates arbitrary Unicode/ASCII strings for fuzzy parsing tests.
 pub(crate) fn gen_unicode_string(rng: &mut Rng, max_len: usize) -> String {
     let alphabet: &[char] = &[
         'a', 'b', 'c', 'A', 'Z', '0', '1', '9', ' ', '\t', '\n', '\r', '.', ',', ':', '：',
@@ -585,7 +549,6 @@ pub(crate) fn gen_unicode_string(rng: &mut Rng, max_len: usize) -> String {
     (0..len).map(|_| *rng.choose(alphabet)).collect()
 }
 
-/// Generates a synthetic WAV buffer (valid header or corrupted variants).
 pub(crate) fn gen_wav_bytes(rng: &mut Rng) -> Vec<u8> {
     if rng.bool_prob(1, 3) {
         let len = rng.range_usize(0, 80);
@@ -599,7 +562,7 @@ pub(crate) fn gen_wav_bytes(rng: &mut Rng) -> Vec<u8> {
     let mut buf = Vec::with_capacity(44 + pcm_len);
     buf.extend_from_slice(b"RIFF");
     let riff_size = if rng.bool_prob(1, 5) {
-        u32::MAX // streaming unknown length
+        u32::MAX
     } else {
         (36 + pcm_len) as u32
     };
@@ -607,7 +570,7 @@ pub(crate) fn gen_wav_bytes(rng: &mut Rng) -> Vec<u8> {
     buf.extend_from_slice(b"WAVE");
     buf.extend_from_slice(b"fmt ");
     buf.extend_from_slice(&16u32.to_le_bytes());
-    buf.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    buf.extend_from_slice(&1u16.to_le_bytes());
     buf.extend_from_slice(&channels.to_le_bytes());
     buf.extend_from_slice(&sample_rate.to_le_bytes());
     let byte_rate = sample_rate * u32::from(channels) * u32::from(bits / 8);

@@ -11,7 +11,6 @@ import java.nio.ByteOrder.LITTLE_ENDIAN
 import kotlin.concurrent.thread
 import kotlin.math.*
 
-/** 20 ms mono frames. Keep the beginning of each utterance, not the entire call. */
 internal class LunaRecorder(private val call: Boolean, private val liveRate: Int, private val emit: (String, Any?) -> Unit) {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var running = true
@@ -97,7 +96,6 @@ internal class LunaRecorder(private val call: Boolean, private val liveRate: Int
             event("candidate")
         } else {
             pcm.write(frame)
-            // Brief acknowledgements can be recognized without stopping the other speaker.
             if (sound && ++loud == 18) event("speech")
             quiet = if (sound) 0 else quiet + 1
             if (quiet >= 32 || pcm.size() >= 32000 * 35) {

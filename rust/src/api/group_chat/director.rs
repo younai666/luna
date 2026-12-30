@@ -100,8 +100,6 @@ pub(super) fn recent_speech(now: i64, sent: i64) -> bool {
     (0..=3 * 60_000).contains(&now.saturating_sub(sent))
 }
 
-// Only a complete farewell closes a conversation. "晚安？" and quoted or
-// multi-message questions still deserve a reply.
 pub(in crate::api) fn is_farewell(text: &str) -> bool {
     let line = text.trim().trim_end_matches(|ch:char| "！!。.…～~👋😴".contains(ch)).trim_end();
     matches!(line, "晚安" | "晚安啦" | "拜拜" | "再见" | "明天见" | "我先睡了" | "我去睡了" | "先不聊了" | "我先去忙了" | "先这样吧" | "不用回了")
@@ -323,24 +321,19 @@ impl<'a> Preselection<'a> {
         };
         let required_count = candidates.iter().take_while(|item| item.required).count();
         let last_ai_card = last_ai_card.filter(|id| candidates.iter().any(|item| item.member.card_id == *id && item.online()));
-        // One shortlist goes to the model. Larger explicit mentions remain
-        // local and keep every named speaker without increasing that shortlist.
         if context.event.is_none() {
             let limit = CANDIDATES.max(required_count);
             if candidates.len() > limit && limit > required_count {
-                if let Some(last_id) = last_ai_card {
-                    if !candidates[..limit]
+                if let Some(last_id) = last_ai_card
+                    && !candidates[..limit]
                         .iter()
                         .any(|item| item.member.card_id == last_id)
-                    {
-                        if let Some(offset) = candidates[limit..]
+                        && let Some(offset) = candidates[limit..]
                             .iter()
                             .position(|item| item.member.card_id == last_id)
                         {
                             candidates.swap(limit - 1, limit + offset);
                         }
-                    }
-                }
                 if !candidates[..limit]
                     .iter()
                     .any(|item| item.can_image && (item.online() || item.required))
@@ -534,8 +527,8 @@ impl<'a> Preselection<'a> {
         for index in (0..self.candidates.len()).filter(|&i| self.candidates[i].required) {
             addressed_indices.push(index);
         }
-        if !self.context.user.is_mention_all && topic != Topic::Everyone {
-            if let Some(plan) = proposal {
+        if !self.context.user.is_mention_all && topic != Topic::Everyone
+            && let Some(plan) = proposal {
                 for index in plan
                     .addressed_to
                     .iter()
@@ -548,7 +541,6 @@ impl<'a> Preselection<'a> {
                     }
                 }
             }
-        }
         let online_addressed: Vec<usize> = addressed_indices
             .iter()
             .copied()
@@ -594,8 +586,6 @@ impl<'a> Preselection<'a> {
                     && !addressed_indices.contains(&index)
             });
         match topic {
-            // A user can reach one person, not the whole sleeping group. The
-            // shortlist already ranks awake-but-busy ahead of sleeping members.
             Topic::Daily | Topic::Hot | Topic::Everyone if available == 0 => {
                 if !self.candidates.is_empty() {
                     add(&mut choices, 0, false);
@@ -608,8 +598,6 @@ impl<'a> Preselection<'a> {
                     .take_while(|candidate| candidate.required)
                     .count()
                 {
-                    // Several explicit pings still get answers, with at most
-                    // four voices in a hot first wave.
                     add(
                         &mut choices,
                         index,
@@ -622,13 +610,12 @@ impl<'a> Preselection<'a> {
                 for &index in &director_images {
                     add(&mut choices, index, false);
                 }
-                if self.hot && choices.len() < 4 {
-                    if let Some(index) = proposed.chain(fallback).find(|&index| {
+                if self.hot && choices.len() < 4
+                    && let Some(index) = proposed.chain(fallback).find(|&index| {
                         self.candidates[index].related && !self.candidates[index].required
                     }) {
                         add(&mut choices, index, true);
                     }
-                }
             }
             Topic::Everyone if react_only => {}
             Topic::Everyone => {
@@ -672,14 +659,13 @@ impl<'a> Preselection<'a> {
                     for &index in &director_images {
                         add(&mut choices, index, false);
                     }
-                } else if !self.night && self.context.density < 12 {
-                    if let Some(index) = proposed
+                } else if !self.night && self.context.density < 12
+                    && let Some(index) = proposed
                         .chain(fallback.filter(|_| proposal.is_none() && self.draw.is_multiple_of(5)))
                         .next()
                     {
                         add(&mut choices, index, true);
                     }
-                }
             }
             Topic::Daily | Topic::Hot => {
                 let dense = self.context.density >= 12;
@@ -718,11 +704,10 @@ impl<'a> Preselection<'a> {
                         }
                         add(&mut choices, index, false);
                     }
-                    if choices.is_empty() && self.short_followup {
-                        if let Some(index) = self.last_speaker {
+                    if choices.is_empty() && self.short_followup
+                        && let Some(index) = self.last_speaker {
                             add(&mut choices, index, false);
                         }
-                    }
                     let target = if choices.is_empty() { normal } else { min };
                     for index in fallback {
                         if choices.len() >= target {
@@ -734,11 +719,9 @@ impl<'a> Preselection<'a> {
                         && choices.len() >= 2
                         && choices.len() < max
                         && !restrained
-                    {
-                        if let Some(index) = late {
+                        && let Some(index) = late {
                             add(&mut choices, index, true);
                         }
-                    }
                     if topic == Topic::Daily && !restrained && online_addressed.is_empty() && choices.len() == 1 {
                         if let Some(index) = late {
                             add(&mut choices, index, true);
@@ -748,21 +731,17 @@ impl<'a> Preselection<'a> {
                         && !restrained
                         && choices.len() == 2
                         && self.draw.is_multiple_of(9)
-                    {
-                        if let Some(index) = (0..self.candidates.len()).find(|&index| {
+                        && let Some(index) = (0..self.candidates.len()).find(|&index| {
                             online(index)
                                 && self.candidates[index].related
                                 && !choices.iter().any(|choice| choice.index == index)
                         }) {
                             add(&mut choices, index, true);
                         }
-                    }
                 }
             }
         }
 
-        // A hot @everyone turn can let one already scheduled brief speaker
-        // hang back even when the director leaves the late slot open.
         let late_position = late.and_then(|index| {
             choices.iter().position(|choice| choice.index == index && choice.brief)
         }).or_else(|| {
@@ -774,16 +753,12 @@ impl<'a> Preselection<'a> {
                 choice.brief && candidate.awake && candidate.online()
             })
         });
-        // The lurker comes after the other brief replies as well.
         let late_lurker = late_position.map(|position| {
             let choice = choices.remove(position);
             let index = choice.index;
             choices.push(choice);
             index
         });
-        // Stable-partition First-wave speakers before Later-wave speakers so
-        // Topic::Named addressed/image leads never land after late brief speakers,
-        // while keeping `late_lurker` last within the Later wave.
         let is_later_choice = |choice: &Choice| -> bool {
             let candidate = &self.candidates[choice.index];
             late_lurker == Some(choice.index)
@@ -814,21 +789,18 @@ impl<'a> Preselection<'a> {
                     .map(|(_, reaction)| reaction)
                     .take(limit),
             );
-            if proposal.is_none() && choices.is_empty() && closing && self.draw % 5 == 1 {
-                if let Some(index) = (0..self.candidates.len()).find(|&index| online(index)) {
+            if proposal.is_none() && choices.is_empty() && closing && self.draw % 5 == 1
+                && let Some(index) = (0..self.candidates.len()).find(|&index| online(index)) {
                     reactions.push(GroupReactionDto {
                         card_id: self.candidates[index].member.card_id.clone(),
                         emoji: "👍".into(),
                         message_id: None,
                     });
                 }
-            }
         }
         let mut speakers: Vec<GroupSpeakerPlanDto> = Vec::new();
         let mut hops = 0;
         let mut angles = HashSet::new();
-        // Track online wave stagger separately from per-speaker offline/busy floors so
-        // one busy speaker's 27s floor never leaks into a subsequent online speaker.
         let mut first_delay: i64 = 0;
         let mut later_delay: i64 = 0;
         let separate_leads = topic == Topic::Everyone || visual(self.context.user)
@@ -918,7 +890,7 @@ impl<'a> Preselection<'a> {
                 },
                 not_before_ms: self.context.now + speaker_delay,
                 brief: choice.brief,
-                intent: intent.into(),
+                intent,
             });
         }
         let duel = sticker_duel(self.context.user);
@@ -966,8 +938,6 @@ impl<'a> Preselection<'a> {
         let (limit, mut selected) = match event {
             Event::Invite => {
                 let limit = 1 + (self.draw % 3) as usize;
-                // Let an incumbent lead. New members can join after they have
-                // a real greeting to answer.
                 let mut group = awake.iter().copied().filter(|c| !involved(c)).take(limit.min(2)).collect::<Vec<_>>();
                 group.extend(awake.iter().copied().filter(|c| involved(c)));
                 (limit, group)
@@ -1069,7 +1039,7 @@ where
         }
 
         fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
-            Ok((value > 0).then(|| value as usize).into_iter().collect())
+            Ok((value > 0).then_some(value as usize).into_iter().collect())
         }
 
         fn visit_seq<A: serde::de::SeqAccess<'de>>(

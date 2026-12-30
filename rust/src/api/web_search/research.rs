@@ -1,4 +1,3 @@
-//! Public research indexes. Accept publication identifiers, not arbitrary links.
 use super::{
     clean_snippet, fetch_bounded_text, FailureKind, Instant, SearchEngine, WebSearchHit, APP_UA,
 };
@@ -11,8 +10,6 @@ pub(super) fn life_science_terms(query: &str) -> Option<String> {
     {
         return None;
     }
-    // Do not drop additional Chinese constraints when an English index would
-    // only receive the gene symbol and return unrelated studies.
     if query
         .split_whitespace()
         .filter(|word| {
@@ -67,7 +64,7 @@ pub(super) async fn fetch(
 fn parse(
     engine: SearchEngine,
     data: &serde_json::Value,
-    today: chrono::NaiveDate,
+    today: jiff::civil::Date,
 ) -> Result<Vec<WebSearchHit>, FailureKind> {
     let pmc = engine == SearchEngine::EuropePmc;
     let rows = if pmc {
@@ -117,7 +114,7 @@ fn parse(
             let title = clean_snippet(paper["title"].as_str()?, 180);
             let snippet = clean_snippet(paper[summary].as_str()?, 700);
             let pub_date = paper[date].as_str()?.get(..10)?.to_owned();
-            if chrono::NaiveDate::parse_from_str(&pub_date, "%Y-%m-%d").ok()? > today {
+            if crate::chat_time::parse_date_fmt("%Y-%m-%d", &pub_date)? > today {
                 return None;
             }
             (!title.is_empty() && !snippet.is_empty()).then_some(WebSearchHit {
@@ -138,7 +135,7 @@ mod tests {
 
     #[test]
     fn indexes_only_emit_dated_papers_with_valid_identifiers() {
-        let today = chrono::NaiveDate::from_ymd_opt(2025, 1, 30).unwrap();
+        let today = jiff::civil::date(2025, 1, 30);
         let paper = |id, date| {
             json!({"paper": {
                 "id": id, "title": "Named model", "summary": "A research abstract", "publishedAt": date

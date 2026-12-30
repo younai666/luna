@@ -1,7 +1,5 @@
 part of '../luna_rust_bridge.dart';
 
-/// Lightweight proactive messaging state per character card (mirrors Rust
-/// `ProactiveRoleConfigDto` and defaults to `enabled: false` for all roles).
 @immutable
 class LunaProactiveRoleConfig {
   const LunaProactiveRoleConfig({
@@ -104,7 +102,6 @@ abstract final class _LunaChatBridge {
         );
         return proactiveConfigs.value;
       } on NoSuchMethodError {
-        // Headless mock API tests may omit proactive bindings.
       }
     }
     final cards = _LunaProfileBridge.personaLibrary.value.cards;
@@ -201,9 +198,7 @@ abstract final class _LunaChatBridge {
     try {
       await rust_proactive.ackInboxEvents(eventIds: eventIds);
     } on NoSuchMethodError {
-      // Headless mock API tests may omit proactive bindings.
     } on UnimplementedError {
-      // Ignore in partial mocks.
     }
   }
 
@@ -245,8 +240,6 @@ abstract final class _LunaChatBridge {
     );
   }
 
-  /// Sends a live chat completion through Rust with active CharacterCard,
-  /// ReasoningEffort, optional silent compacted memory, and segmented replies.
   static Future<ChatReplyResultDto?> sendLiveChatMessage({
     required List<ChatTurnInput> messages,
     required String conversationId,

@@ -12,7 +12,7 @@ import 'reply_delivery.dart';
 import 'stickers.dart';
 
 // These functions are ignored because they are not marked as `pub`: `call_store`, `character_persona_hash`, `read_tx`, `refresh_character_persona`, `remove_card_memberships`, `store`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<String> getUserNickname() =>
     RustLib.instance.api.crateApiGroupChatGetUserNickname();
@@ -100,7 +100,6 @@ Future<void> clearChatGroupHistory({required String groupId}) => RustLib
 Future<void> deleteChatGroup({required String groupId}) =>
     RustLib.instance.api.crateApiGroupChatDeleteChatGroup(groupId: groupId);
 
-/// Observes newly committed chat in the background. Leaving the route flushes short batches.
 Future<void> observeGroupMemory({
   required String groupId,
   required bool flush,
@@ -109,7 +108,6 @@ Future<void> observeGroupMemory({
   flush: flush,
 );
 
-/// Displays a page in send order. Use the first position as the next cursor.
 Future<List<GroupMessageDto>> listGroupMessages({
   required String groupId,
   PlatformInt64? beforePosition,
@@ -148,9 +146,6 @@ Future<List<GroupMessageDto>> searchGroupMessagesFiltered({
   limit: limit,
 );
 
-/// Returns the unfinished slots of the committed plan for the latest message.
-/// If planning was interrupted before saving a plan, retry with the same
-/// user message ID and payload.
 Future<GroupTurnPlanDto?> loadActiveGroupPlan({required String groupId}) =>
     RustLib.instance.api.crateApiGroupChatLoadActiveGroupPlan(groupId: groupId);
 
@@ -183,7 +178,6 @@ Future<GroupSpeakerPlanDto?> nextGroupMentionSpeaker({
   requestId: requestId,
 );
 
-/// Commits the user bubble locally before a caller starts scheduling replies.
 Future<GroupMessageDto> appendGroupUserMessage({
   required String groupId,
   required GroupUserMessageInput message,
@@ -192,7 +186,6 @@ Future<GroupMessageDto> appendGroupUserMessage({
   message: message,
 );
 
-/// Plans only the current, already committed user message.
 Future<GroupScheduledTurnDto> scheduleGroupTurn({
   required String groupId,
   required String userMessageId,
@@ -207,7 +200,6 @@ Future<GroupScheduledTurnDto> scheduleGroupTurn({
   requestId: requestId,
 );
 
-/// Generates a role's draft without publishing a chat bubble.
 Future<GroupPreparedReplyDto> prepareGroupReply({
   required String groupId,
   required String turnId,
@@ -222,7 +214,6 @@ Future<GroupPreparedReplyDto> prepareGroupReply({
   requestId: requestId,
 );
 
-/// Generates a single-step follow-up reply without invoking the director.
 Future<GroupPreparedReplyDto> prepareGroupFollowup({
   required String groupId,
   required String turnId,
@@ -235,8 +226,6 @@ Future<GroupPreparedReplyDto> prepareGroupFollowup({
   requestId: requestId,
 );
 
-/// Publishes one due bubble, or commits a reaction-only draft at index zero.
-/// An image is publishable after its file and manifest have been archived.
 Future<GroupReplyResultDto> deliverGroupReply({
   required String groupId,
   required String turnId,
@@ -344,8 +333,6 @@ class GroupMentionDto {
   final String label;
   final String? cardId;
   final bool isUser;
-
-  /// UTF-16 range, matching Flutter's text offsets.
   final int start;
   final int end;
 
@@ -625,17 +612,7 @@ class GroupReplyResultDto {
           observerReactions == other.observerReactions;
 }
 
-enum GroupReplyStatus {
-  sent,
-  silent,
-  failed,
-
-  /// An earlier slot is still pending. The caller may retry this slot.
-  waiting,
-
-  /// A new user message, clear or deletion replaced the turn.
-  superseded,
-}
+enum GroupReplyStatus { sent, silent, failed, waiting, superseded }
 
 enum GroupReplyWave { first, later }
 
@@ -750,24 +727,11 @@ class GroupTurnPlanDto {
   final List<GroupReactionDto> reactions;
   final String? lateLurker;
   final int aiStickerBudget;
-
-  /// Previous user messages in the same short composer batch.
   final List<String>? mergedUserMessageIds;
-
-  /// Roles that reserved image generation in this turn, including attempts
-  /// interrupted before an image landed.
   final List<String>? imageAttempts;
-
-  /// Roles explicitly selected by the director to generate an image in this turn.
   final List<String>? imageSpeakers;
-
-  /// Members the user is specifically addressing (explicit @/quote or director inferred).
   final List<String>? addressedCardIds;
-
-  /// Whether the user sent a new message mid-wave before this turn began.
   final bool interruptedMidWave;
-
-  /// Whether this turn is a single-step follow-up for one speaker.
   final bool selfFollowup;
 
   const GroupTurnPlanDto({
@@ -844,7 +808,6 @@ class GroupUnreadDto {
 }
 
 class GroupUserMessageInput {
-  /// The client must reuse this ID when retrying a submission.
   final String messageId;
   final String senderName;
   final String content;

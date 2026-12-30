@@ -14,8 +14,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      FLUTTER_VERSION: '3.47.9'
-      FLUTTER_REVISION: c197ca5199e9ee5661e865596c9c07294dfab51c
+      FLUTTER_VERSION: '3.50.4'
+      FLUTTER_REVISION: fd84ba6db81a704a5cc59ea539c3ecc244c930b3
       ANDROID_BUILD_TOOLS: '36.0.0'
       ANDROID_NDK_VERSION: '28.2.13676358'
     steps:
@@ -40,14 +40,20 @@ jobs:
           test -x "$sdkmanager"
           "$sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;android-36" "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION"
           rustup target add aarch64-linux-android
+          rustup component add clippy rustfmt
           rustc --version
           flutter --version
       - run: flutter pub get --enforce-lockfile
       - name: Check sources, Rust targets and Flutter
         shell: pwsh
-        run: ./tool/check.ps1
+        run: ./tool/check.ps1 -Clippy
       - name: Build unsigned arm64 APK
         run: flutter build apk --release --target-platform android-arm64 --split-per-abi --no-pub
+      - name: Report arm64 APK size breakdown
+        run: |
+          apk=build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          echo "=== arm64 APK total bytes: $(stat -c%s "$apk") ==="
+          unzip -lv "$apk" | sort -k1 -n -r | head -n 15
       - name: Verify APK contents and signing state
         run: |
           apk=build/app/outputs/flutter-apk/app-arm64-v8a-release.apk

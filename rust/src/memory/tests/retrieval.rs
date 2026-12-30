@@ -346,7 +346,6 @@ fn dialogue_positions_use_exact_local_windows_then_fall_back() {
     let fixture = Fixture::new();
     let store = fixture.open();
     let message = |id: &str, text: &str, when: &str, is_user, recalled| {
-        use chrono::Timelike;
         let at = parse_message_time(Some(when)).unwrap();
         MemoryHistoryMessageDto {
             id: id.into(),

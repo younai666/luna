@@ -36,7 +36,6 @@ pub(super) fn window_open(context: &ChatInteractionContextDto, roll: u8) -> bool
     let Some(turns) = context.user_turns_since_recall else {
         return false;
     };
-    // Use the same threshold after one recall, including after a restart.
     let cooled_down = context
         .last_recall_at_ms
         .is_none_or(|at| turns >= 12 + at.rem_euclid(7) as u32);
@@ -77,7 +76,6 @@ fn is_command_line(line: &str) -> bool {
         }
 }
 
-/// Locate the first explicit command with an authored draft outside a code fence.
 pub(super) fn first_command_line(raw: &str) -> Option<usize> {
     let mut fence = super::segmentation::Fence::default();
     let mut offset = 0;

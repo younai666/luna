@@ -2,8 +2,6 @@ package com.luna.luna
 
 import java.io.File
 
-/** Same-filesystem renames. Both phases can be resumed after any single rename.
- * A failed install rolls back before the application is allowed to open a DB. */
 internal object LunaRestore {
     private val names = listOf("luna_config", "luna_core", "luna_avatars", "luna_backgrounds",
         "luna_stickers", "luna_chat_media", "luna_group_media", "luna_detached_jobs")

@@ -6,8 +6,6 @@ import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 
-/// Fullscreen glass route with synchronized page parallax and edge-swipe
-/// velocity carried into the shared navigation spring.
 class LunaGlassPageRoute<T> extends PageRoute<T> {
   LunaGlassPageRoute({required this.builder, super.settings});
 
@@ -234,9 +232,6 @@ class LunaGlassPageRoute<T> extends PageRoute<T> {
   }
 }
 
-/// Wraps the root [LunaHomePage] so it responds smoothly with `-26%` leftward
-/// parallax & soft OLED dimming whenever a fullscreen [LunaGlassPageRoute]
-/// glides over it (instead of sitting frozen behind the incoming route).
 class LunaRootRouteParallaxHost extends StatelessWidget {
   const LunaRootRouteParallaxHost({super.key, required this.child});
 

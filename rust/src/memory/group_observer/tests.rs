@@ -152,17 +152,17 @@ fn flush_grounds_output_and_fans_out_to_participants_without_touching_dm() {
             .unwrap()
             .committed
     );
-    assert_eq!(read::<usize>(&store,"SELECT count(*) FROM memories WHERE source_scope='group:group_observer_fixture' AND is_private=0"),2);
+    assert_eq!(read::<i64>(&store,"SELECT count(*) FROM memories WHERE source_scope='group:group_observer_fixture' AND is_private=0"),2);
     assert_eq!(
-        read::<usize>(
+        read::<i64>(
             &store,
             "SELECT count(*) FROM memories WHERE card_id='silent'"
         ),
         0
     );
-    assert_eq!(read::<usize>(&store,"SELECT count(*) FROM memory_evidence WHERE conversation_id='group_observer_fixture' AND message_id='raw_1'"),2);
+    assert_eq!(read::<i64>(&store,"SELECT count(*) FROM memory_evidence WHERE conversation_id='group_observer_fixture' AND message_id='raw_1'"),2);
     assert_eq!(
-        read::<usize>(
+        read::<i64>(
             &store,
             "SELECT count(*) FROM memories WHERE source_scope='dm' AND pinned=1"
         ),
@@ -210,14 +210,14 @@ fn flush_grounds_output_and_fans_out_to_participants_without_touching_dm() {
             .committed
     );
     assert_eq!(
-        read::<usize>(
+        read::<i64>(
             &store,
             "SELECT count(*) FROM memories WHERE source_scope LIKE 'group:%'"
         ),
         2
     );
     assert_eq!(
-        read::<usize>(
+        read::<i64>(
             &store,
             "SELECT count(*) FROM memory_evidence WHERE conversation_id='group_observer_fixture'"
         ),
@@ -255,7 +255,7 @@ fn group_epoch_blocks_writeback_with_reused_positions_and_ids() {
         read::<i64>(&store, "SELECT observed_position FROM chat_groups"),
         0
     );
-    assert_eq!(read::<usize>(&store, "SELECT count(*) FROM memories"), 0);
+    assert_eq!(read::<i64>(&store, "SELECT count(*) FROM memories"), 0);
 }
 
 #[test]
@@ -271,7 +271,7 @@ fn member_epoch_changes_do_not_restore_forgotten_notes() {
         })
         .unwrap();
     assert!(plan.commit(&store, result, AT, None).unwrap().committed);
-    assert_eq!(read::<usize>(&store, "SELECT count(*) FROM memories"), 1);
+    assert_eq!(read::<i64>(&store, "SELECT count(*) FROM memories"), 1);
     assert_eq!(read::<String>(&store, "SELECT card_id FROM memories"), "a");
 }
 
@@ -289,7 +289,7 @@ fn explicit_group_confidences_are_not_portable_facts() {
     let proposed = plan.validate(ONE_FACT).unwrap();
     assert!(proposed.facts.is_empty());
     assert!(plan.commit(&store, proposed, AT, None).unwrap().committed);
-    assert_eq!(read::<usize>(&store, "SELECT count(*) FROM memories"), 0);
+    assert_eq!(read::<i64>(&store, "SELECT count(*) FROM memories"), 0);
 }
 
 #[test]
@@ -304,7 +304,7 @@ fn backlog_does_not_restore_notes_older_than_role_memory_clear() {
             .unwrap()
             .committed
     );
-    assert_eq!(read::<usize>(&store, "SELECT count(*) FROM memories"), 1);
+    assert_eq!(read::<i64>(&store, "SELECT count(*) FROM memories"), 1);
     assert_eq!(read::<String>(&store, "SELECT card_id FROM memories"), "a");
 }
 
@@ -410,8 +410,8 @@ fn grounded_group_answers_and_directed_preferences_have_distinct_recipients() {
     assert_eq!(read::<String>(&store,
         "SELECT group_concat(card_id) FROM (SELECT card_id FROM memories WHERE topic='称呼' ORDER BY card_id)"),
         "a,b");
-    assert_eq!(read::<usize>(&store, "SELECT count(*) FROM memories WHERE topic='焙茶'"), 3);
-    assert_eq!(read::<usize>(&store, "SELECT count(*) FROM memory_evidence WHERE message_id='raw_2'"), 3);
+    assert_eq!(read::<i64>(&store, "SELECT count(*) FROM memories WHERE topic='焙茶'"), 3);
+    assert_eq!(read::<i64>(&store, "SELECT count(*) FROM memory_evidence WHERE message_id='raw_2'"), 3);
     let vault = store.vault("a", "林", "2026-12-08").unwrap();
     let dinner = vault.entries.iter().find(|note| note.content == "晚饭吃了面条和白菜").unwrap();
     assert_eq!(dinner.content, dinner.editable_content);
@@ -445,7 +445,7 @@ fn overnight_relation_requires_a_new_direct_reply_and_live_evidence() {
             }).unwrap();
         }
         plan.commit(&store, observed, AT+100, None).unwrap();
-        assert_eq!(read::<usize>(&store, "SELECT count(*) FROM group_member_relations"), usize::from(!withdraw));
+        assert_eq!(read::<i64>(&store, "SELECT count(*) FROM group_member_relations"), i64::from(!withdraw));
     }
 }
 

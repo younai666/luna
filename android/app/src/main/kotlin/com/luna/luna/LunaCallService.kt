@@ -6,7 +6,6 @@ import android.os.Build
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 
-/** Started only from the visible call screen. Never restart a microphone after process death. */
 class LunaCallService : Service() {
     companion object {
         const val CHANNEL = "luna_voice_call"

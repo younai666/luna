@@ -6,7 +6,6 @@ import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// Notification permission state reported by Android 13+ / pre-13 host.
 @immutable
 class LunaNotificationPermissionStatus {
   const LunaNotificationPermissionStatus({
@@ -20,7 +19,6 @@ class LunaNotificationPermissionStatus {
   final bool shouldShowRationale;
 }
 
-/// Live or recently finished detached background job snapshot from Android.
 @immutable
 class LunaNativeDetachedJob {
   const LunaNativeDetachedJob({
@@ -74,9 +72,6 @@ class LunaNativeDetachedJob {
   }
 }
 
-/// Bridges Flutter UI & chat engine with Android's `com.luna.luna/background`
-/// native MethodChannel (detached shortService execution, proactive scheduling,
-/// notification deep-links, permissions, and OEM battery optimization guidance).
 class LunaBackgroundBridge {
   const LunaBackgroundBridge._();
 
@@ -90,14 +85,11 @@ class LunaBackgroundBridge {
   static ValueChanged<String>? onGroupProactiveUpdated;
   static void Function(LunaNativeDetachedJob job)? onDetachedJobUpdated;
 
-  /// Test override allowing widget/unit tests to simulate Android detached
-  /// execution or verify MethodChannel interactions without a real device.
   @visibleForTesting
   static bool? isAndroidOverride;
 
   static bool get _isAndroid => isAndroidOverride ?? Platform.isAndroid;
 
-  /// Whether native Android detached `shortService` execution is available.
   static bool get isDetachedExecutionAvailable => _isAndroid;
 
   static void ensureHandlerRegistered() {
@@ -145,8 +137,6 @@ class LunaBackgroundBridge {
     onDetachedJobUpdated = null;
   }
 
-  /// Reports which role chat screen is currently visible in the foreground
-  /// so Android suppresses notifications for that role and clears old ones.
   static Future<void> setActiveForegroundRole(String? cardId) async {
     await _invoke<Object?>(
       'setActiveForegroundRole',
@@ -204,9 +194,6 @@ class LunaBackgroundBridge {
         fallback: null,
       );
 
-  /// Submits a detached chat reply or image generation job to Android's
-  /// `shortService` + Rust JNI runner. Returns `null` when running in a
-  /// headless/non-Android environment without the native host channel.
   static Future<LunaNativeDetachedJob?> submitDetachedJob(
     Map<String, Object?> jobPayload, {
     required bool Function() isCurrent,
@@ -304,7 +291,6 @@ class LunaBackgroundBridge {
   static Future<bool> isIgnoringBatteryOptimizations() =>
       _invoke<bool>('isIgnoringBatteryOptimizations', fallback: true);
 
-  /// Opens the system exemption prompt or application details as appropriate.
   static Future<bool> openBatteryPermissionSettings() =>
       _invoke<bool>('openBatteryPermissionSettings', fallback: false);
 

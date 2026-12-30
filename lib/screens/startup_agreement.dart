@@ -13,7 +13,6 @@ import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_surface.dart';
 
-/// The chat screen is mounted only after the current agreement is recorded.
 class LunaStartupAgreement extends StatefulWidget {
   const LunaStartupAgreement({super.key, required this.child, this.onEnter});
 

@@ -16,17 +16,6 @@ double _dropletContentOpacity(double progress) => Curves.easeOutCubic.transform(
   ((progress.clamp(0.0, 1.0) - 0.16) / 0.46).clamp(0.0, 1.0),
 );
 
-/// Top-right circular Liquid Glass trigger button that seamlessly morphs a
-/// genuine Impeller metaball (`sminK`) Liquid Glass dropdown island directly
-/// out of itself — and smoothly retracts it back inside — with zero fullscreen
-/// dimming and zero double-refraction over the trigger icon.
-///
-/// Mirrors [LiquidGlassInputBar]'s exact single-surface metaball architecture:
-/// while open, the inline circle button yields (`Visibility(visible: false,
-/// maintainSize: true)`) to a single unified [LiquidGlassBackdrop] in the root
-/// [Overlay] so the trigger circle (`barRect`), the liquid water neck
-/// (`sminK`), and the emerging crystal island (`menuRect`) are rendered in one
-/// continuous GPU pass with the button icon painted cleanly on top.
 class LunaLiquidDropletButton<T> extends StatefulWidget {
   const LunaLiquidDropletButton({
     super.key,
@@ -353,7 +342,6 @@ class _LunaLiquidDropletButtonState<T> extends State<LunaLiquidDropletButton<T>>
       math.min(menuRect.width, menuRect.height) * 0.5,
     );
 
-    // Exact same liquid metaball water-neck profile as LiquidGlassInputBar.
     double sminK = 0.0;
     if (clampedT < 0.70) {
       final double u = clampedT / 0.70;
@@ -403,14 +391,11 @@ class _LunaLiquidDropletButtonState<T> extends State<LunaLiquidDropletButton<T>>
             return Stack(
               fit: StackFit.expand,
               children: <Widget>[
-                // Transparent outside-tap dismiss hit target (ZERO screen dimming).
                 GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: () => _close(),
                   child: const SizedBox.expand(),
                 ),
-                // Unified single-pass metaball Liquid Glass surface hosting BOTH
-                // the circle trigger button and its flowing glass island!
                 Positioned.fromRect(
                   rect: _hostRect,
                   child: LiquidGlassBackdrop(
@@ -422,8 +407,6 @@ class _LunaLiquidDropletButtonState<T> extends State<LunaLiquidDropletButton<T>>
                     child: Stack(
                       clipBehavior: Clip.none,
                       children: <Widget>[
-                        // 1. Trigger circle icon sitting cleanly ON TOP of barRect
-                        // (zero double-refraction or chromatic ghosting!).
                         Positioned.fromRect(
                           rect: localAnchor,
                           child: GestureDetector(
@@ -448,8 +431,6 @@ class _LunaLiquidDropletButtonState<T> extends State<LunaLiquidDropletButton<T>>
                             ),
                           ),
                         ),
-                        // 2. Menu rows riding smoothly inside the pure
-                        // transparent Liquid Glass droplet (ZERO opaque fill!).
                         Positioned.fromRect(
                           rect: localMenu,
                           child: AnimatedBuilder(

@@ -1,4 +1,3 @@
-//! Phase 3 ecosystem integration tests (offline, deterministic, zero live HTTP).
 
 use std::time::Instant;
 
@@ -42,7 +41,6 @@ fn call_snapshot_is_read_only_loads_l0_l1_and_persists_call_id() {
     let day = "2026-12-24";
     let t0 = 1_798_000_000_000_i64;
 
-    // 1. Real played call lines persist call_id & reply_to_message_id.
     store
         .sync_history(
             request(
@@ -59,7 +57,6 @@ fn call_snapshot_is_read_only_loads_l0_l1_and_persists_call_id() {
         .unwrap()
         .unwrap();
 
-    // 2. Reject finishCall record bubble (call_id == message.id).
     let rejected = store.sync_history(
         request(
             &store,
@@ -71,7 +68,6 @@ fn call_snapshot_is_read_only_loads_l0_l1_and_persists_call_id() {
     );
     assert!(rejected.is_err());
 
-    // Seed L0 impression + L1 dream topic.
     store
         .write_with(|tx| {
             tx.execute(
@@ -92,7 +88,6 @@ fn call_snapshot_is_read_only_loads_l0_l1_and_persists_call_id() {
         })
         .unwrap();
 
-    // Verify stored call_id / reply_to_message_id.
     let (stored_reply, stored_call): (Option<String>, Option<String>) = store
         .read_with(|db| {
             Ok(db.query_row(
@@ -105,7 +100,6 @@ fn call_snapshot_is_read_only_loads_l0_l1_and_persists_call_id() {
     assert_eq!(stored_reply.as_deref(), Some("c_u1"));
     assert_eq!(stored_call.as_deref(), Some("call_42"));
 
-    // Read-only call snapshot completes well within 250ms, returns L0+L1, and creates NO daily plan.
     let deadline = Instant::now() + std::time::Duration::from_millis(250);
     let query = RecallQuery::new(false, std::iter::empty()).with_current_text("", None, t0 + 10_000);
     let (ctx, timeline) = store
@@ -142,12 +136,10 @@ fn dm_search_recalls_older_interacted_moments_and_blocks_group_and_muted() {
     store.ensure_role(CARD).unwrap();
     store
         .write_with(|tx| {
-            // Own post > 3 days ago
             tx.execute(
                 "INSERT INTO moments(id,author,body,created_ms,liked) VALUES(1,?1,'去海边捡了蓝色贝壳',?2,0)",
                 params![CARD, ten_days_ago],
             )?;
-            // User post > 3 days ago that CARD commented on
             tx.execute(
                 "INSERT INTO moments(id,author,body,created_ms,liked) VALUES(2,'','烤了抹茶司康超级香',?1,0)",
                 [ten_days_ago + 1000],
@@ -156,12 +148,10 @@ fn dm_search_recalls_older_interacted_moments_and_blocks_group_and_muted() {
                 "INSERT INTO moment_comments(post,author,body,created_ms) VALUES(2,?1,'看起来好棒',?2)",
                 params![CARD, ten_days_ago + 2000],
             )?;
-            // User post > 3 days ago WITHOUT card comment (MUST NOT appear!)
             tx.execute(
                 "INSERT INTO moments(id,author,body,created_ms,liked) VALUES(3,'','私密测试抹茶饼干未互动',?1,0)",
                 [ten_days_ago + 3000],
             )?;
-            // Group setup for isolation check
             tx.execute(
                 "INSERT INTO chat_groups(group_id,name,announcement,created_at_ms,updated_at_ms)
                  VALUES('g_mom','测试群','',?1,?1)",
@@ -176,7 +166,6 @@ fn dm_search_recalls_older_interacted_moments_and_blocks_group_and_muted() {
         })
         .unwrap();
 
-    // DM search finds both own and commented user posts older than 3 days.
     let hits = store
         .read_with(|db| {
             MemorySearch::parse("贝壳").unwrap().lookup(db, CARD, day, now)
@@ -192,7 +181,6 @@ fn dm_search_recalls_older_interacted_moments_and_blocks_group_and_muted() {
     assert!(matcha.iter().any(|h| h.contains("抹茶司康") && h.contains("moment:2")));
     assert!(!matcha.iter().any(|h| h.contains("未互动")));
 
-    // Group search NEVER returns Moments.
     let group_hits = store
         .read_with(|db| {
             MemorySearch::parse("贝壳")
@@ -209,7 +197,6 @@ fn dm_search_recalls_older_interacted_moments_and_blocks_group_and_muted() {
         .unwrap();
     assert!(after_delete.is_empty(), "{after_delete:?}");
 
-    // Muting author suppresses Moments recall completely.
     store
         .write_with(|tx| {
             tx.execute("INSERT INTO muted_authors VALUES(?1)", [CARD])?;
@@ -264,13 +251,11 @@ fn group_web_and_group_memory_search_is_strictly_isolated_from_dm() {
                  VALUES('g_iso','lore1','每周五一起读科幻小说',?1)",
                 [now],
             )?;
-            // Private DM memory (NOT shared to group)
             tx.execute(
                 "INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,importance,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,source_scope,is_private)
                  VALUES(?1,'n_priv',0,0,'secret','','琥珀极光私密备注','琥珀极光私密备注','琥珀 极光 私密 备注',5,?2,?2,?2,?3,?3,'dm',1)",
                 params![CARD, now - 3000, day],
             )?;
-            // Explicitly shared DM fact with PUBLIC_DM_FACT live evidence
             tx.execute(
                 "INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,importance,emotion,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,source_scope,is_private,group_summary)
                  VALUES(?1,'n_pub',0,0,'drink','','喜欢乌龙茶','喜欢乌龙茶','喜欢 乌龙茶',3,1,?2,?2,?2,?3,?3,'dm',0,'对方平时爱喝乌龙茶')",
@@ -285,7 +270,6 @@ fn group_web_and_group_memory_search_is_strictly_isolated_from_dm() {
                 "INSERT INTO note_sharing(card_id,note_id,group_id) VALUES(?1,'n_pub','g_iso')",
                 [CARD],
             )?;
-            // Group message
             tx.execute(
                 "INSERT INTO group_messages(group_id,position,message_id,sender_card_id,sender_name,content,mentions_json,photo_count,sent_at_ms,local_date,local_offset_minutes,recalled,turn_id,search_terms,message_kind)
                  VALUES('g_iso',1,'gm1',NULL,'用户','周五晚上读三体','{}',0,?1,?2,480,0,'t1','周五 晚上 三体','chat')",
@@ -295,7 +279,6 @@ fn group_web_and_group_memory_search_is_strictly_isolated_from_dm() {
         })
         .unwrap();
 
-    // Group search finds group lore, group message, and opted-in PUBLIC_DM_FACT summary.
     let lore = store
         .read_with(|db| {
             MemorySearch::parse("科幻")
@@ -326,7 +309,6 @@ fn group_web_and_group_memory_search_is_strictly_isolated_from_dm() {
         .unwrap();
     assert!(gm.iter().any(|l| l.contains("周五晚上读三体")));
 
-    // ZERO DM raw or unshared DM note leakage!
     let leaked = store
         .read_with(|db| {
             MemorySearch::parse("琥珀极光")
@@ -376,7 +358,6 @@ fn refresh_persona_sets_revoice_pending_and_delete_role_cleans_v27_tables() {
         })
         .unwrap();
 
-    // First persona snapshot initializes version; second with modified setting sets revoice_pending=1.
     let mut card = CharacterCardDto {
         id: CARD.into(),
         name: "月".into(),
@@ -422,7 +403,6 @@ fn refresh_persona_sets_revoice_pending_and_delete_role_cleans_v27_tables() {
     assert_eq!(notes_left, 1, "persona change must preserve L1 memories");
     assert_eq!(topics_left, 1, "persona change must preserve dream topics");
 
-    // Stage and abort a dream run (mirrors StagingGuard Drop cleanup).
     let plan = store
         .stage_consolidation(CARD, day, DreamMode::Sleep, false, now + 2000)
         .unwrap()
@@ -451,7 +431,6 @@ fn refresh_persona_sets_revoice_pending_and_delete_role_cleans_v27_tables() {
     assert_eq!(staged_after, 0);
     assert_eq!(run_status, "aborted");
 
-    // Delete role wipes all v27 tables + chat_raw_fts.
     store.delete_role(CARD).unwrap();
     let counts: (i64, i64, i64, i64, i64) = store
         .read_with(|db| {

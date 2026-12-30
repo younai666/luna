@@ -277,7 +277,6 @@ struct Candidate {
 }
 
 impl StickerMenu {
-    // Numbers belong to this request, never to the mutable gallery order.
     pub(crate) fn suggest(
         conn: &Connection,
         card: &CharacterCardDto,
@@ -482,7 +481,6 @@ fn rank(
             .iter()
             .any(|cues| mentions(&emotion, cues) || tags.iter().any(|tag| mentions(tag, cues)));
         let related_style = query_vibe != "其他" && vibe == query_vibe;
-        // A visual style or a shared object alone cannot establish the joke.
         let sensitive = matches!(vibe.as_str(), "抽象熊猫头" | "阴阳怪气" | "土味");
         let sensitive_penalty = if sensitive && sticker.description.as_deref() != Some(keyword.as_str()) {
             1.2

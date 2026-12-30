@@ -77,15 +77,11 @@ impl UncleanReplyBody {
     }
 }
 
-/// Purifies persisted assistant history turns before sending them back to the LLM so
-/// previously leaked tags or fake placeholders never poison future generations.
 pub(crate) fn sanitize_assistant_history_content(raw: &str) -> String {
     let mut current = extract_silent_directives(&strip_thinking_blocks(raw)).transcript();
     if current == raw {
         return current;
     }
-    // Nested tags or truncated prefixes (e.g. `[[ST[[SILENT]]ATE:busy]]`) can
-    // emerge after one pass; iterate to a bounded fixpoint so output is idempotent.
     for _ in 0..7 {
         let next = extract_silent_directives(&strip_thinking_blocks(&current)).transcript();
         if next == current {
@@ -203,13 +199,11 @@ fn strip_snap_outside_fences(raw: &str) -> Cow<'_, str> {
 }
 
 pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
-    // Strip echoes before parsing other tags so their payloads cannot inherit the note.
     let raw = strip_snap_outside_fences(raw);
     let without_background = strip_background_echoes(raw.as_ref(), None);
     let (without_request_context, mut markers) = strip_context(&without_background, true);
     let without_bare_memory =
         strip_bare_memory_commands(&without_request_context, &mut markers.quotes);
-    // Re-strip echoes that become line-leading after stripping a bare directive prefix.
     let without_exposed_echoes = if matches!(without_request_context, Cow::Owned(_))
         || matches!(without_bare_memory, Cow::Owned(_))
     {
@@ -285,7 +279,6 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
 
         let localized = kind == DirectiveKind::LocalizedSticker;
         let prefix = &raw[cursor..open_pos];
-        // Other hidden directives retain their handling of markdown wrappers.
         let had_leading_backtick = !localized && prefix.ends_with('`');
         let prefix_end = if localized {
             cursor + sticker::trim_trailing_joiner(prefix).len()
@@ -311,8 +304,6 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
                     let close_len = consume_closing_brackets(&after_header[rel_close..], 2);
                     (payload, payload_start + rel_close + close_len)
                 } else {
-                    // Truncated/unclosed GEN_IMAGE or GEN_GIF directive — consume to end
-                    // so raw JSON/tags never leak into chat bubbles.
                     (after_header, raw.len())
                 }
             }
@@ -360,8 +351,6 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
                     let (payload, closing) = memory_payload(after_header);
                     (payload, payload_start + payload.len() + closing.len())
                 } else {
-                    // Unclosed single-line directive — consume only up to newline so
-                    // subsequent normal lines remain intact and no tag leaks.
                     (same_line, payload_start + line_end)
                 }
             }
@@ -439,7 +428,6 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
                     && after_open[..header_len].ends_with([':', '：'])
                     && !payload.trim().is_empty()
                 {
-                    // The search boundary must see all original clauses and control characters.
                     web_search_query = Some(
                         payload
                             .split(' ')

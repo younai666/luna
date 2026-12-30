@@ -1,11 +1,9 @@
 ALTER TABLE memories ADD COLUMN source_scope TEXT NOT NULL DEFAULT 'dm'
     CHECK (source_scope = 'dm' OR source_scope GLOB 'group:?*');
 ALTER TABLE memories ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0 CHECK (is_private IN (0,1));
--- A NULL summary means the fact was never cleared for sharing with a group.
 ALTER TABLE memories ADD COLUMN group_summary TEXT;
 
 ALTER TABLE chat_groups ADD COLUMN observed_position INTEGER NOT NULL DEFAULT 0;
--- Positions restart on clear. A pending observer must also match this epoch.
 ALTER TABLE chat_groups ADD COLUMN observation_epoch INTEGER NOT NULL DEFAULT 0;
 
 CREATE TABLE group_lore (

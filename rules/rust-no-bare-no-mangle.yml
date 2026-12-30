@@ -1,0 +1,10 @@
+id: rust-no-bare-no-mangle
+language: rust
+severity: error
+message: Use #[unsafe(no_mangle)] for Rust Edition 2024 compatibility.
+files:
+  - rust/src/**/*.rs
+ignores:
+  - rust/src/frb_generated.rs
+rule:
+  pattern: "#[no_mangle]"

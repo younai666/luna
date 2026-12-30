@@ -1,4 +1,3 @@
-# Benchmarks are synthetic, local and opt-in. Do not treat a host timing as a phone SLA.
 [CmdletBinding()]
 param([ValidateSet(10000, 20000, 50000)][int]$Rows = 20000)
 $ErrorActionPreference = 'Stop'

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
-use chrono::{Datelike, NaiveDate, TimeDelta};
+use crate::chat_time::{parse_date_fmt, MessageTime, SignedDuration};
+use jiff::civil::Date;
 
 use super::input::{commitment, has};
 
@@ -47,18 +48,19 @@ const WEEKDAYS: [(&str, &str); 7] = [
     ("sunday", "日"),
 ];
 
-pub(super) fn day(text: &str) -> Option<NaiveDate> {
-    let day = NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?;
+pub(super) fn day(text: &str) -> Option<Date> {
+    let day = parse_date_fmt("%Y-%m-%d", text)?;
     (text.len() == 10 && day.to_string() == text).then_some(day)
 }
 
 pub(crate) fn utc_day(ms: i64) -> Option<String> {
-    let date = chrono::DateTime::from_timestamp_millis(ms)?.date_naive();
+    let date = MessageTime::from_timestamp_millis(ms)?.date_naive();
     (ms > 0 && (0..=9999).contains(&date.year())).then(|| date.to_string())
 }
 
-pub(super) fn shift(day: NaiveDate, offset: i64) -> Option<NaiveDate> {
-    day.checked_add_signed(TimeDelta::days(offset))
+pub(super) fn shift(day: Date, offset: i64) -> Option<Date> {
+    day.checked_add(SignedDuration::from_hours(offset.checked_mul(24)?))
+        .ok()
         .filter(|date| (0..=9999).contains(&date.year()))
 }
 
@@ -75,7 +77,7 @@ fn occurrences<'a>(text: &'a str, phrase: &'a str) -> impl Iterator<Item = usize
 fn replace(
     text: &mut String,
     phrase: &str,
-    date: NaiveDate,
+    date: Date,
     offset: i64,
     suffix: &str,
 ) -> Option<()> {
@@ -176,7 +178,7 @@ pub(super) struct Anchored {
     pub expires_on: Option<String>,
 }
 
-pub(super) fn anchor(raw: &str, local: Option<NaiveDate>) -> Option<Anchored> {
+pub(super) fn anchor(raw: &str, local: Option<Date>) -> Option<Anchored> {
     let mut text = raw.trim().to_owned();
     let scheduled = commitment(raw);
     if let Some(local) = local {
@@ -185,8 +187,7 @@ pub(super) fn anchor(raw: &str, local: Option<NaiveDate>) -> Option<Anchored> {
             replace(&mut text, phrase, local, delta, suffix)?;
         }
         if text.contains(['周', '星', '礼']) || text.bytes().any(|ch| ch.is_ascii_alphabetic()) {
-            // A bare weekday may be a recurring duty, not a date for its first occurrence.
-            let weekday = i64::from(local.weekday().num_days_from_monday());
+            let weekday = i64::from(local.weekday().to_monday_zero_offset());
             for (target, (english, chinese)) in WEEKDAYS.into_iter().enumerate() {
                 let difference = target as i64 - weekday;
                 for (prefix, offset) in [("last", -7), ("this", 0), ("next", 7)] {
@@ -235,7 +236,7 @@ pub(super) fn anchor(raw: &str, local: Option<NaiveDate>) -> Option<Anchored> {
     Some(Anchored { text, expires_on })
 }
 
-fn anchor_day_counts(text: &mut String, local: NaiveDate) -> Option<()> {
+fn anchor_day_counts(text: &mut String, local: Date) -> Option<()> {
     const CHINESE: &[char] = &[
         '零', '一', '两', '三', '四', '五', '六', '七', '八', '九', '十',
     ];

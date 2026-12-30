@@ -60,7 +60,6 @@ class LunaGroupFeedController
   }
 }
 
-/// Lightweight scroll-to-bottom state controller for single-role DM feeds.
 class LunaFeedScrollController
     extends ValueNotifier<({bool away, int unseen})> {
   LunaFeedScrollController() : super((away: false, unseen: 0));
@@ -70,21 +69,6 @@ class LunaFeedScrollController
   void jumpToLatest() => _feed?._jumpToLatest();
 }
 
-/// Minimalist OLED-black conversation feed sitting behind Luna's floating
-/// Liquid Glass top controls and bottom typing bar.
-///
-/// Features:
-/// - Natural top-down message stacking starting below the floating header,
-///   with an 8-stop cubic-eased `ShaderMask(BlendMode.dstIn)` pure-alpha edge
-///   dissolve at both top and bottom edges so messages melt cleanly into
-///   `#000000` with zero blurry smudge dots, zero cut lines, and zero leak
-///   below the typing bar.
-/// - Deep velvet wine-red (`#470125`) user capsules (right) and warm candlelit
-///   charcoal (`#23262E`) Luna AI capsules (left), zero muddy shadow
-///   halos, zero avatars, and sparse centered timestamps.
-/// - User bubbles rise on a spring along the right edge.
-/// - Calm, crisp WeChat-style bottom-left pop-in for Luna AI replies.
-/// - Renders existing conversations without replaying bubble entrances.
 class LunaChatFeed extends StatefulWidget {
   const LunaChatFeed({
     super.key,
@@ -119,11 +103,9 @@ class LunaChatFeed extends StatefulWidget {
   final ValueListenable<double>? drawerHeightListenable;
   final bool suppressNextEntranceAnimation;
 
-  /// Last local send in this session, never inferred from restored rows.
   final String? conversationEntryMessageId;
   final String? pendingRecallMessageId;
 
-  /// Display name of the character associated with this conversation.
   final String characterDisplayName;
   final LunaGroupSpeaker Function(LunaChatMessage)? groupSpeakerFor;
   final LunaGroupAvatarActions? Function(LunaChatMessage)?
@@ -280,7 +262,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     if (conversationChanged || widget.messages.isEmpty) _earlierRows = 0;
     var prepended = 0;
     // Keep the original page in the forward sliver. Older bubbles grow
-    // upwards, so inserting a page never needs an estimated pixel jump.
     if (!conversationChanged &&
         oldWidget.onEarlier != null &&
         oldWidget.messages.isNotEmpty &&
@@ -294,8 +275,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         (widget.suppressNextEntranceAnimation &&
             (!oldWidget.suppressNextEntranceAnimation ||
                 (oldWidget.messages.isEmpty && widget.messages.isNotEmpty)));
-    // A local commit can share a frame with history or an opening preview.
-    // Only that bubble should launch, never the rows loaded alongside it.
     final localEntry =
         loadingHistory &&
         entryMessageId != null &&
@@ -303,8 +282,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         _indexOfMessage(entryMessageId) != null;
 
     if (widget.messages.isEmpty) _clearGroupCatchUp();
-    // The sliver may not build the new tail until after the composer rebuilds.
-    // Carry just the pending local launch until the row consumes it once.
     _freshMessageIds.retainWhere(
       (id) => !loadingHistory && _followExpandingFeed && id == entryMessageId,
     );
@@ -469,8 +446,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     }
     if (start == currentEnd) return;
 
-    // The usual updates append bubbles or replace one message in place.
-    // Index a changed span only when its IDs move relative to each other.
     Map<String, LunaChatMessage>? previousById;
     for (int index = start; index < currentEnd; index++) {
       final LunaChatMessage message = current[index + offset];
@@ -553,8 +528,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
             .orCancel;
         if (!stillJumping()) return;
       }
-      // Distant history is lazy. Get close using the measured rows, then use
-      // the target's actual geometry for the visible part of the transition.
       for (int attempt = 0; row == null && attempt < 8; attempt++) {
         final first = sliver.firstChild;
         final last = sliver.lastChild;
@@ -619,7 +592,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         if (mounted) setState(() => _highlightedQuoteSource = null);
       });
     } on TickerCanceled {
-      // The conversation changed while the distant reposition was in progress.
     } finally {
       if (stillJumping()) {
         _jumpingToQuote = false;
@@ -647,7 +619,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         _pendingScrollToBottom = false;
         _pendingInstantKeyboardFollow = false;
         if ((position.pixels - maxExtent).abs() > 0.5) {
-          // The lazy list refines its extent once the last rows are laid out.
           // Keep entry hidden until the viewport reaches the settled end.
           _scrollController.jumpTo(maxExtent);
           _scheduleScrollAdjustment();
@@ -868,7 +839,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       child: rows,
       builder: (context, geometry, cachedRows) {
         final Widget scrollView = FadeTransition(
-          // The edge effect can reparent the viewport without replacing it.
           key: _viewportKey,
           opacity: _switchOpacity,
           child: NotificationListener<Notification>(
@@ -963,8 +933,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   void _updateScrollGeometry(_ComposerGeometry geometry) {
     final bottom =
         geometry.barBottomSpacing + geometry.barHeight + _bottomFeedClearance;
-    // The IME and AnimatedSize are already moving. Do not start a second
-    // animation every frame or drag the reader away from an older message.
     if (_feedBottomPadding != 0 &&
         bottom > _feedBottomPadding + .5 &&
         widget.messages.isNotEmpty &&
@@ -987,8 +955,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   }
 }
 
-/// The composer can shrink by several lines during a send. A fixed animateTo
-/// target would scroll past the new end and trigger a second, backward bounce.
 class _FollowTail extends DrivenScrollActivity {
   _FollowTail(ScrollPositionWithSingleContext super.position)
     : _start = position.pixels,

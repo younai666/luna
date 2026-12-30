@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
-use chrono::NaiveDate;
+use crate::chat_time::parse_date_fmt;
+use jiff::civil::Date;
 use url::{form_urlencoded, Url};
 
 use crate::provider_endpoint::loopback_or_public;
@@ -60,8 +61,6 @@ pub(super) fn relevant_hits(query: &SearchQuery, hits: Vec<WebSearchHit>) -> Vec
                             contains_subject(&hit.title, a) || contains_subject(&hit.snippet, a)
                         })
                         .count();
-                    // Papers often discuss other systems in their abstract. Keep a named
-                    // model identifier such as R1 in the title when looking up its paper.
                     let mut named = anchors.iter().filter(|a| {
                         a.bytes().any(|c| c.is_ascii_digit())
                             && a.bytes().any(|c| c.is_ascii_alphabetic())
@@ -161,7 +160,6 @@ fn compact_cjk_phrase(text: &str) -> String {
         .collect()
 }
 
-/// Extract a short subject and a predicate for secondary Chinese keyword searches.
 pub(super) fn question_parts(query: &str) -> Option<(&str, &str)> {
     let (head, tail) = ["为什么", "为何", "怎么", "如何", "摊还", "有多"]
         .iter()
@@ -338,7 +336,6 @@ pub(super) fn extract_subject_tokens(query: &str) -> Vec<String> {
     let query = search_spelling(query);
     let mut tokens: Vec<String> = Vec::new();
 
-    // 1. Significant Latin / numeric tokens (>= 2 chars, excluding generic stopwords).
     for raw in query.split(|c: char| !c.is_ascii_alphanumeric()) {
         let lower = raw.to_ascii_lowercase();
         if lower.len() >= 2
@@ -351,7 +348,6 @@ pub(super) fn extract_subject_tokens(query: &str) -> Vec<String> {
         }
     }
 
-    // 2. Significant CJK character bigrams (stripping generic time/question words).
     let cleaned_cjk = [
         "今天",
         "今日",
@@ -414,8 +410,6 @@ pub(super) fn extract_subject_tokens(query: &str) -> Vec<String> {
     tokens
 }
 
-/// Weighted Reciprocal Rank Fusion + canonical URL & fuzzy title deduplication
-/// with field-wise snippet absorption (distilled from `free-search-mcp/rank.rs`).
 #[cfg(test)]
 pub(crate) fn fuse_and_dedup_rrf(
     batches: Vec<(f64, Vec<WebSearchHit>)>,
@@ -517,8 +511,6 @@ pub(super) fn rank_results(
     if signals.is_none() || slots.len() <= limit || limit < 3 {
         return slots.into_iter().take(limit).map(|slot| slot.hit).collect();
     }
-    // Preserve cross-publisher evidence when an engine fills several top slots
-    // with posts from the same site. Keep the surplus for a single-source result.
     let mut publishers = std::collections::HashMap::<String, usize>::new();
     let (mut chosen, mut overflow) = (Vec::new(), Vec::new());
     for slot in slots {
@@ -543,11 +535,11 @@ pub(super) struct SearchSignals {
     today_only: bool,
     topical: bool,
     meme: bool,
-    today: NaiveDate,
+    today: Date,
 }
 
 impl SearchSignals {
-    pub(super) fn new(query: &SearchQuery, today: NaiveDate) -> Self {
+    pub(super) fn new(query: &SearchQuery, today: Date) -> Self {
         let generic_headlines = sources::chinese_headline_feed(query);
         let core = if super::topical_query(&query.keywords) {
             news_terms(&query.keywords)
@@ -606,8 +598,8 @@ impl SearchSignals {
     }
 
     fn age(&self, hit: &WebSearchHit) -> Option<i64> {
-        let date = NaiveDate::parse_from_str(hit.pub_date.as_deref()?, "%Y-%m-%d").ok()?;
-        let age = (self.today - date).num_days();
+        let date = parse_date_fmt("%Y-%m-%d", hit.pub_date.as_deref()?)?;
+        let age = date.duration_until(self.today).as_hours() / 24;
         (age >= -1).then_some(age.max(0))
     }
 
@@ -666,8 +658,6 @@ impl SearchSignals {
         {
             return density;
         }
-        // Some feed entries repeat a detailed event headline as the excerpt.
-        // Admit only fact-bearing headlines with a publisher and a verified date.
         self.age(hit).map_or(0, |_| {
             headline_content(&hit.title)
                 .chars()
@@ -748,7 +738,6 @@ fn publisher_key(hit: &WebSearchHit) -> Option<String> {
         return registered_feed_publisher(hit).map(|name| format!("feed:{name}"));
     }
     if baidu_redirect_url(&url) {
-        // An opaque redirect alone does not identify the originating publisher.
         return None;
     }
     let mut labels = host.rsplit('.');
@@ -1120,7 +1109,6 @@ pub(super) fn normalize_title_key(title: &str) -> String {
         .join(" ")
 }
 
-/// Fast bi-gram Jaccard similarity (works uniformly for CJK & Latin titles with zero deps).
 fn title_similarity(a: &str, b: &str) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;

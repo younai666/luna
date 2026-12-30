@@ -5,9 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/luna_wallpaper_availability.dart';
 
-/// Cute circular character avatar that displays a persisted local image when
-/// available and falls back to a restrained, deterministic monogram badge
-/// tailored to both dark and light Liquid Glass backdrops.
 class LunaCharacterAvatar extends StatelessWidget {
   const LunaCharacterAvatar({
     super.key,

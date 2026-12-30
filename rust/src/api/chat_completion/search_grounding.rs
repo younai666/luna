@@ -238,7 +238,6 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
     }
     let detailed_location = contains_detailed_location(user);
     if references_chat_memory(user) {
-        // Do not let clause splitting turn half of an address into a search term.
         if detailed_location {
             return None;
         }
@@ -391,11 +390,9 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
     }
     if let Some(raw) =
         command.filter(|raw| quoted_topic(raw).is_some() && find_platform(user).is_none())
-    {
-        if let Some(query) = discovery_query(raw) {
+        && let Some(query) = discovery_query(raw) {
             return Some(Lookup::Explicit(query));
         }
-    }
     let correcting = correction.is_some();
     let detail = command
         .map(str::trim)
@@ -430,7 +427,6 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
             if let Some(target) = target {
                 return Some((target, Some(text)));
             }
-            // Skip retry instructions and their clues, never a different conversation topic.
             if previous.is_none() && !referring_to_meme && !is_clue {
                 break;
             }
@@ -471,16 +467,14 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
     let mut query = make_query(&target, platform, strict, refresh)?;
     if meme.is_some() || refers_to_meme(user) || command.is_some_and(refers_to_meme) {
         let query_text = format!("{}是什么梗", query.keywords);
-        // The exact phrasing stays a title anchor; generic cues only select sources.
         if previous.is_none() {
             query.keywords = sanitize_search_query(&query_text);
         }
     }
-    if query.exact_subject.is_some() && previous.is_some() {
-        if let Some(clue) = correction_clue(user) {
+    if query.exact_subject.is_some() && previous.is_some()
+        && let Some(clue) = correction_clue(user) {
             query.keywords = sanitize_search_query(&format!("{} {clue}", query.keywords));
         }
-    }
     Some(Lookup::Explicit(query))
 }
 
@@ -532,7 +526,6 @@ pub(super) fn from_directive(
     let meme = has_meme_cue(current) || has_meme_cue(raw) || refers_to_meme(current);
     let niche = has_niche_cue(current) || has_niche_cue(raw) || mechanics_question(current);
     if let Some(place) = public_weather_place(&target) {
-        // Authorize the verified public slot, never the sentence or memory it came from.
         let sources = std::iter::once(current)
             .chain(recent.iter().map(|text| text.as_ref()))
             .chain(memory_sources.iter().map(|text| text.as_ref()));
@@ -652,8 +645,6 @@ pub(super) fn from_directive(
     Some(Lookup::Automatic(query))
 }
 
-/// A pasted HTTP(S) token is handled before search command parsing. A rejected
-/// token must never turn into text sent to a search engine.
 fn authored_url(text: &str) -> Option<&str> {
     let lower = text.to_ascii_lowercase();
     let offset = ["https://", "http://"]
@@ -847,12 +838,12 @@ fn discovery_query(text: &str) -> Option<SearchQuery> {
         return None;
     }
     let named = quoted_topic(text);
-    if let Some(topic) = named {
-        if has_meme_cue(text)
+    if let Some(topic) = named
+        && (has_meme_cue(text)
             || mechanics_question(text)
             || has_niche_cue(text)
             || text.contains("怎么")
-            || text.contains("如何")
+            || text.contains("如何"))
         {
             let terms = if has_meme_cue(text) {
                 format!("{topic} 网络梗 来源")
@@ -860,7 +851,6 @@ fn discovery_query(text: &str) -> Option<SearchQuery> {
                 let specifics = text
                     .split_once(['》', '」', '”', '"'])
                     .map_or("", |(_, rest)| {
-                        // For ASCII quotes the first delimiter may be the opening quote.
                         rest.strip_prefix(topic)
                             .and_then(|tail| tail.strip_prefix('"'))
                             .unwrap_or(rest)
@@ -872,7 +862,6 @@ fn discovery_query(text: &str) -> Option<SearchQuery> {
                 query
             });
         }
-    }
     if !has_freshness_cue(text) || !topical_query(text) {
         return None;
     }
@@ -891,7 +880,6 @@ fn discovery_query(text: &str) -> Option<SearchQuery> {
     {
         return None;
     }
-    // An event or named subject is required, even in a headline-style fragment.
     let events = [
         "发布会",
         "發表會",
@@ -922,7 +910,6 @@ fn discovery_query(text: &str) -> Option<SearchQuery> {
         .flatten()
 }
 
-// Explanatory questions need concept matching, not a verbatim title.
 fn literal_name(text: &str) -> bool {
     compact_topic(text)
         && text.split_whitespace().count() == 1
@@ -953,7 +940,7 @@ pub(super) fn is_prose_query(text: &str, platform: Option<SocialPlatform>) -> bo
             || ["项目", "最火", "热门", "一个", "推荐", "开源"]
                 .iter()
                 .any(|w| text.contains(w)));
-    let mixed_sentence = prose_words >= 3 && text.chars().any(|c| !c.is_ascii());
+    let mixed_sentence = prose_words >= 3 && !text.is_ascii();
     github_prose || mixed_sentence
 }
 
@@ -976,7 +963,6 @@ fn make_query(
         .flatten()
         .map(|entity| crate::api::web_search::Release::new(entity, target));
     let (keywords, strict) = if let Some(place) = weather {
-        // Store only the public location in the shared search query and cache.
         let keywords = if place.is_ascii() {
             format!("weather in {place}")
         } else {
@@ -1292,11 +1278,10 @@ fn refers_to_meme(text: &str) -> bool {
 }
 
 fn corrected_subject(text: &str) -> Option<String> {
-    if let Some((_, tail)) = text.rsplit_once("不是") {
-        if let Some((_, affirmed)) = tail.split_once(['，', ',', '\n']) {
+    if let Some((_, tail)) = text.rsplit_once("不是")
+        && let Some((_, affirmed)) = tail.split_once(['，', ',', '\n']) {
             return context_subject(affirmed.trim().strip_prefix('是')?);
         }
-    }
     let after = strip_prefix(text.trim(), &["我说的是", "我指的是"])?;
     let (affirmed, _) = after.split_once("不是")?;
     context_subject(affirmed)

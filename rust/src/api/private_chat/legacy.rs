@@ -97,7 +97,6 @@ pub(super) fn initialize(db: &mut Connection, root: &Path) -> DbResult<()> {
         1 => (),
         _ => return Err("单聊数据库版本不受支持".into()),
     }
-    // Optional indexes only: old v1 files and backups remain readable.
     tx.execute_batch(
         "CREATE INDEX IF NOT EXISTS private_chat_memory_exceptions
             ON private_chat_messages(conversation_id,position)
@@ -223,7 +222,6 @@ fn read_history(root: &Path) -> DbResult<(Import, Option<&'static str>)> {
             ManifestRead::Damaged(error) => Err(error.into()),
         },
         ManifestRead::Damaged(primary) => match read_manifest(root, BACKUP)? {
-            // Older Luna recovered the previous complete commit after damage.
             // Keep both the rejected primary and the usable backup on disk.
             ManifestRead::Valid(history) => Ok((history, Some(MANIFEST))),
             ManifestRead::Missing | ManifestRead::Damaged(_) => Err(primary.into()),
@@ -445,19 +443,16 @@ fn normalize_message(
         if message.reply_group_id.is_none() {
             message.reply_group_id = message.reply_turn_id.clone();
         }
-        if message.reply_group_id.is_none() && message.sent_at_ms.is_some() {
-            if let (Some(seq), Some((Some(prior), sender, group, id))) =
+        if message.reply_group_id.is_none() && message.sent_at_ms.is_some()
+            && let (Some(seq), Some((Some(prior), sender, group, id))) =
                 (sequence(&message.id, "msg_"), previous)
-            {
-                if prior.checked_add(1) == Some(seq) {
+                && prior.checked_add(1) == Some(seq) {
                     message.reply_group_id = if *sender == PrivateChatSender::User {
                         Some(id.clone())
                     } else {
                         group.clone()
                     };
                 }
-            }
-        }
     }
     Ok(())
 }
@@ -509,19 +504,19 @@ fn write_import(db: &Connection, history: Import, archive: Option<&str>) -> DbRe
                 chat.pinned,
                 chat.archived,
                 chat.unread_count,
-                index
+                index as i64
             ])?;
             message_count += rows.len();
             insert_messages(db, &chat.id, 0, POSITION_STEP, rows)?;
         }
     }
-    let actual: (usize, usize) = db.query_row(
+    let actual: (i64, i64) = db.query_row(
         "SELECT (SELECT count(*) FROM private_chat_conversations),
                 (SELECT count(*) FROM private_chat_messages)",
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    if actual != (conversation_count, message_count) {
+    if actual != (conversation_count as i64, message_count as i64) {
         return Err("迁移前后会话或消息数量不一致".into());
     }
     let mut draft = db.prepare_cached("INSERT INTO private_chat_sent_drafts VALUES (?1, ?2)")?;

@@ -8,12 +8,9 @@ import 'chat_completion.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `append_base64_bytes`, `call_gemini_image`, `call_openai_chat_image`, `call_openai_images_edit`, `call_openai_images`, `decode_base64_bytes`, `download_image_as_base64`, `encode_downloaded_image`, `err_img`, `extract_chat_image_result`, `extract_image_from_text_payload`, `extract_image_from_url`, `extract_image_link`, `extract_openai_image_result`, `format_image_http_error`, `generate_image`, `is_http_link`, `parse_data_image_uri`, `post_image_json_request`, `sanitize_reference_image`, `sniff_mime_from_b64_prefix`, `sniff_mime_from_bytes`, `trim_image_base64`, `wrap_gif_sprite_prompt`
+// These functions are ignored because they are not marked as `pub`: `append_base64_bytes`, `call_gemini_image`, `call_openai_chat_image`, `call_openai_images_edit`, `call_openai_images`, `decode_base64_bytes`, `download_image_as_base64`, `encode_downloaded_image`, `err_img`, `extract_chat_image_result`, `extract_image_from_text_payload`, `extract_image_from_url`, `extract_image_link`, `extract_openai_image_result`, `format_image_http_error`, `generate_image`, `is_http_link`, `parse_data_image_uri`, `post_image_json_request`, `prune_spool_dir`, `sanitize_reference_image`, `sniff_mime_from_b64_prefix`, `sniff_mime_from_bytes`, `trim_image_base64`, `wrap_gif_sprite_prompt`, `write_generated_image_spool`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `eq`, `fmt`
 
-/// Generates a static photo, image-to-image transformation, or 4-frame GIF sprite
-/// sheet using the user's configured Image Model (`OpenAiImages`, `GeminiImage`,
-/// or `OpenAiChatImage`).
 Future<GeneratedImageResultDto> generateLunaImage({
   required String prompt,
   required bool isGif,
@@ -28,8 +25,6 @@ Future<GeneratedImageResultDto> generateLunaImage({
   cardId: cardId,
 );
 
-/// Shares the configured image transport with private chat and drops the HTTP
-/// operation when the foreground turn cancels its request.
 Future<GeneratedImageResultDto?> generateLunaImageCancellable({
   required String prompt,
   required bool isGif,
@@ -44,16 +39,13 @@ Future<GeneratedImageResultDto?> generateLunaImageCancellable({
   requestId: requestId,
 );
 
-/// Result of a live autonomous image / img2img / animated GIF generation call.
 class GeneratedImageResultDto {
   final bool ok;
   final int statusCode;
   final int latencyMs;
   final String mimeType;
   final String base64Data;
-
-  /// When `true`, the image is a 2x2 4-frame animation sprite sheet that Android
-  /// slices and encodes into a looping animated GIF89a.
+  final String? savedPath;
   final bool isSpriteSheetForGif;
   final String errorMessage;
   final String usedModel;
@@ -64,6 +56,7 @@ class GeneratedImageResultDto {
     required this.latencyMs,
     required this.mimeType,
     required this.base64Data,
+    this.savedPath,
     required this.isSpriteSheetForGif,
     required this.errorMessage,
     required this.usedModel,
@@ -76,6 +69,7 @@ class GeneratedImageResultDto {
       latencyMs.hashCode ^
       mimeType.hashCode ^
       base64Data.hashCode ^
+      savedPath.hashCode ^
       isSpriteSheetForGif.hashCode ^
       errorMessage.hashCode ^
       usedModel.hashCode;
@@ -90,6 +84,7 @@ class GeneratedImageResultDto {
           latencyMs == other.latencyMs &&
           mimeType == other.mimeType &&
           base64Data == other.base64Data &&
+          savedPath == other.savedPath &&
           isSpriteSheetForGif == other.isSpriteSheetForGif &&
           errorMessage == other.errorMessage &&
           usedModel == other.usedModel;

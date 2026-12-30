@@ -73,8 +73,6 @@ pub fn reply_reading_ms(attention: ReplyAttention, characters: u32, photos: u32)
     };
     let text = i64::from(characters);
     let photos = i64::from(photos);
-    // Long paragraphs take longer to scan, with a progressively smaller cost
-    // per extra character. Seeing an attachment has its own reading budget.
     notice_and_think
         + 36 * text.min(240)
         + 12 * (text - 240).max(0)
@@ -85,8 +83,6 @@ pub fn reply_reading_ms(attention: ReplyAttention, characters: u32, photos: u32)
         }
 }
 
-/// Absolute times shared by history, typing indicators and Android notifications.
-/// `not_before_ms` also lets a foreground continuation preload silently.
 #[flutter_rust_bridge::frb(sync)]
 pub fn plan_reply_delivery(
     bubbles: Vec<ReplyDeliveryBubble>,

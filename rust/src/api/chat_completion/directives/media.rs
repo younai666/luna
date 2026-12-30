@@ -38,10 +38,6 @@ fn parse_image_directive_value(val: &Value, is_gif: bool) -> Option<ImageGenDire
     })
 }
 
-/// Repairs common LLM JSON typos inside `GEN_IMAGE`/`GEN_GIF` directives:
-/// - Missing comma between string value and next key (e.g. `"soft pastel tones""img2img": false`)
-/// - Trailing comma before `}`
-/// - Missing closing `}` on truncated JSON objects
 fn repair_malformed_directive_json(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 8);
     let chars: Vec<char> = raw.chars().collect();
@@ -61,8 +57,6 @@ fn repair_malformed_directive_json(raw: &str) -> String {
                 escaped = true;
             } else if ch == '"' {
                 in_string = false;
-                // If we just closed a string VALUE (not a key) and the next non-whitespace
-                // char is `"`, a comma was omitted before the next key.
                 if expect_value {
                     let mut j = i + 1;
                     while j < len && chars[j].is_whitespace() {
@@ -88,7 +82,6 @@ fn repair_malformed_directive_json(raw: &str) -> String {
                 out.push(ch);
             }
             ',' => {
-                // Skip trailing comma directly before `}`.
                 let mut j = i + 1;
                 while j < len && chars[j].is_whitespace() {
                     j += 1;
@@ -206,12 +199,10 @@ pub(super) fn parse_image_directive_json(
         }
         return extract_image_fields_lenient(trimmed, is_gif);
     }
-    // Reject obvious broken JSON fragments that aren't valid plain prompts.
     let lower = trimmed.to_ascii_lowercase();
     if lower.contains("\"prompt\"") || lower.contains("\"img2img\"") {
         return extract_image_fields_lenient(trimmed, is_gif);
     }
-    // Fallback if model wrote plain prompt text inside `[[GEN_IMAGE:...]]`.
     Some(ImageGenDirectiveDto {
         prompt: trimmed.to_string(),
         is_gif,
@@ -219,7 +210,6 @@ pub(super) fn parse_image_directive_json(
     })
 }
 
-/// Finds the byte index immediately after the matching `}` of a JSON object starting at index 0.
 pub(super) fn find_json_object_end(s: &str) -> Option<usize> {
     if !s.starts_with('{') {
         return None;

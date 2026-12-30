@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:prism_ui/icons/icons.dart' show Glyph;
+import 'package:luna/theme/luna_prism.dart' show Glyph;
 import 'package:flutter/services.dart';
 import 'package:luna/services/luna_voice.dart';
 import 'package:luna/services/luna_photo_picker.dart';
@@ -17,7 +17,6 @@ import 'package:luna/widgets/luna_character_avatar.dart';
 import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_page_route.dart';
 
-/// The session lives above the navigator. Popping its page only changes presentation.
 class VoiceCallLayer extends StatefulWidget {
   const VoiceCallLayer({super.key, required this.child});
   final Widget child;
@@ -264,7 +263,6 @@ class _Call extends ChangeNotifier {
       connected = true;
       status = '';
       notifyListeners();
-      // Leave room for the caller to speak first. Restoring the page never re-arms this.
       if (revision == 0) {
         answerTimer = Timer(const Duration(milliseconds: 750), () {
           if (live case final session?) {
@@ -354,7 +352,6 @@ class _Call extends ChangeNotifier {
   }
 
   bool current(int token) => !ended && token == revision;
-  // Preserve spoken order even if another utterance starts during transcription.
   Future<void> hear(int token, Uint8List bytes, bool duringReply) async {
     if (ended) return;
     if (current(token) && !duringReply) {
@@ -469,7 +466,6 @@ class _Call extends ChangeNotifier {
     }
   }
 
-  // Leave room for speech; an utterance takes over the pending photo.
   void schedulePhotoAnswer() {
     final token = revision;
     answerTimer?.cancel();

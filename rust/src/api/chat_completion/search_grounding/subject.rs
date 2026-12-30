@@ -1,9 +1,5 @@
 use super::*;
 
-/// Structural high-risk secret/PII filter for outbound web queries:
-/// blocks API keys, emails, credential assignments, control/protocol markers,
-/// and Chinese mobile / resident-ID / bank-card number patterns without
-/// overblocking ordinary Chinese/English prose words.
 pub(super) fn private_search_text(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     ["access_token=", "api_key=", "password=", "secret=", "bearer "]
@@ -26,11 +22,9 @@ pub(super) fn private_search_text(text: &str) -> bool {
 }
 
 fn has_structured_pii_number(text: &str) -> bool {
-    // Check contiguous numeric runs (normalizing full-width digits).
     let mut digits = String::new();
     let check_run = |run: &str| {
         let len = run.len();
-        // 11-digit Chinese mobile, 15/18-digit resident ID, or 16-19 digit bank card.
         (len == 11 && run.starts_with('1') && matches!(run.as_bytes()[1], b'3'..=b'9'))
             || len == 15
             || (16..=19).contains(&len)
@@ -50,8 +44,6 @@ fn has_structured_pii_number(text: &str) -> bool {
     if check_run(&digits) {
         return true;
     }
-    // Check separated mobile (138-1234-5678 / 138 1234 5678), 18-char ID ending in X/x,
-    // and space/hyphen-grouped 16-19 digit bank card numbers.
     let bytes = text.as_bytes();
     for i in 0..bytes.len() {
         if bytes[i] == b'1'
@@ -376,7 +368,6 @@ pub(super) fn clean_fallback_search_query(raw: &str) -> String {
         stripped = strip_ascii_phrase_ci(&stripped, en_phrase);
     }
 
-    // Strip edge/stray punctuation per token without harming semver (e.g. 1.100.1) or domains (kernel.org).
     let mut tokens: Vec<String> = stripped
         .split_whitespace()
         .map(trim_edge_punctuation_preserve_semver)
@@ -384,7 +375,6 @@ pub(super) fn clean_fallback_search_query(raw: &str) -> String {
         .map(str::to_string)
         .collect();
 
-    // Trim trailing dangling conjunctions/prepositions left behind after phrase stripping (e.g. "... version and").
     const DANGLING_TAILS: &[&str] = &[
         "and", "or", "for", "of", "in", "on", "to", "the", "a", "an", "with",
     ];
@@ -396,8 +386,6 @@ pub(super) fn clean_fallback_search_query(raw: &str) -> String {
         tokens.pop();
     }
 
-    // Compact verbose English multi-clause questions (> 6 words) by removing low-signal interrogative filler
-    // so long-lived software queries don't get hijacked by old CVE/forum threads.
     if tokens.len() > 6 {
         const VERBOSE_FILLER: &[&str] = &[
             "and", "what", "which", "who", "when", "where", "how", "did", "does", "do", "was",
@@ -419,8 +407,6 @@ pub(super) fn clean_fallback_search_query(raw: &str) -> String {
         return q;
     }
 
-    // Anchor timeless "latest/current" non-weather queries to the current calendar year
-    // when no year or explicit semver is present, preventing decades-old archives from outranking 2026 releases.
     let q_low = q.to_ascii_lowercase();
     let asks_fresh_non_weather = has_freshness_cue(&q)
         && !(q.contains("天气")

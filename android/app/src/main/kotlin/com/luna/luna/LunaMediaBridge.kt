@@ -53,12 +53,16 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         private const val MAX_CHARACTER_FILE_BYTES = 96 * 1024 * 1024
         private const val CHARACTER_INITIAL_SIZE = 128
         private const val PICKED_PHOTOS_DIR = "picked_photos"
+        private const val VISION_SPOOL_DIR = "luna_vision_spool"
+        private const val GEN_SPOOL_DIR = "luna_gen_spool"
         private const val CAMERA_DIR = "luna_camera"
         private const val BACKGROUNDS_DIR = "luna_backgrounds"
         private const val MAX_PHOTO_BYTES = 48L * 1024L * 1024L
         private const val MAX_CACHE_TOTAL_BYTES = 128L * 1024L * 1024L
         private const val MAX_CACHED_PHOTOS = 24
         private const val MAX_CACHE_AGE_MS = 24L * 60L * 60L * 1000L
+        private const val SPOOL_MAX_TOTAL_BYTES = 64L * 1024L * 1024L
+        private const val SPOOL_MAX_AGE_MS = 30L * 60L * 1000L
         private const val COPY_BUFFER_BYTES = 16 * 1024
         private const val VISION_MAX_LONG_EDGE_PX = 1536
         private const val VISION_RAW_PASSTHROUGH_BYTES = 1536L * 1024L
@@ -154,7 +158,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                         call.argument<String>("scope") == "ai",
                     )
                     if (call.method == "importStickers") {
-                        // ACTION_OPEN_DOCUMENT grants access only to selected URIs.
                         beginMedia(
                             MediaRequest(Acquisition.STICKERS, result, options),
                             requirePermission = false,
@@ -188,11 +191,15 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                     }
                     tasks.executeIo(tasks.mediaExecutor) {
                         try {
-                            val destination = jobId?.let {
-                                LunaDetachedJobFiles.mediaDirectory(activity, it)
+                            val compact = call.argument<Boolean>("compactJpeg") == true
+                            val preferFile = call.argument<Boolean>("preferFile") == true
+                            val destination = when {
+                                jobId != null -> LunaDetachedJobFiles.mediaDirectory(activity, jobId)
+                                preferFile && !compact -> visionSpoolDirectory()
+                                else -> null
                             }
                             val encoded = if (call.method == "encodePhotoForVision") {
-                                encodePhotoForVision(path, destination, call.argument<Boolean>("compactJpeg") == true)
+                                encodePhotoForVision(path, destination, compact)
                             } else {
                                 encodePhotoSlicesForVision(path, call.argument<Int>("count") ?: 0, destination)
                             }
@@ -254,16 +261,21 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                     }
                 }
                 "saveGeneratedMedia" -> {
+                    val filePath = call.argument<String>("filePath")
                     val b64 = call.argument<String>("base64")
                     val mime = call.argument<String>("mimeType") ?: "image/png"
                     val isSprite = call.argument<Boolean>("isSpriteSheetForGif") ?: false
-                    if (b64.isNullOrBlank()) {
-                        result.error("INVALID_ARGS", "Missing generated image base64.", null)
+                    if (filePath.isNullOrBlank() && b64.isNullOrBlank()) {
+                        result.error("INVALID_ARGS", "Missing generated image payload.", null)
                         return@setMethodCallHandler
                     }
                     tasks.executeIo(tasks.mediaExecutor) {
                         try {
-                            val saved = saveGeneratedMediaFile(b64, mime, isSprite)
+                            val saved = if (!filePath.isNullOrBlank()) {
+                                saveGeneratedMediaFromFile(filePath, mime, isSprite)
+                            } else {
+                                saveGeneratedMediaFile(requireNotNull(b64), mime, isSprite)
+                            }
                             tasks.postSuccess(
                                 result,
                                 mapOf(
@@ -385,7 +397,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                 File(activity.cacheDir, CAMERA_DIR).listFiles()?.forEach { file ->
                     if (file.lastModified() < cutoff) file.delete()
                 }
-                // A recreated Activity may still have a writer for either directory.
                 synchronized(backgroundLock) {
                     File(activity.filesDir, BACKGROUNDS_DIR).listFiles()?.forEach { file ->
                         if (file.extension == "tmp" && "_bg_" in file.name && file.isFile) {
@@ -396,7 +407,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                 pruneVault()
             }
         } catch (_: Exception) {
-            // Best-effort silent maintenance.
         }
     }
 
@@ -884,7 +894,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         val uniqueName = "${System.currentTimeMillis()}_${fileSequence.incrementAndGet()}_${safeStem}.$ext"
         val outFile = File(dir, uniqueName)
 
-        // Defense-in-depth against path traversal.
         val canonicalDir = dir.canonicalPath
         val canonicalOut = outFile.canonicalPath
         if (!canonicalOut.startsWith("$canonicalDir${File.separator}")) {
@@ -913,7 +922,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                 throw IllegalStateException("Selected image is empty.")
             }
 
-            // Validate image headers without allocating bitmap pixel memory.
             val bounds = BitmapFactory.Options().apply {
                 inJustDecodeBounds = true
             }
@@ -1004,9 +1012,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
             "image/jpg" -> "image/jpeg"
             else -> null
         }
-        // Preserve crisp lossless pixels for moderately sized PNG/JPEG/WEBP/GIF
-        // (e.g. screenshots with small text), otherwise resize + JPEG-compress.
-        // Skip raw passthrough when EXIF requests rotation so VLMs see upright pixels.
         if (!compactJpeg && passthroughMime != null &&
             !LunaImageExif.needsTransform(orientation) &&
             file.length() <= VISION_RAW_PASSTHROUGH_BYTES &&
@@ -1022,8 +1027,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         val decoded = LunaImageExif.applyOrientation(rawDecoded, orientation)
         if (compactJpeg) return encodeVisionJpeg(decoded, destination, compact = true)
         val encoded = encodeVisionJpeg(decoded, destination).toMutableMap()
-        // Screenshots may be sliced. Leave animated and other formats on the
-        // existing whole-image path.
         if (longEdge > VISION_MAX_LONG_EDGE_PX &&
             (detectedMime == "image/png" || detectedMime == "image/jpeg" || detectedMime == "image/jpg")
         ) {
@@ -1033,7 +1036,7 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         return encoded
     }
 
-    @Suppress("DEPRECATION") // The two-argument region decoder supports Android API 24–30.
+    @Suppress("DEPRECATION")
     private fun encodePhotoSlicesForVision(
         rawPath: String, count: Int, destination: File?
     ): List<Map<String, Any>> {
@@ -1093,7 +1096,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                 scaled = decoded.scale(targetW, targetH)
             }
             return writeVisionPhoto("image/jpeg", destination) { output ->
-                // Qwen realtime accepts JPEG only, at most 256 KiB after base64.
                 if (compact) {
                     val frame = ByteArrayOutputStream()
                     for (quality in intArrayOf(80, 60, 40, 25)) {
@@ -1139,8 +1141,70 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         return mapOf("mimeType" to mime, "path" to file.absolutePath, "byteLength" to file.length())
     }
 
+    private fun visionSpoolDirectory(): File {
+        val dir = File(activity.filesDir, VISION_SPOOL_DIR).apply { mkdirs() }
+        pruneSpoolDirectory(dir)
+        return dir
+    }
+
+    private fun pruneSpoolDirectory(dir: File) {
+        val files = dir.listFiles() ?: return
+        val cutoffMs = System.currentTimeMillis() - SPOOL_MAX_AGE_MS
+        val active = mutableListOf<File>()
+        for (file in files) {
+            if (!file.isFile || file.lastModified() < cutoffMs) {
+                file.delete()
+            } else {
+                active.add(file)
+            }
+        }
+        active.sortByDescending { it.lastModified() }
+        var total = 0L
+        for (file in active) {
+            val size = file.length().coerceAtLeast(0L)
+            if (total + size <= SPOOL_MAX_TOTAL_BYTES) {
+                total += size
+            } else {
+                file.delete()
+            }
+        }
+    }
+
+    private fun saveGeneratedMediaFromFile(
+        rawPath: String,
+        mimeType: String,
+        isSpriteSheetForGif: Boolean
+    ): Pair<File, String> {
+        val spoolRoot = File(activity.filesDir, GEN_SPOOL_DIR).canonicalFile
+        val srcFile = File(rawPath).canonicalFile
+        require(srcFile.isFile && srcFile.path.startsWith(spoolRoot.path + File.separator)) {
+            "Access denied for generated media path."
+        }
+        val size = srcFile.length()
+        require(size in 1L..MAX_PHOTO_BYTES) {
+            "Generated media size out of allowed range."
+        }
+        return commitGeneratedMedia(srcFile, mimeType, isSpriteSheetForGif)
+    }
+
     private fun saveGeneratedMediaFile(
         base64Data: String,
+        mimeType: String,
+        isSpriteSheetForGif: Boolean
+    ): Pair<File, String> {
+        val dir = File(activity.cacheDir, PICKED_PHOTOS_DIR).apply { mkdirs() }
+        val decodedFile = File.createTempFile("luna_media_", ".tmp", dir)
+        try {
+            writeBase64Media(base64Data, decodedFile)
+        } catch (error: Exception) {
+            decodedFile.delete()
+            throw error
+        }
+        return commitGeneratedMedia(decodedFile, mimeType, isSpriteSheetForGif)
+    }
+
+    private fun commitGeneratedMedia(
+        decodedFile: File,
         mimeType: String,
         isSpriteSheetForGif: Boolean
     ): Pair<File, String> {
@@ -1157,10 +1221,8 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         }
         val fileName = if (isSprite) "luna_gif_${ts}_${seq}.gif" else "luna_img_${ts}_${seq}.$ext"
         val outFile = File(dir, fileName)
-        val decodedFile = File.createTempFile("luna_media_", ".tmp", dir)
         var committed = false
         try {
-            writeBase64Media(base64Data, decodedFile)
             if (isSprite) {
                 val sprite = LunaGifEncoder.decodeGifSprite(decodedFile)
                 try {
@@ -1171,7 +1233,11 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                     sprite.recycle()
                 }
             } else if (!decodedFile.renameTo(outFile)) {
-                throw IllegalStateException("Failed to commit generated media.")
+                decodedFile.inputStream().buffered().use { input ->
+                    outFile.outputStream().buffered().use { output ->
+                        input.copyTo(output, COPY_BUFFER_BYTES)
+                    }
+                }
             }
             committed = true
         } finally {
@@ -1235,7 +1301,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
             }
         }
 
-        // Sort newest-first; keep keepFile (if any) and prune oldest files past count or byte caps.
         activeFiles.sortByDescending { it.lastModified() }
         var keptCount = 0
         var keptBytes = 0L

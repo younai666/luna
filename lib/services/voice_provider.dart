@@ -1,4 +1,3 @@
-// Match exact service origins. Custom domains remain editable compatible endpoints.
 enum VoiceProvider {
   compatible('tts-1', 'whisper-1', 'alloy'),
   openAI('gpt-4o-mini-tts', 'gpt-4o-mini-transcribe', 'alloy'),

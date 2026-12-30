@@ -1,4 +1,3 @@
--- History retains captions independently of catalogue membership.
 CREATE TABLE IF NOT EXISTS sticker_history_labels (
     sha256 TEXT NOT NULL PRIMARY KEY,
     emotion TEXT NOT NULL,

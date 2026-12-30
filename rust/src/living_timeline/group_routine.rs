@@ -1,5 +1,3 @@
-//! Local, read-only defaults for group schedules. Explicit clock times must
-//! be next to a sleep/wake verb; unrelated times in a persona are not alarms.
 use super::{fallback_slots, overlay_slot, CharacterCardDto, LocalClock, TimelineSlot};
 
 fn has(text: &str, cues: &[&str]) -> bool {
@@ -118,8 +116,10 @@ pub(super) fn group_fallback_slots(
     let dawn = sleep.end_minute;
     let morning = window.map_or(dawn, |(_, wake)| wake.min(dawn));
     slots[0].start_minute = morning;
-    if morning > 0 {
-        let mut night = slots.last().unwrap().clone();
+    if morning > 0
+        && let Some(last) = slots.last()
+    {
+        let mut night = last.clone();
         night.start_minute = 0;
         night.end_minute = morning;
         night.activity = "夜里还醒着，忙自己的事，偶尔看看手机".into();
@@ -141,8 +141,6 @@ pub(super) fn group_fallback_slots(
 }
 
 pub(crate) fn group_wake_awake(slot: &TimelineSlot) -> bool {
-    // A concrete action (including waking up) takes priority over a broad
-    // time-block label. Low energy or resting alone does not imply sleep.
     fn sleeping(text: &str) -> Option<bool> {
         let text = text.to_ascii_lowercase();
         if has(&text, &["没睡", "不睡", "未睡", "睡不着", "没入睡", "未入睡", "准备睡", "准备入睡",

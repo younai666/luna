@@ -385,8 +385,6 @@ pub(crate) async fn tick(
     Ok(result)
 }
 
-// Familiarity is a small tie-breaker, never a sentiment score. Explicit
-// mentions and the current activity still carry the conversation.
 fn familiarity(age_ms: i64) -> u64 {
     let day = DAY as u64;
     105 + 20 * day / (day + age_ms.max(0) as u64)
@@ -433,8 +431,6 @@ async fn prepare(store: &Store, group_id: &str, wave: &Wave) -> DbResult<VecDequ
     else {
         return Ok(VecDeque::new());
     };
-    // Only the reserved starter can lazily generate today's plan. Scheduling
-    // still uses cached private-plan readiness, without reusing its scene text.
     let refreshed = !starter.cached_plan
         && tokio::time::timeout(
             PLAN_BUDGET,
@@ -546,8 +542,6 @@ async fn prepare(store: &Store, group_id: &str, wave: &Wave) -> DbResult<VecDequ
         current = peer;
         used.insert(peer.card.id.clone());
     }
-    // In a livelier wave one or two other awake members can react to a
-    // peer's line without another model call.
     if let Some(step) = steps.back_mut().filter(|_| let_react) {
         let target = step
             .reactions
@@ -739,8 +733,8 @@ async fn draft(
             );
             let (quote_cleaned, inline_quote) =
                 formatter::strip_inline_quote_prefix(&own_cleaned);
-            if piece.reply_to.is_none() {
-                if let Some((who, excerpt)) = inline_quote {
+            if piece.reply_to.is_none()
+                && let Some((who, excerpt)) = inline_quote {
                     piece.reply_to = formatter::resolve_inline_quote_target(
                         &who,
                         &excerpt,
@@ -749,7 +743,6 @@ async fn draft(
                         group,
                     );
                 }
-            }
             let mut text = social::unwrap_bracketed_mentions(&quote_cleaned, &card.id, group);
             if !scene.mention_user {
                 strip_user_pings(&mut text, &card.id, group);
@@ -844,11 +837,10 @@ fn commit(
                 row.sent_at_ms = at;
                 row.local_date = local_date.clone();
                 row.local_offset_minutes = offset;
-                if let Some(target) = row.reply_to_message_id.as_ref() {
-                    if storage::message(db, group, target)?.is_none() {
+                if let Some(target) = row.reply_to_message_id.as_ref()
+                    && storage::message(db, group, target)?.is_none() {
                         row.reply_to_message_id = None;
                     }
-                }
                 row.mention_tags = row
                     .mention_tags
                     .take()

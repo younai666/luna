@@ -6,7 +6,6 @@ import 'dart:typed_data';
 import 'luna_photo_picker.dart';
 import 'luna_voice.dart';
 
-// No URL or key is carried over to a different host, even after editing settings.
 Uri voiceSocketUri(VoiceConfig config, String card) {
   final origin = Uri.parse(config.base);
   if (origin.scheme != 'https' || origin.userInfo.isNotEmpty) {
@@ -63,7 +62,6 @@ class VoiceSocket {
   }
 }
 
-/// One TTS session for a whole response: the text model and playback overlap.
 class DeepSeekSpeech extends VoiceSocket {
   DeepSeekSpeech(super.config, super.card);
   Future<String> play(
@@ -108,7 +106,9 @@ class DeepSeekSpeech extends VoiceSocket {
           continue;
         }
         final result = jsonDecode(event as String);
-        if (result['event'] != 'finish' || result['code'] != 'success') {
+        if (result is! Map<String, Object?> ||
+            result['event'] != 'finish' ||
+            result['code'] != 'success') {
           throw '语音合成中断';
         }
         if (!received) throw '语音服务未返回音频';
@@ -180,17 +180,17 @@ class _SpokenTurn {
   bool audio = false;
   bool done = false;
 
-  void completeTranscript(Map<String, dynamic> response) {
-    // Some sessions return the final transcript only with the completed item.
+  void completeTranscript(Map<String, Object?> response) {
     final output = response['output'];
-    if (output is! List || transcript.trim().isNotEmpty) return;
+    if (output is! List<Object?> || transcript.trim().isNotEmpty) return;
     for (final message in output) {
+      if (message is! Map<String, Object?>) continue;
       if (message['role'] != 'assistant' ||
           item != null && message['id'] != item) {
         continue;
       }
       final parts = message['content'];
-      if (parts is! List) continue;
+      if (parts is! List<Object?>) continue;
       for (final part in parts) {
         if (part case {
           'type': 'audio' || 'output_audio',
@@ -205,7 +205,6 @@ class _SpokenTurn {
   }
 }
 
-/// Realtime owns turn detection and generation. Do not invoke the text model a second time.
 class LiveConversation extends VoiceSocket {
   LiveConversation(
     super.config,
@@ -255,7 +254,6 @@ class LiveConversation extends VoiceSocket {
     _photoId = id;
     _quiet = false;
     if (ali) {
-      // Semantic VAD commits the frame together with the next audio turn.
       send({
         'type': 'input_image_buffer.append',
         'event_id': id,
@@ -297,7 +295,6 @@ class LiveConversation extends VoiceSocket {
     });
   }
 
-  // The session already has the role, prior conversation and call context.
   void greet() {
     if (closed || !_quiet || _greetingPending) return;
     _greetingPending = true;
@@ -305,7 +302,6 @@ class LiveConversation extends VoiceSocket {
   }
 
   Future<void> _persist = Future.value();
-  // Server transcription can arrive after the reply; reserve its place on commit.
   final _inputs = <String, Completer<String>>{};
   // Keep only recent item IDs, not transcripts, even on multi-hour calls.
   final _transcribed = <String>{};
@@ -316,7 +312,7 @@ class LiveConversation extends VoiceSocket {
       (raw) {
         if (closed) return;
         try {
-          handle(jsonDecode(raw as String) as Map<String, dynamic>);
+          handle(jsonDecode(raw as String) as Map<String, Object?>);
         } catch (_) {
           fail('实时语音响应无效');
         }
@@ -352,7 +348,7 @@ class LiveConversation extends VoiceSocket {
         .catchError((Object _) => fail('通话记录未保存'));
   }
 
-  void handle(Map<String, dynamic> e) {
+  void handle(Map<String, Object?> e) {
     if (closed) return;
     final turn = _turn;
     switch (e['type']) {
@@ -360,14 +356,16 @@ class LiveConversation extends VoiceSocket {
         if (!_ready.isCompleted) _ready.complete();
       case 'conversation.item.added':
       case 'conversation.item.created':
-        if (_photoId != null && e['item']?['id'] == _photoId) {
+        final itemObj = e['item'];
+        if (_photoId != null && itemObj is Map<String, Object?> && itemObj['id'] == _photoId) {
           _photoId = null;
           _photoReady = !_speaking;
           _quiet = false;
           _respondToPhoto();
         }
       case 'error':
-        final cause = e['error']?['event_id'];
+        final errObj = e['error'];
+        final cause = errObj is Map<String, Object?> ? errObj['event_id'] : null;
         if (cause is String && cause.startsWith('luna_photo_')) {
           if (cause == _photoId) _photoId = null;
           if (cause.startsWith('luna_photo_reply_')) _photoResponse = false;
@@ -381,7 +379,7 @@ class LiveConversation extends VoiceSocket {
           _respondToPhoto();
           return;
         }
-        final msg = e['error']?['message'];
+        final msg = errObj is Map<String, Object?> ? errObj['message'] : null;
         final detail = msg is String ? msg.trim() : '';
         fail(
           detail.isEmpty
@@ -442,7 +440,9 @@ class LiveConversation extends VoiceSocket {
           return;
         }
         if (turn != null) _interrupt(turn);
-        _turn = _SpokenTurn(e['response']['id'] as String);
+        final respObj = e['response'];
+        if (respObj is! Map<String, Object?>) return;
+        _turn = _SpokenTurn(respObj['id'] as String);
       case 'response.audio.delta':
       case 'response.output_audio.delta':
         if (turn == null || turn.done || turn.id != e['response_id']) return;
@@ -466,7 +466,12 @@ class LiveConversation extends VoiceSocket {
         turn.transcript = e['transcript'] as String;
       case 'response.done':
         final response = e['response'];
-        if (turn == null || turn.done || turn.id != response['id']) return;
+        if (response is! Map<String, Object?> ||
+            turn == null ||
+            turn.done ||
+            turn.id != response['id']) {
+          return;
+        }
         turn.done = true;
         final photo = _photoResponse;
         _photoResponse = false;

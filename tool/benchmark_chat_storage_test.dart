@@ -1,8 +1,3 @@
-// Set LUNA_SQLITE_BENCH_LIB to the Cargo-built Luna shared library, then run:
-// flutter test --no-pub tool/benchmark_chat_storage_test.dart --reporter expanded
-// Synthetic workload. This reports metrics rather than enforcing timing limits.
-// This opt-in Flutter test lives outside test/, so the analyzer cannot infer
-// that the temporary storage overrides below are used only by a test.
 // ignore_for_file: invalid_use_of_visible_for_testing_member
 
 import 'dart:async';
@@ -197,7 +192,6 @@ void main() {
         last = next;
         writeBytes.add(await wal.length() - before);
       }
-      // A single long DM through the production Dart decoder and Rust bridge.
       const longId = 'long_dm';
       const count = int.fromEnvironment('LUNA_BENCH_ROWS', defaultValue: 20000);
       expect(count, greaterThan(10 * LunaPrivateChatStorage.pageSize));
@@ -253,7 +247,6 @@ void main() {
           hasLength(count),
         );
       });
-      // The test runner includes print output in its report.
       // ignore: avoid_print
       print(
         jsonEncode({
