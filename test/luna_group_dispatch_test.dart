@@ -434,6 +434,7 @@ class _GroupApi extends RustLibApi {
       latencyMs: 100,
       mimeType: 'image/png',
       base64Data: _png,
+      savedPath: null,
       isSpriteSheetForGif: false,
       errorMessage: '',
       usedModel: 'fixture',

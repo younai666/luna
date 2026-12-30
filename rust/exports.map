@@ -1,0 +1,10 @@
+{
+  global:
+    Java_com_luna_luna_*;
+    frb_*;
+    frbgen_luna_*;
+    store_dart_post_cobject;
+    free_zero_copy_buffer_*;
+  local:
+    *;
+};

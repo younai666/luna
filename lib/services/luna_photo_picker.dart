@@ -187,6 +187,7 @@ class LunaPhotoPicker {
     LunaPickedPhoto photo, {
     String? detachedJobId,
     bool compactJpeg = false,
+    bool preferFile = false,
   }) async {
     if (photo.path.isEmpty) return null;
     try {
@@ -194,6 +195,8 @@ class LunaPhotoPicker {
           .invokeMapMethod<Object?, Object?>('encodePhotoForVision', {
             'path': photo.path,
             if (compactJpeg) 'compactJpeg': true,
+            if (preferFile && !compactJpeg && detachedJobId == null)
+              'preferFile': true,
             'jobId': ?detachedJobId,
           });
       if (raw != null) {
@@ -237,11 +240,17 @@ class LunaPhotoPicker {
     LunaPickedPhoto photo,
     int count, {
     String? detachedJobId,
+    bool preferFile = false,
   }) async {
     try {
       final raw = await _channel.invokeListMethod<Map<Object?, Object?>>(
         'encodePhotoSlicesForVision',
-        {'path': photo.path, 'count': count, 'jobId': ?detachedJobId},
+        {
+          'path': photo.path,
+          'count': count,
+          if (preferFile && detachedJobId == null) 'preferFile': true,
+          'jobId': ?detachedJobId,
+        },
       );
       return [for (final value in raw ?? const <Map<Object?, Object?>>[]) ?_readEncodedPhoto(value)];
     } on PlatformException {
@@ -317,21 +326,23 @@ class LunaPhotoPicker {
     return 'image/jpeg';
   }
 
-  /// Saves a base64-encoded generated image (or slices a 2x2 sprite sheet into
-  /// a looping animated GIF89a on Android native) into app cache and returns a
-  /// ready-to-render [LunaPickedPhoto].
+  /// Saves a generated image (preferring a direct Rust spool [filePath] for
+  /// zero-Base64 handoff, with a [base64Data] fallback) or slices a 2x2 sprite
+  /// sheet into a looping animated GIF89a on Android native.
   static Future<LunaPickedPhoto?> saveGeneratedMedia({
-    required String base64Data,
+    String base64Data = '',
+    String? filePath,
     required String mimeType,
     bool isSpriteSheetForGif = false,
   }) async {
-    if (base64Data.trim().isEmpty) return null;
+    final hasFile = filePath != null && filePath.isNotEmpty;
+    if (!hasFile && base64Data.trim().isEmpty) return null;
     try {
       final Map<Object?, Object?>? raw = await _channel
           .invokeMapMethod<Object?, Object?>(
             'saveGeneratedMedia',
             <String, Object?>{
-              'base64': base64Data,
+              if (hasFile) 'filePath': filePath else 'base64': base64Data,
               'mimeType': mimeType,
               'isSpriteSheetForGif': isSpriteSheetForGif,
             },
@@ -349,6 +360,14 @@ class LunaPhotoPicker {
       return null;
     } on MissingPluginException {
       if (isSpriteSheetForGif) return null;
+      if (hasFile) {
+        final src = File(filePath);
+        if (!src.existsSync()) return null;
+        return LunaPickedPhoto(
+          path: filePath,
+          name: _sanitizeDisplayName(src.uri.pathSegments.lastOrNull),
+        );
+      }
       return _saveLocalMedia(base64Data, mimeType);
     } catch (_) {
       return null;

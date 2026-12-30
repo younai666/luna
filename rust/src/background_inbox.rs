@@ -99,6 +99,39 @@ struct DetachedImageOutcome {
     failed: bool,
 }
 
+fn save_generated_image_file_from_path(
+    data_dir: &Path,
+    conversation_id: &str,
+    mime_type: &str,
+    spool_path: &str,
+) -> Result<String, String> {
+    let spool_root = data_dir
+        .join(crate::api::image_generation::GEN_SPOOL_DIR)
+        .canonicalize()
+        .map_err(|e| format!("无法读取生图暂存目录：{e}"))?;
+    let canonical = fs::canonicalize(spool_path).map_err(|e| format!("无法读取生图文件：{e}"))?;
+    if !canonical.starts_with(&spool_root) || !canonical.is_file() {
+        return Err("生图文件不在私有暂存目录内".to_string());
+    }
+    let media_dir = data_dir
+        .join("luna_chat_media")
+        .join(sanitize_path_segment(conversation_id));
+    fs::create_dir_all(&media_dir).map_err(|e| format!("创建图片目录失败：{e}"))?;
+    let ext = extension_for_mime(mime_type);
+    let file_name = format!("{}_bg.{ext}", unique_id("img"));
+    let target = media_dir.join(file_name);
+    let moved = match fs::rename(&canonical, &target) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            let result = fs::copy(&canonical, &target).map(|_| ());
+            let _ = fs::remove_file(&canonical);
+            result
+        }
+    };
+    moved.map_err(|e| format!("保存生成图片失败：{e}"))?;
+    Ok(target.to_string_lossy().into_owned())
+}
+
 fn finalize_detached_image(
     data_dir: &Path,
     conversation_id: &str,
@@ -110,7 +143,13 @@ fn finalize_detached_image(
             ..Default::default()
         };
     };
-    match save_generated_image_file(data_dir, conversation_id, &img.mime_type, &img.base64_data) {
+    let saved = match img.saved_path.as_deref() {
+        Some(path) if !path.is_empty() => {
+            save_generated_image_file_from_path(data_dir, conversation_id, &img.mime_type, path)
+        }
+        _ => save_generated_image_file(data_dir, conversation_id, &img.mime_type, &img.base64_data),
+    };
+    match saved {
         Ok(path) => DetachedImageOutcome {
             path: Some(path),
             mime: Some(img.mime_type),
@@ -242,6 +281,7 @@ fn detached_image_failures_are_marked_instead_of_silently_dropped() {
             latency_ms: 10,
             mime_type: mime_type.into(),
             base64_data: base64_data.into(),
+            saved_path: None,
             is_sprite_sheet_for_gif: false,
             error_message: error_message.into(),
             used_model: "fixture".into(),

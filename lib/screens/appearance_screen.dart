@@ -18,7 +18,6 @@ import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_wallpaper_availability.dart';
-import 'package:prism_ui/icons/icons.dart' as prism_icons;
 import 'package:luna/theme/luna_prism.dart' as prism;
 
 part 'appearance/colors.dart';

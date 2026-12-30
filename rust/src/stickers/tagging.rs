@@ -194,7 +194,7 @@ async fn run(mut receiver: mpsc::Receiver<Job>) {
 
 fn pending_library() -> DbResult<Vec<(String, String, String)>> {
     Store::current()?.read_with(|conn| {
-        let mut pending = conn.prepare(
+        let mut pending = conn.prepare_cached(
             "SELECT sticker_id,sha256,thumb_path FROM stickers
              WHERE library_scope='ai' AND tagged_at_ms IS NULL ORDER BY created_at_ms DESC,sort_order",
         )?;

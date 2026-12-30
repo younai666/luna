@@ -6,6 +6,7 @@ files:
   - lib/**/*.dart
 ignores:
   - lib/theme/luna_prism.dart
+  - lib/widgets/luna_icons.dart
   - lib/src/rust/**
 rule:
   kind: import_or_export

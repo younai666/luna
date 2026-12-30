@@ -347,7 +347,10 @@ class _LunaGroupDispatch {
       _encodedPhotoCache[key] = cached;
       return cached;
     }
-    final encoded = await LunaPhotoPicker.encodePhotoForVision(photo);
+    final encoded = await LunaPhotoPicker.encodePhotoForVision(
+      photo,
+      preferFile: true,
+    );
     if (encoded == null || _chats._disposed) return encoded;
     final size = encoded.encodedLength;
     if (size <= _encodedPhotoCacheBudget) {
@@ -458,6 +461,7 @@ class _LunaGroupDispatch {
         ChatImageInput(
           mimeType: encoded.mimeType,
           base64Data: encoded.base64Data,
+          filePath: encoded.filePath,
           isSticker: candidates[i].isSticker,
           sourceMessageId: candidates[i].sourceMessageId,
         ),
@@ -785,7 +789,12 @@ class _LunaGroupDispatch {
         requestId: request,
       ),
     );
-    if (!current(turn) || result == null) return null;
+    if (!current(turn) || result == null) {
+      if (result?.savedPath case final path? when path.isNotEmpty) {
+        unawaited(File(path).delete().then((_) {}, onError: (_) {}));
+      }
+      return null;
+    }
     if (!result.ok) {
       LunaDiagnostics.record(
         LunaEvent.imageFailed,
@@ -797,6 +806,7 @@ class _LunaGroupDispatch {
     }
     final saved = await LunaPhotoPicker.saveGeneratedMedia(
       base64Data: result.base64Data,
+      filePath: result.savedPath,
       mimeType: result.mimeType,
       isSpriteSheetForGif: result.isSpriteSheetForGif,
     );
@@ -854,12 +864,16 @@ class _LunaGroupDispatch {
           _ => null,
         };
     if (photo == null) return null;
-    final encoded = await LunaPhotoPicker.encodePhotoForVision(photo);
+    final encoded = await LunaPhotoPicker.encodePhotoForVision(
+      photo,
+      preferFile: true,
+    );
     return encoded == null
         ? null
         : ChatImageInput(
             mimeType: encoded.mimeType,
             base64Data: encoded.base64Data,
+            filePath: encoded.filePath,
           );
   }
 

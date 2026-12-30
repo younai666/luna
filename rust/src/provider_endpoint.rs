@@ -10,6 +10,7 @@ use serde::Deserialize;
 use url::Host;
 
 const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
+const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
 const DOH_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DOH_BYTES: u64 = 16 * 1024;
 
@@ -399,25 +400,30 @@ impl reqwest::dns::Resolve for ConfiguredEndpointDns {
             if let Some(cached) = dns_cache_get(&host, vpn_active, DnsMode::ConfiguredEndpoint) {
                 return Ok(Box::new(cached.into_iter()) as reqwest::dns::Addrs);
             }
-            let addrs = tokio::task::spawn_blocking(move || {
-                let system: Vec<_> = (host.as_str(), 0).to_socket_addrs()
-                    .map(|addrs| addrs.collect()).unwrap_or_default();
-                let resolved = if loopback_or_public(Host::Domain(&host)) == Some(false)
-                    && (system.is_empty() || (!vpn_active
-                        && system.iter().all(|addr| is_proxy_fake_ip(addr.ip()))))
-                {
-                    let backup = https_dns_lookup(&host, 0);
-                    if !backup.is_empty() { backup } else { system }
-                } else {
-                    system
-                };
-                if resolved.is_empty() {
-                    Err(ProviderDnsError::Unresolved)
-                } else {
-                    dns_cache_put(host, vpn_active, DnsMode::ConfiguredEndpoint, &resolved);
-                    Ok(resolved)
-                }
-            }).await??;
+            let addrs = tokio::time::timeout(
+                DNS_LOOKUP_TIMEOUT,
+                tokio::task::spawn_blocking(move || {
+                    let system: Vec<_> = (host.as_str(), 0).to_socket_addrs()
+                        .map(|addrs| addrs.collect()).unwrap_or_default();
+                    let resolved = if loopback_or_public(Host::Domain(&host)) == Some(false)
+                        && (system.is_empty() || (!vpn_active
+                            && system.iter().all(|addr| is_proxy_fake_ip(addr.ip()))))
+                    {
+                        let backup = https_dns_lookup(&host, 0);
+                        if !backup.is_empty() { backup } else { system }
+                    } else {
+                        system
+                    };
+                    if resolved.is_empty() {
+                        Err(ProviderDnsError::Unresolved)
+                    } else {
+                        dns_cache_put(host, vpn_active, DnsMode::ConfiguredEndpoint, &resolved);
+                        Ok(resolved)
+                    }
+                }),
+            )
+            .await
+            .map_err(|_| ProviderDnsError::Unresolved)???;
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
     }
@@ -451,12 +457,16 @@ fn resolve_http_host(name: reqwest::dns::Name, allow_vpn_fake_ip: bool) -> reqwe
         if let Some(cached) = dns_cache_get(&host, vpn_active, mode) {
             return Ok(Box::new(cached.into_iter()) as reqwest::dns::Addrs);
         }
-        let addrs = tokio::task::spawn_blocking(move || {
-            let resolved = resolve_host(&host, 0, allow_vpn_fake_ip)?;
-            dns_cache_put(host, vpn_active, mode, &resolved);
-            Ok::<_, ProviderDnsError>(resolved)
-        })
-        .await??;
+        let addrs = tokio::time::timeout(
+            DNS_LOOKUP_TIMEOUT,
+            tokio::task::spawn_blocking(move || {
+                let resolved = resolve_host(&host, 0, allow_vpn_fake_ip)?;
+                dns_cache_put(host, vpn_active, mode, &resolved);
+                Ok::<_, ProviderDnsError>(resolved)
+            }),
+        )
+        .await
+        .map_err(|_| ProviderDnsError::Unresolved)???;
         Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
     })
 }

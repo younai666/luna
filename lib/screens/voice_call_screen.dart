@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:prism_ui/icons/icons.dart' show Glyph;
+import 'package:luna/theme/luna_prism.dart' show Glyph;
 import 'package:flutter/services.dart';
 import 'package:luna/services/luna_voice.dart';
 import 'package:luna/services/luna_photo_picker.dart';

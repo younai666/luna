@@ -7217,6 +7217,7 @@ impl SseDecode for crate::api::image_generation::GeneratedImageResultDto {
         let mut var_latencyMs = <u32>::sse_decode(deserializer);
         let mut var_mimeType = <String>::sse_decode(deserializer);
         let mut var_base64Data = <String>::sse_decode(deserializer);
+        let mut var_savedPath = <Option<String>>::sse_decode(deserializer);
         let mut var_isSpriteSheetForGif = <bool>::sse_decode(deserializer);
         let mut var_errorMessage = <String>::sse_decode(deserializer);
         let mut var_usedModel = <String>::sse_decode(deserializer);
@@ -7226,6 +7227,7 @@ impl SseDecode for crate::api::image_generation::GeneratedImageResultDto {
             latency_ms: var_latencyMs,
             mime_type: var_mimeType,
             base64_data: var_base64Data,
+            saved_path: var_savedPath,
             is_sprite_sheet_for_gif: var_isSpriteSheetForGif,
             error_message: var_errorMessage,
             used_model: var_usedModel,
@@ -11848,6 +11850,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::image_generation::GeneratedIm
             self.latency_ms.into_into_dart().into_dart(),
             self.mime_type.into_into_dart().into_dart(),
             self.base64_data.into_into_dart().into_dart(),
+            self.saved_path.into_into_dart().into_dart(),
             self.is_sprite_sheet_for_gif.into_into_dart().into_dart(),
             self.error_message.into_into_dart().into_dart(),
             self.used_model.into_into_dart().into_dart(),
@@ -14683,6 +14686,7 @@ impl SseEncode for crate::api::image_generation::GeneratedImageResultDto {
         <u32>::sse_encode(self.latency_ms, serializer);
         <String>::sse_encode(self.mime_type, serializer);
         <String>::sse_encode(self.base64_data, serializer);
+        <Option<String>>::sse_encode(self.saved_path, serializer);
         <bool>::sse_encode(self.is_sprite_sheet_for_gif, serializer);
         <String>::sse_encode(self.error_message, serializer);
         <String>::sse_encode(self.used_model, serializer);

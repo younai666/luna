@@ -230,29 +230,36 @@ pub(super) async fn prepare_current(
     let mut frames_left = context.frames;
     let photos = current_photos
         .into_iter()
-        .filter(|photo| {
+        .filter_map(|mut photo| {
+            let is_sticker = photo.is_sticker == Some(true);
+            if is_sticker {
+                if frames_left == 0 {
+                    return None;
+                }
+            } else if photos_left == 0 {
+                return None;
+            }
+            let remaining = MAX_REQUEST_BASE64_BYTES.saturating_sub(bytes);
+            let max_chars = remaining.min(MAX_IMAGE_BASE64_CHARS);
+            if photo.base64_data.is_empty() && photo.file_path.is_some() {
+                crate::api::chat_completion::hydrate_vision_spool_image(
+                    &mut photo,
+                    max_chars / 4 * 3,
+                )
+                .ok()?;
+            }
             let size = photo.base64_data.len();
             if size == 0 || size > MAX_IMAGE_BASE64_CHARS || bytes + size > MAX_REQUEST_BASE64_BYTES
             {
-                return false;
+                return None;
             }
-            let available = if photo.is_sticker == Some(true) {
-                if frames_left == 0 {
-                    false
-                } else {
-                    frames_left -= 1;
-                    true
-                }
-            } else if photos_left == 0 {
-                false
+            if is_sticker {
+                frames_left -= 1;
             } else {
                 photos_left -= 1;
-                true
-            };
-            if available {
-                bytes += size;
             }
-            available
+            bytes += size;
+            Some(photo)
         })
         .take(6)
         .collect();

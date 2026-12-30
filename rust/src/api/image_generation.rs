@@ -63,6 +63,7 @@ pub struct GeneratedImageResultDto {
     pub latency_ms: u32,
     pub mime_type: String,
     pub base64_data: String,
+    pub saved_path: Option<String>,
     /// When `true`, the image is a 2x2 4-frame animation sprite sheet that Android
     /// slices and encodes into a looping animated GIF89a.
     pub is_sprite_sheet_for_gif: bool,
@@ -187,12 +188,19 @@ async fn generate_image(
     match result {
         Ok((status_code, mime_type, base64_data)) => {
             let already_gif = mime_type.eq_ignore_ascii_case("image/gif");
+            let saved_path = write_generated_image_spool(&mime_type, &base64_data);
+            let inline_base64 = if saved_path.is_some() {
+                String::new()
+            } else {
+                base64_data
+            };
             GeneratedImageResultDto {
                 ok: true,
                 status_code,
                 latency_ms,
                 mime_type,
-                base64_data,
+                base64_data: inline_base64,
+                saved_path,
                 is_sprite_sheet_for_gif: is_gif && !already_gif,
                 error_message: String::new(),
                 used_model: model,
@@ -204,7 +212,79 @@ async fn generate_image(
     }
 }
 
+pub(crate) const GEN_SPOOL_DIR: &str = "luna_gen_spool";
+const GEN_SPOOL_MAX_AGE: Duration = Duration::from_secs(30 * 60);
+const GEN_SPOOL_MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+static GEN_SPOOL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn write_generated_image_spool(mime_type: &str, base64_data: &str) -> Option<String> {
+    let data_root = crate::api::provider_config::storage_dir_clone()?
+        .parent()?
+        .to_path_buf();
+    let dir = data_root.join(GEN_SPOOL_DIR);
+    std::fs::create_dir_all(&dir).ok()?;
+    prune_spool_dir(&dir, GEN_SPOOL_MAX_AGE, GEN_SPOOL_MAX_TOTAL_BYTES);
+    let bytes = decode_base64_bytes(base64_data)?;
+    if bytes.is_empty() || bytes.len() > MAX_DOWNLOAD_IMAGE_BYTES {
+        return None;
+    }
+    let ext = match mime_type.trim().to_ascii_lowercase().as_str() {
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "jpg",
+    };
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let seq = GEN_SPOOL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let target = dir.join(format!("gen_{ts}_{seq}.{ext}"));
+    crate::atomic_file::replace(&target, &bytes).ok()?;
+    Some(target.to_string_lossy().into_owned())
+}
+
+fn prune_spool_dir(dir: &std::path::Path, max_age: Duration, max_bytes: u64) {
+    let now = std::time::SystemTime::now();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut kept: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(now);
+        let age = now.duration_since(modified).unwrap_or_default();
+        if age > max_age {
+            let _ = std::fs::remove_file(&path);
+        } else {
+            kept.push((modified, meta.len(), path));
+        }
+    }
+    kept.sort_unstable_by_key(|item| std::cmp::Reverse(item.0));
+    let mut total = 0u64;
+    for (_, size, path) in kept {
+        if total + size <= max_bytes {
+            total += size;
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 fn sanitize_reference_image(mut img: ChatImageInput) -> Option<ChatImageInput> {
+    if img.base64_data.is_empty() && img.file_path.is_some() {
+        crate::api::chat_completion::hydrate_vision_spool_image(
+            &mut img,
+            crate::api::chat_completion::MAX_IMAGE_BASE64_CHARS / 4 * 3,
+        )
+        .ok()?;
+    }
     if img.base64_data.chars().any(char::is_whitespace) {
         img.base64_data.retain(|c| !c.is_whitespace());
     }
@@ -985,6 +1065,7 @@ fn err_img(
         latency_ms,
         mime_type: String::new(),
         base64_data: String::new(),
+        saved_path: None,
         is_sprite_sheet_for_gif: false,
         error_message: message.to_string(),
         used_model,

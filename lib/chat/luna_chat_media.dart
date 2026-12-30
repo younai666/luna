@@ -44,6 +44,7 @@ extension _LunaChatMedia on LunaChatEngine {
           referenceImage = ChatImageInput(
             mimeType: encoded.mimeType,
             base64Data: encoded.base64Data,
+            filePath: encoded.filePath,
           );
         }
       }
@@ -56,12 +57,18 @@ extension _LunaChatMedia on LunaChatEngine {
       isGif: directive.isGif,
       referenceImage: referenceImage,
     );
-    if (!_isCurrentReply(turn)) return (photo: null, failure: null);
+    if (!_isCurrentReply(turn)) {
+      if (result?.savedPath case final path? when path.isNotEmpty) {
+        unawaited(File(path).delete().then((_) {}, onError: (_) {}));
+      }
+      return (photo: null, failure: null);
+    }
     if (result == null || !result.ok) {
       return (photo: null, failure: LunaEvent.imageFailed);
     }
     final savedPhoto = await LunaPhotoPicker.saveGeneratedMedia(
       base64Data: result.base64Data,
+      filePath: result.savedPath,
       mimeType: result.mimeType,
       isSpriteSheetForGif: result.isSpriteSheetForGif,
     );
@@ -85,7 +92,7 @@ extension _LunaChatMedia on LunaChatEngine {
     if (removed != null) {
       _encodedPhotoCacheBytes -= removed.fold<int>(
         0,
-        (bytes, photo) => bytes + photo.base64Data.length,
+        (bytes, photo) => bytes + photo.encodedLength,
       );
     }
   }
@@ -104,13 +111,17 @@ extension _LunaChatMedia on LunaChatEngine {
       return cached;
     }
     final encoded = sliceCount != 0
-        ? await LunaPhotoPicker.encodePhotoSlicesForVision(photo, sliceCount)
-        : [?await LunaPhotoPicker.encodePhotoForVision(photo)];
+        ? await LunaPhotoPicker.encodePhotoSlicesForVision(
+            photo,
+            sliceCount,
+            preferFile: true,
+          )
+        : [?await LunaPhotoPicker.encodePhotoForVision(photo, preferFile: true)];
     if (encoded.isEmpty || _disposed) return encoded;
 
     final bytes = encoded.fold<int>(
       0,
-      (total, image) => total + image.base64Data.length,
+      (total, image) => total + image.encodedLength,
     );
     if (bytes <= LunaChatEngine._encodedPhotoCacheBudget) {
       _removeCachedPhoto(key);

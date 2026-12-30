@@ -150,7 +150,7 @@ class LunaOptionChoice<T> {
   final T value;
   final String label;
   final String? subtitle;
-  final prism_icons.Glyph? glyph;
+  final prism.Glyph? glyph;
 }
 
 /// In-place morphing popup option selector powered by `prism_ui`'s
@@ -203,7 +203,7 @@ class LunaPrismOptionButton<T> extends StatelessWidget {
               ),
               const SizedBox(width: 6),
               LunaSmoothGlyphIcon(
-                prism_icons.Glyphs.picker,
+                prism.Glyphs.picker,
                 size: 16,
                 color: scheme.onSurfaceVariant,
               ),

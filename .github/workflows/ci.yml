@@ -40,14 +40,20 @@ jobs:
           test -x "$sdkmanager"
           "$sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;android-36" "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION"
           rustup target add aarch64-linux-android
+          rustup component add clippy rustfmt
           rustc --version
           flutter --version
       - run: flutter pub get --enforce-lockfile
       - name: Check sources, Rust targets and Flutter
         shell: pwsh
-        run: ./tool/check.ps1
+        run: ./tool/check.ps1 -Clippy
       - name: Build unsigned arm64 APK
         run: flutter build apk --release --target-platform android-arm64 --split-per-abi --no-pub
+      - name: Report arm64 APK size breakdown
+        run: |
+          apk=build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          echo "=== arm64 APK total bytes: $(stat -c%s "$apk") ==="
+          unzip -lv "$apk" | sort -k1 -n -r | head -n 15
       - name: Verify APK contents and signing state
         run: |
           apk=build/app/outputs/flutter-apk/app-arm64-v8a-release.apk

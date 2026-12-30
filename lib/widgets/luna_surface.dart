@@ -8,7 +8,6 @@ import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_icons.dart';
-import 'package:prism_ui/icons/icons.dart' as prism_icons;
 
 part 'controls/luna_prism_switch.dart';
 part 'controls/luna_prism_controls.dart';

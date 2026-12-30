@@ -127,6 +127,10 @@ android {
         resources {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/androidx/**/LICENSE.txt",
+                "/META-INF/*.version",
+                "/META-INF/kotlinx_*.version",
+                "/META-INF/version-control-info.textproto",
                 "/META-INF/*.kotlin_module",
                 "/kotlin/**",
                 "/DebugProbesKt.bin",
@@ -142,7 +146,7 @@ kotlin {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.20.0")
+    implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.work:work-runtime:2.12.0")
 }
 

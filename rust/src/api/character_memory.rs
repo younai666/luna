@@ -631,7 +631,7 @@ pub(crate) fn detail(
         .unwrap_or_default();
     let mut audience = Vec::new();
     if projection.is_some() && evidence.is_some() {
-        let mut q=db.prepare("SELECT g.group_id,g.name,p.note_id IS NOT NULL FROM chat_groups g
+        let mut q=db.prepare_cached("SELECT g.group_id,g.name,p.note_id IS NOT NULL FROM chat_groups g
                 JOIN chat_group_members a USING(group_id) LEFT JOIN note_sharing p ON p.group_id=g.group_id
                 AND p.card_id=a.card_id AND p.note_id=?2 WHERE a.card_id=?1 AND g.deleted=0 ORDER BY g.name")?;
         audience = q

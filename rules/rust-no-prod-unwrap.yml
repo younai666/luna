@@ -13,3 +13,10 @@ ignores:
   - rust/src/test_support.rs
 rule:
   pattern: $EXPR.unwrap()
+  not:
+    inside:
+      kind: function_item
+      has:
+        kind: attribute_item
+        regex: "test\\b"
+      stopBy: end

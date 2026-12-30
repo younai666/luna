@@ -120,10 +120,53 @@ pub(super) const MEMORY_READ_BUDGET: Duration = Duration::from_millis(250);
 static LAST_STICKER_READY: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+const VISION_SPOOL_DIR: &str = "luna_vision_spool";
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn hydrate_vision_spool_image(
+    img: &mut ChatImageInput,
+    max_bytes: usize,
+) -> Result<bool, String> {
+    let Some(raw_path) = img.file_path.take() else {
+        return Ok(false);
+    };
+    let root = crate::api::provider_config::storage_dir_clone()
+        .and_then(|dir| dir.parent().map(|parent| parent.join(VISION_SPOOL_DIR)))
+        .ok_or_else(|| "图片暂存目录尚未初始化".to_string())?
+        .canonicalize()
+        .map_err(|e| format!("无法读取图片暂存目录：{e}"))?;
+    let canonical =
+        std::fs::canonicalize(raw_path).map_err(|e| format!("无法读取待发送图片：{e}"))?;
+    if !canonical.starts_with(&root) || !canonical.is_file() {
+        return Err("待发送图片不在私有暂存目录内".to_string());
+    }
+    let file = std::fs::File::open(canonical).map_err(|e| format!("无法打开待发送图片：{e}"))?;
+    let (mime, b64) = crate::api::image_generation::encode_downloaded_image(file, max_bytes)?;
+    if img.mime_type.trim().is_empty() {
+        img.mime_type = mime.to_string();
+    }
+    img.base64_data = b64;
+    Ok(true)
+}
+
+fn estimated_image_base64_len(img: &ChatImageInput) -> Option<usize> {
+    if img.base64_data.is_empty()
+        && let Some(path) = img.file_path.as_deref()
+    {
+        let raw_len = std::fs::metadata(path).ok()?.len();
+        let raw = usize::try_from(raw_len).ok()?;
+        return Some(raw.div_ceil(3).saturating_mul(4));
+    }
+    Some(img.base64_data.len())
+}
+
 fn within_image_budget(messages: &[ChatTurnInput]) -> bool {
     let mut remaining = MAX_REQUEST_BASE64_BYTES;
     for image in messages.iter().flat_map(message_flow::turn_images) {
-        let Some(bytes_left) = remaining.checked_sub(image.base64_data.len()) else {
+        let Some(size) = estimated_image_base64_len(image) else {
+            return false;
+        };
+        let Some(bytes_left) = remaining.checked_sub(size) else {
             return false;
         };
         remaining = bytes_left;
@@ -949,7 +992,10 @@ fn normalize_image_mime(raw: &str) -> String {
     }
 }
 
-fn sanitize_image_input(img: ChatImageInput) -> Option<ChatImageInput> {
+fn sanitize_image_input(mut img: ChatImageInput) -> Option<ChatImageInput> {
+    if img.base64_data.is_empty() && img.file_path.is_some() {
+        hydrate_vision_spool_image(&mut img, MAX_IMAGE_BASE64_CHARS / 4 * 3).ok()?;
+    }
     let mut b64 = img.base64_data;
     // Canonical payloads from Android have no whitespace. Keep their allocation.
     if b64.chars().any(char::is_whitespace) {
