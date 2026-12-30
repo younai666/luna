@@ -484,11 +484,10 @@ pub(super) fn timeline_quotes(
         }
         if !rows.is_empty() {
             rows.sort_by_key(|(position, _)| *position);
-            if position == HistoryPosition::Recent {
-                if let Some((_, last)) = rows.last_mut() {
+            if position == HistoryPosition::Recent
+                && let Some((_, last)) = rows.last_mut() {
                     last.position = "last";
                 }
-            }
             return Ok(Some(DialogueQuotes {
                 scope: label,
                 lines: rows.into_iter().map(|(_, quote)| quote).collect(),

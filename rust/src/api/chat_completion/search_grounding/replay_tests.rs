@@ -87,11 +87,10 @@ async fn loopback(
                 if line == "\r\n" || line.is_empty() {
                     break;
                 }
-                if let Some((name, value)) = line.split_once(':') {
-                    if name.eq_ignore_ascii_case("content-length") {
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length") {
                         length = Some(value.trim().parse().unwrap());
                     }
-                }
             }
             let mut body = vec![0; length.expect("request body length")];
             reader.read_exact(&mut body).await.unwrap();

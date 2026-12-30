@@ -86,8 +86,8 @@ fn upgrade_in_tx(tx: &rusqlite::Transaction<'_>) -> DbResult<()> {
                 tx.execute_batch(include_str!("../schema_v4.sql"))?;
             }
             tx.execute_batch(include_str!("records.sql"))?;
-            migrate_observations(&tx, &today, now)?;
-            reindex_history(&tx)?;
+            migrate_observations(tx, &today, now)?;
+            reindex_history(tx)?;
             tx.execute_batch(
                 "
                 DROP TABLE repeated_evidence;
@@ -450,10 +450,10 @@ fn backfill_dream_v27(tx: &Connection) -> DbResult<()> {
     }
     let cards: Vec<String> = {
         let mut stmt = tx.prepare("SELECT DISTINCT card_id FROM memories")?;
-        let rows = stmt
+        
+        stmt
             .query_map([], |r| r.get(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        rows
+            .collect::<Result<Vec<_>, _>>()?
     };
     for card in cards {
         recompute_card_is_current(tx, &card)?;

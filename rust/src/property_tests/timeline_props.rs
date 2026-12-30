@@ -373,7 +373,7 @@ fn prop_is_late_night_exact() {
         |&m| {
             let m = m as u16;
             let got = is_late_night(m);
-            let expected = m < 5 * 60 || m >= 23 * 60 + 30;
+            let expected = !(5 * 60..23 * 60 + 30).contains(&m);
             if got != expected {
                 return fail(format!("is_late_night({m}) = {got}, expected {expected}"));
             }

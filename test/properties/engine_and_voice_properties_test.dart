@@ -303,7 +303,7 @@ void main() {
             });
             live.handle({
               'type': 'response.done',
-              'response': {'id': 'r1', 'status': 'completed', 'output': []},
+              'response': {'id': 'r1', 'status': 'completed', 'output': <Object?>[]},
             });
           }
           expect(captions.length, captionsBefore);

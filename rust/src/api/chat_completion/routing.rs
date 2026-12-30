@@ -265,13 +265,11 @@ where
             return ToolDecision::Blocked("本轮只需检索本地聊天原话。");
         }
         let decision = authorize_web_tool(args, taint);
-        if weather_from_memory {
-            if let ToolDecision::Run(ref target) = decision {
-                if !weather_seen.insert(target.label().to_owned()) {
+        if weather_from_memory
+            && let ToolDecision::Run(ref target) = decision
+                && !weather_seen.insert(target.label().to_owned()) {
                     return ToolDecision::Blocked("本轮已查询该城市天气，请按现有结果回答。");
                 }
-            }
-        }
         decision
     };
     let authorize_url_tool = |args: &serde_json::Value, refs: &DiscoveredRefs| {
@@ -791,8 +789,8 @@ where
             let lower = turn.text.to_ascii_lowercase();
             let wants_text_web = parsed.web_search_query.is_some()
                 || (!parsed.has_delivery() && (lower.contains("web_") || lower.contains("web search")));
-            if wants_text_web && !local_only {
-                if let Some(ref route) = route_text_directive {
+            if wants_text_web && !local_only
+                && let Some(ref route) = route_text_directive {
                     match parsed.web_search_query.as_deref().and_then(route) {
                         Some(lookup) => {
                             return finish_preflight_lookup(
@@ -831,7 +829,6 @@ where
                         }
                     }
                 }
-            }
             // If an upstream relay silently ignored `tools` (HTTP 200 with no
             // tool_calls) and the model explicitly says it cannot browse/search,
             // retry once with Depth-0 text-directive fallback instructions.
@@ -839,8 +836,7 @@ where
                 && round == 0
                 && tool_set != protocol::ToolSet::None
                 && looks_like_silent_tool_drop(&parsed.visible.text)
-            {
-                if let Some(hint) = protocol::tool_fallback_hint(tool_set) {
+                && let Some(hint) = protocol::tool_fallback_hint(tool_set) {
                     silent_drop_retried = true;
                     let mut retry_fields = active_fields.unwrap_or_default();
                     put_turn_field(&mut retry_fields, "tool_fallback", hint.into());
@@ -849,7 +845,6 @@ where
                     round += usize::from(!weather_from_memory);
                     continue;
                 }
-            }
         }
 
         if let Some(outcome) = prefetched {

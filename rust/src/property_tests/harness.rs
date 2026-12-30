@@ -242,11 +242,10 @@ pub(crate) fn shrink_i64(v: &i64) -> Vec<i64> {
         return Vec::new();
     }
     let mut out = vec![0];
-    if v < 0 {
-        if let Some(pos) = v.checked_neg() {
+    if v < 0
+        && let Some(pos) = v.checked_neg() {
             out.push(pos);
         }
-    }
     let half = v / 2;
     if half != 0 && half != v {
         out.push(half);
@@ -531,7 +530,7 @@ pub(crate) fn gen_casual_chinese(rng: &mut Rng) -> String {
     }
     s.push_str(rng.choose(&endings));
     if rng.bool_prob(1, 8) {
-        s.push_str(*rng.choose(&["123", ":foo", "`x`", "http://a.b", "www.a.b", "难过", "哭了", "痛苦"]));
+        s.push_str(rng.choose(&["123", ":foo", "`x`", "http://a.b", "www.a.b", "难过", "哭了", "痛苦"]));
     }
     s
 }

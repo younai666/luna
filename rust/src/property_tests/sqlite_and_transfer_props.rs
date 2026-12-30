@@ -176,7 +176,7 @@ fn prop_transfer_dedup_and_undo_protection() {
     let ver: i64 = store
         .read_with(|conn| Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?))
         .expect("read schema version");
-    assert_eq!(ver, SCHEMA_VERSION as i64, "memory schema version must stay v26");
+    assert_eq!(ver, SCHEMA_VERSION, "memory schema version must stay v26");
 
     let mut card_seq = 0usize;
     check_property(
@@ -500,11 +500,10 @@ fn prop_private_chat_paged_read_equivalence() {
                 collected.extend(batch);
                 match p.next_before {
                     Some(cursor) => {
-                        if let Some(prev) = before {
-                            if cursor >= prev {
+                        if let Some(prev) = before
+                            && cursor >= prev {
                                 return fail(format!("non-decreasing cursor: {prev} -> {cursor}"));
                             }
-                        }
                         before = Some(cursor);
                     }
                     None => break,

@@ -59,13 +59,12 @@ pub(super) fn detect_platform_target(url: &Url) -> Option<PlatformTarget> {
         };
     }
     if is_domain(&host, "v2ex.com") {
-        if let ["t", id] = segs.as_slice() {
-            if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+        if let ["t", id] = segs.as_slice()
+            && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
                 return Some(PlatformTarget::V2exTopic {
                     id: (*id).to_owned(),
                 });
             }
-        }
         return None;
     }
     if is_domain(&host, "b23.tv") {
@@ -317,9 +316,9 @@ async fn read_github_issue(
         "[{owner}/{repo} {kind} #{number}] {state} · @{author}\n{}",
         issue["body"].as_str().unwrap_or_default().trim()
     )];
-    if let Ok((200, _, cb)) = comments_res {
-        if let Ok(list) = serde_json::from_str::<Vec<Value>>(&cb) {
-            if !list.is_empty() {
+    if let Ok((200, _, cb)) = comments_res
+        && let Ok(list) = serde_json::from_str::<Vec<Value>>(&cb)
+            && !list.is_empty() {
                 parts.push("--- 评论摘录 ---".to_owned());
                 for c in list.iter().take(GITHUB_MAX_COMMENTS) {
                     let who = c["user"]["login"].as_str().unwrap_or("?");
@@ -335,8 +334,6 @@ async fn read_github_issue(
                     ));
                 }
             }
-        }
-    }
     Ok(WebSearchHit {
         title: format!("{owner}/{repo} #{number} {title}"),
         snippet: parts.join("\n\n"),
@@ -480,9 +477,9 @@ async fn read_v2ex_topic(
         "@{author}: {}",
         topic["content"].as_str().unwrap_or_default().trim()
     )];
-    if let Ok((200, _, rb)) = replies_res {
-        if let Ok(list) = serde_json::from_str::<Vec<Value>>(&rb) {
-            if !list.is_empty() {
+    if let Ok((200, _, rb)) = replies_res
+        && let Ok(list) = serde_json::from_str::<Vec<Value>>(&rb)
+            && !list.is_empty() {
                 parts.push("--- 回复摘录 ---".to_owned());
                 for r in list.iter().take(V2EX_MAX_REPLIES) {
                     let who = r["member"]["username"].as_str().unwrap_or("?");
@@ -498,8 +495,6 @@ async fn read_v2ex_topic(
                     ));
                 }
             }
-        }
-    }
     Ok(WebSearchHit {
         title: clean_snippet(title, 140),
         snippet: parts.join("\n\n"),
@@ -757,11 +752,10 @@ pub(super) fn direct_tencent_code(term: &str) -> Option<String> {
         };
         return Some(format!("{prefix}{raw}"));
     }
-    if let Some(hk) = raw.strip_prefix("HK") {
-        if (1..=5).contains(&hk.len()) && hk.bytes().all(|b| b.is_ascii_digit()) {
+    if let Some(hk) = raw.strip_prefix("HK")
+        && (1..=5).contains(&hk.len()) && hk.bytes().all(|b| b.is_ascii_digit()) {
             return Some(format!("hk{hk:0>5}"));
         }
-    }
     if (1..=5).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_digit()) {
         return Some(format!("hk{raw:0>5}"));
     }

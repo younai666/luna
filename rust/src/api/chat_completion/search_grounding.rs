@@ -391,11 +391,9 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
     }
     if let Some(raw) =
         command.filter(|raw| quoted_topic(raw).is_some() && find_platform(user).is_none())
-    {
-        if let Some(query) = discovery_query(raw) {
+        && let Some(query) = discovery_query(raw) {
             return Some(Lookup::Explicit(query));
         }
-    }
     let correcting = correction.is_some();
     let detail = command
         .map(str::trim)
@@ -476,11 +474,10 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
             query.keywords = sanitize_search_query(&query_text);
         }
     }
-    if query.exact_subject.is_some() && previous.is_some() {
-        if let Some(clue) = correction_clue(user) {
+    if query.exact_subject.is_some() && previous.is_some()
+        && let Some(clue) = correction_clue(user) {
             query.keywords = sanitize_search_query(&format!("{} {clue}", query.keywords));
         }
-    }
     Some(Lookup::Explicit(query))
 }
 
@@ -847,12 +844,12 @@ fn discovery_query(text: &str) -> Option<SearchQuery> {
         return None;
     }
     let named = quoted_topic(text);
-    if let Some(topic) = named {
-        if has_meme_cue(text)
+    if let Some(topic) = named
+        && (has_meme_cue(text)
             || mechanics_question(text)
             || has_niche_cue(text)
             || text.contains("怎么")
-            || text.contains("如何")
+            || text.contains("如何"))
         {
             let terms = if has_meme_cue(text) {
                 format!("{topic} 网络梗 来源")
@@ -872,7 +869,6 @@ fn discovery_query(text: &str) -> Option<SearchQuery> {
                 query
             });
         }
-    }
     if !has_freshness_cue(text) || !topical_query(text) {
         return None;
     }
@@ -953,7 +949,7 @@ pub(super) fn is_prose_query(text: &str, platform: Option<SocialPlatform>) -> bo
             || ["项目", "最火", "热门", "一个", "推荐", "开源"]
                 .iter()
                 .any(|w| text.contains(w)));
-    let mixed_sentence = prose_words >= 3 && text.chars().any(|c| !c.is_ascii());
+    let mixed_sentence = prose_words >= 3 && !text.is_ascii();
     github_prose || mixed_sentence
 }
 
@@ -1292,11 +1288,10 @@ fn refers_to_meme(text: &str) -> bool {
 }
 
 fn corrected_subject(text: &str) -> Option<String> {
-    if let Some((_, tail)) = text.rsplit_once("不是") {
-        if let Some((_, affirmed)) = tail.split_once(['，', ',', '\n']) {
+    if let Some((_, tail)) = text.rsplit_once("不是")
+        && let Some((_, affirmed)) = tail.split_once(['，', ',', '\n']) {
             return context_subject(affirmed.trim().strip_prefix('是')?);
         }
-    }
     let after = strip_prefix(text.trim(), &["我说的是", "我指的是"])?;
     let (affirmed, _) = after.split_once("不是")?;
     context_subject(affirmed)

@@ -56,8 +56,10 @@ fn read_range(db: &Connection, low: i64, high: i64) -> DbResult<Vec<MomentDto>> 
                 comments: Vec::new(),
             });
         }
-        if let Some(id) = row.get(6)? {
-            posts.last_mut().unwrap().comments.push(MomentCommentDto {
+        if let Some(id) = row.get(6)?
+            && let Some(post) = posts.last_mut()
+        {
+            post.comments.push(MomentCommentDto {
                 id,
                 author: row.get(7)?,
                 body: row.get(8)?,

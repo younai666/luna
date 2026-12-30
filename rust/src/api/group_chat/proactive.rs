@@ -442,7 +442,7 @@ fn wake_minute(
     // When the device missed a slot, catch up at the next awake window.
     let quantile = total * (u64::from(sent) * 100 + 18 + seed % 65) / (u64::from(target) * 100);
     let mut cumulative = 0;
-    let jitter = i64::try_from((seed >> 9) % 12).unwrap();
+    let jitter = ((seed >> 9) % 12) as i64;
     windows.into_iter().find_map(|(minute, weight)| {
         cumulative += weight;
         let when = i64::from(minute) + jitter;

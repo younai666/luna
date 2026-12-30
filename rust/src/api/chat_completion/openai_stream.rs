@@ -461,14 +461,13 @@ impl OpenAiStream {
                     self.finish_reason_seen |= !reason.is_empty();
                 }
                 if let Some(delta) = choice.delta {
-                    if let Some(reasoning) = delta.reasoning_content.as_deref() {
-                        if !reasoning.is_empty() {
+                    if let Some(reasoning) = delta.reasoning_content.as_deref()
+                        && !reasoning.is_empty() {
                             if reasoning.len() > MAX_OUTPUT_BYTES - self.reasoning.len() {
                                 return Err(StreamError::OutputTooLong);
                             }
                             self.reasoning.push_str(reasoning);
                         }
-                    }
                     if let Some(content) = delta.content {
                         match content {
                             DeltaContent::Text(text) => Self::push_output(&mut self.output, &text)?,
@@ -492,8 +491,8 @@ impl OpenAiStream {
                                 None => {
                                     if self.tool_calls.is_empty() {
                                         0
-                                    } else if let Some(id) = incoming_id {
-                                        let last_id = &self.tool_calls.last().unwrap().id;
+                                    } else if let (Some(id), Some(last)) = (incoming_id, self.tool_calls.last()) {
+                                        let last_id = &last.id;
                                         if !last_id.is_empty()
                                             && last_id != id
                                             && !id.starts_with(last_id.as_str())

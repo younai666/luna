@@ -101,12 +101,11 @@ fn authored(text: &str, base: usize, quotes: &[(usize, usize)]) -> Vec<Segment> 
     for span in layout::authored_ranges(text) {
         let line = &text[span.clone()];
         let punctuation = line.chars().all(|ch| "。！？~～.!?…,，".contains(ch));
-        if punctuation {
-            if let Some(last) = segments.last_mut().filter(|s| !preserves_layout(&s.text)) {
+        if punctuation
+            && let Some(last) = segments.last_mut().filter(|s| !preserves_layout(&s.text)) {
                 last.text.push_str(line);
                 continue;
             }
-        }
         // Directive parsing anchors the start of the authored line, before its indentation.
         let at = base + text[..span.start].rfind('\n').map_or(0, |i| i + 1);
         let quote_slot = if punctuation {
@@ -127,11 +126,10 @@ fn authored(text: &str, base: usize, quotes: &[(usize, usize)]) -> Vec<Segment> 
 }
 
 fn refine_clause(segments: &mut Vec<Segment>) {
-    if let [one] = segments.as_mut_slice() {
-        if let Some(parts) = layout::clause_split(&one.text) {
+    if let [one] = segments.as_mut_slice()
+        && let Some(parts) = layout::clause_split(&one.text) {
             *segments = one.children(parts);
         }
-    }
 }
 
 fn fallback_overlong(segments: &mut Vec<Segment>) {
@@ -221,8 +219,8 @@ impl ReplyPlan {
     ) -> Delivery {
         let mut segment_quotes = Vec::<ReplySegmentQuoteDto>::new();
         let mut record_quote = |index, slot: Option<usize>| {
-            if let Some(id) = slot.and_then(&resolve) {
-                if segment_quotes.len() < ai_reply_quote::MAX_QUOTES_PER_REPLY
+            if let Some(id) = slot.and_then(&resolve)
+                && segment_quotes.len() < ai_reply_quote::MAX_QUOTES_PER_REPLY
                     && !segment_quotes.iter().any(|q| q.message_id == id)
                 {
                     segment_quotes.push(ReplySegmentQuoteDto {
@@ -230,7 +228,6 @@ impl ReplyPlan {
                         message_id: id.to_owned(),
                     });
                 }
-            }
         };
         let first = if self.before.is_empty() && self.has_image {
             None

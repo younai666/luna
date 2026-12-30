@@ -221,11 +221,10 @@ fn add_terms(text: &str, result: &mut BTreeSet<String>) {
             word.clear();
         }
     }
-    if let Some(ch) = text.chars().next() {
-        if ch.len_utf8() == text.len() && is_cjk(ch) && !"嗯啊哦好是".contains(ch) {
+    if let Some(ch) = text.chars().next()
+        && ch.len_utf8() == text.len() && is_cjk(ch) && !"嗯啊哦好是".contains(ch) {
             result.insert(text.to_owned());
         }
-    }
 }
 
 pub(crate) fn index(texts: &[&str]) -> String {
@@ -255,8 +254,8 @@ fn add_raw_tokens(text: &str, result: &mut BTreeSet<String>) {
                     result.insert(single.to_owned());
                 }
             }
-            if let Some(old) = previous {
-                if result.len() < MAX_RAW_TOKENS {
+            if let Some(old) = previous
+                && result.len() < MAX_RAW_TOKENS {
                     let first = old.encode_utf8(&mut pair_buf[..4]).len();
                     let second = ch.encode_utf8(&mut pair_buf[first..first + 4]).len();
                     let pair = std::str::from_utf8(&pair_buf[..first + second]).unwrap();
@@ -264,7 +263,6 @@ fn add_raw_tokens(text: &str, result: &mut BTreeSet<String>) {
                         result.insert(pair.to_owned());
                     }
                 }
-            }
             previous = Some(ch);
         } else {
             previous = None;
@@ -281,11 +279,10 @@ fn add_raw_tokens(text: &str, result: &mut BTreeSet<String>) {
     }
     if result.is_empty() {
         let trimmed = text.trim();
-        if let Some(ch) = trimmed.chars().next() {
-            if ch.len_utf8() == trimmed.len() && is_cjk(ch) && !"嗯啊哦好是".contains(ch) {
+        if let Some(ch) = trimmed.chars().next()
+            && ch.len_utf8() == trimmed.len() && is_cjk(ch) && !"嗯啊哦好是".contains(ch) {
                 result.insert(trimmed.to_owned());
             }
-        }
     }
 }
 

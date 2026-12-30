@@ -40,9 +40,9 @@ pub(super) async fn prepare_current(
 ) -> DbResult<GroupPreparedReplyDto> {
     let (mut slot, delivered, claim) = loop {
         enum ClaimStep {
-            Return(GroupPreparedReplyDto),
+            Return(Box<GroupPreparedReplyDto>),
             Wait(watch::Receiver<()>),
-            Claimed(Slot, Vec<GroupMessageDto>, watch::Sender<()>),
+            Claimed(Box<Slot>, Vec<GroupMessageDto>, watch::Sender<()>),
         }
         let step = {
             let activity = activity.clone();
@@ -59,18 +59,18 @@ pub(super) async fn prepare_current(
                 })?;
                 let slot = match slot {
                     Ok(slot) => slot,
-                    Err(result) => return Ok(ClaimStep::Return(finished_draft(result))),
+                    Err(result) => return Ok(ClaimStep::Return(Box::new(finished_draft(result)))),
                 };
                 match drafts.entry(ReplyKey::new(&turn, &card)) {
                     Entry::Occupied(entry) => match entry.get() {
-                        DraftSlot::Ready(existing) => Ok(ClaimStep::Return(existing.clone())),
+                        DraftSlot::Ready(existing) => Ok(ClaimStep::Return(Box::new(existing.clone()))),
                         DraftSlot::Loading(wait) => Ok(ClaimStep::Wait(wait.clone())),
                     },
                     Entry::Vacant(entry) => {
                         let (loading, receiver) = watch::channel(());
                         entry.insert(DraftSlot::Loading(receiver));
                         drop(drafts);
-                        Ok(ClaimStep::Claimed(slot, delivered, loading))
+                        Ok(ClaimStep::Claimed(Box::new(slot), delivered, loading))
                     }
                 }
             })
@@ -78,14 +78,14 @@ pub(super) async fn prepare_current(
             .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })??
         };
         match step {
-            ClaimStep::Return(dto) => return Ok(dto),
+            ClaimStep::Return(dto) => return Ok(*dto),
             ClaimStep::Wait(mut wait) => {
                 // Closing the claim wakes callers to read its result or take over.
                 let _closed = wait.changed().await;
             }
             ClaimStep::Claimed(slot, delivered, loading) => {
                 break (
-                    slot,
+                    *slot,
                     delivered,
                     DraftClaim {
                         activity: activity.as_ref(),
@@ -331,7 +331,7 @@ pub(super) async fn prepare_current(
     );
     let voice_enabled = crate::api::voice::available();
     let Some(raw) = provider
-        .reply(group, card, &prompt.system, prompt.turns, &prompt.tail, &prompt.search_turns, REPLY_DEADLINE)
+        .reply((group, card), &prompt.system, prompt.turns, &prompt.tail, &prompt.search_turns, REPLY_DEADLINE)
         .await
     else {
         return fail();
@@ -406,8 +406,8 @@ pub(super) async fn prepare_current(
                     );
                     let (quote_cleaned, inline_quote) =
                         formatter::strip_inline_quote_prefix(&own_cleaned);
-                    if piece.reply_to.is_none() {
-                        if let Some((who, excerpt)) = inline_quote {
+                    if piece.reply_to.is_none()
+                        && let Some((who, excerpt)) = inline_quote {
                             piece.reply_to = formatter::resolve_inline_quote_target(
                                 &who,
                                 &excerpt,
@@ -416,7 +416,6 @@ pub(super) async fn prepare_current(
                                 &details,
                             );
                         }
-                    }
                     piece.content =
                         social::unwrap_bracketed_mentions(&quote_cleaned, &card, &details);
                 }

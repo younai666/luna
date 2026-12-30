@@ -40,12 +40,11 @@ pub(crate) fn choice(text: &str, enabled: bool) -> (bool, String) {
                     spoken = true;
                     break;
                 }
-                if let Some(after_open) = probe.strip_prefix("[[") {
-                    if let Some(close) = after_open.find("]]") {
+                if let Some(after_open) = probe.strip_prefix("[[")
+                    && let Some(close) = after_open.find("]]") {
                         probe = after_open[close + 2..].trim_start();
                         continue;
                     }
-                }
                 break;
             }
         }
@@ -404,14 +403,14 @@ fn finish_wav(mut bytes: Vec<u8>) -> Result<Vec<u8>, String> {
         return Err(BAD.into());
     }
     let size = (bytes.len() - 8) as u32;
-    let declared = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+    let declared = u32::from_le_bytes(bytes.get(4..8).and_then(|s| s.try_into().ok()).ok_or(BAD)?);
     if declared != 0 && declared != u32::MAX && declared != size {
         return Err(BAD.into());
     }
     let mut offset = 12;
     let mut frame = 0;
     while let Some(header) = bytes.get(offset..offset + 8) {
-        let len = u32::from_le_bytes(header[4..8].try_into().unwrap());
+        let len = u32::from_le_bytes(header.get(4..8).and_then(|s| s.try_into().ok()).ok_or(BAD)?);
         offset += 8;
         let remaining = bytes.len() - offset;
         if &header[..4] == b"data" {

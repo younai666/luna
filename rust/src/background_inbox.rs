@@ -434,8 +434,8 @@ impl InboxPayload {
         let has_image = self.has_media();
         let mut bubbles = Vec::new();
         for (index, text) in self.ai_segments.iter().enumerate() {
-            if !has_image {
-                if let Some(recall) = self
+            if !has_image
+                && let Some(recall) = self
                     .recall_directive
                     .as_ref()
                     .filter(|r| r.preceding_segments as usize == index)
@@ -445,7 +445,6 @@ impl InboxPayload {
                         recalled: true,
                     });
                 }
-            }
             bubbles.push(ReplyDeliveryBubble {
                 text: text.clone(),
                 recalled: false,
@@ -900,15 +899,14 @@ pub(crate) fn finalize_inbox_media_internal(
     let Some(maybe_prev) = old_path else {
         return Ok(false);
     };
-    if let (Some(prev), Some(root)) = (maybe_prev, data_dir) {
-        if prev != trimmed {
+    if let (Some(prev), Some(root)) = (maybe_prev, data_dir)
+        && prev != trimmed {
             let media_root = root.join("luna_chat_media");
             let prev_path = PathBuf::from(&prev);
             if prev_path.starts_with(&media_root) {
                 let _ = fs::remove_file(prev_path);
             }
         }
-    }
     Ok(true)
 }
 

@@ -850,7 +850,7 @@ void main() {
             .messagesByConversation['chat_1']!;
         expect(
           saved.where((m) => m.replyDeferred).map((m) => m.text),
-          keepImminent ? ['下一条'] : [],
+          keepImminent ? ['下一条'] : <String>[],
         );
         expect(saved.map((m) => m.text), [
           '已发出的前缀',

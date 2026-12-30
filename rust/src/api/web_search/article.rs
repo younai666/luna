@@ -260,12 +260,11 @@ async fn read_article_dispatched(
     deadline: Instant,
 ) -> Option<WebSearchHit> {
     // Structured zero-login platform readers run first when the URL matches.
-    if let Some(x_target) = x_channel::parse_x_url(&url) {
-        if let Ok(hit) = x_channel::read_x_target(&url, &x_target, mode.as_x_mode(), deadline).await
+    if let Some(x_target) = x_channel::parse_x_url(&url)
+        && let Ok(hit) = x_channel::read_x_target(&url, &x_target, mode.as_x_mode(), deadline).await
         {
             return Some(hit);
         }
-    }
     if let Some(platform_target) = platforms::detect_platform_target(&url) {
         match platforms::read_platform_target(&url, &platform_target, deadline).await {
             Ok(hit) => return Some(hit),

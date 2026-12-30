@@ -301,7 +301,7 @@ fn prop_format_elapsed_total_and_non_empty() {
     check(
         "INV-R09 format_elapsed total & non-empty",
         |rng: &mut Rng| rng.range_i64(0, 1000 * 86_400),
-        |secs| super::harness::shrink_i64(secs),
+        super::harness::shrink_i64,
         |&secs| {
             let out = format_elapsed(SignedDuration::from_secs(secs));
             if out.is_empty() {

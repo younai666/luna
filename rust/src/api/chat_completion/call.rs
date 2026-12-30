@@ -81,7 +81,7 @@ async fn context(
     let last = last_owned.as_deref().unwrap_or("");
     let query = RecallQuery::new(
         asks_about_chat(last),
-        message_flow::recent_user_messages(&canonical, RECENT_QUERY_MESSAGES).into_iter(),
+        message_flow::recent_user_messages(&canonical, RECENT_QUERY_MESSAGES),
     )
     .with_current_text(last, Some(time.offset()), time.timestamp_millis());
     let card = card_id.to_owned();
@@ -183,6 +183,7 @@ fn connected_event() -> ChatTurnInput {
 
 /// A call shares identity and recall, not the message delivery protocol. The
 /// client commits only utterances actually played, never speculative speech.
+#[allow(clippy::too_many_arguments, reason = "preserve the generated Flutter bridge signature")]
 pub async fn voice_call_reply(
     sink: StreamSink<String>,
     card_id: String,

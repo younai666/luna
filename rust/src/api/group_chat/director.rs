@@ -328,19 +328,16 @@ impl<'a> Preselection<'a> {
         if context.event.is_none() {
             let limit = CANDIDATES.max(required_count);
             if candidates.len() > limit && limit > required_count {
-                if let Some(last_id) = last_ai_card {
-                    if !candidates[..limit]
+                if let Some(last_id) = last_ai_card
+                    && !candidates[..limit]
                         .iter()
                         .any(|item| item.member.card_id == last_id)
-                    {
-                        if let Some(offset) = candidates[limit..]
+                        && let Some(offset) = candidates[limit..]
                             .iter()
                             .position(|item| item.member.card_id == last_id)
                         {
                             candidates.swap(limit - 1, limit + offset);
                         }
-                    }
-                }
                 if !candidates[..limit]
                     .iter()
                     .any(|item| item.can_image && (item.online() || item.required))
@@ -534,8 +531,8 @@ impl<'a> Preselection<'a> {
         for index in (0..self.candidates.len()).filter(|&i| self.candidates[i].required) {
             addressed_indices.push(index);
         }
-        if !self.context.user.is_mention_all && topic != Topic::Everyone {
-            if let Some(plan) = proposal {
+        if !self.context.user.is_mention_all && topic != Topic::Everyone
+            && let Some(plan) = proposal {
                 for index in plan
                     .addressed_to
                     .iter()
@@ -548,7 +545,6 @@ impl<'a> Preselection<'a> {
                     }
                 }
             }
-        }
         let online_addressed: Vec<usize> = addressed_indices
             .iter()
             .copied()
@@ -622,13 +618,12 @@ impl<'a> Preselection<'a> {
                 for &index in &director_images {
                     add(&mut choices, index, false);
                 }
-                if self.hot && choices.len() < 4 {
-                    if let Some(index) = proposed.chain(fallback).find(|&index| {
+                if self.hot && choices.len() < 4
+                    && let Some(index) = proposed.chain(fallback).find(|&index| {
                         self.candidates[index].related && !self.candidates[index].required
                     }) {
                         add(&mut choices, index, true);
                     }
-                }
             }
             Topic::Everyone if react_only => {}
             Topic::Everyone => {
@@ -672,14 +667,13 @@ impl<'a> Preselection<'a> {
                     for &index in &director_images {
                         add(&mut choices, index, false);
                     }
-                } else if !self.night && self.context.density < 12 {
-                    if let Some(index) = proposed
+                } else if !self.night && self.context.density < 12
+                    && let Some(index) = proposed
                         .chain(fallback.filter(|_| proposal.is_none() && self.draw.is_multiple_of(5)))
                         .next()
                     {
                         add(&mut choices, index, true);
                     }
-                }
             }
             Topic::Daily | Topic::Hot => {
                 let dense = self.context.density >= 12;
@@ -718,11 +712,10 @@ impl<'a> Preselection<'a> {
                         }
                         add(&mut choices, index, false);
                     }
-                    if choices.is_empty() && self.short_followup {
-                        if let Some(index) = self.last_speaker {
+                    if choices.is_empty() && self.short_followup
+                        && let Some(index) = self.last_speaker {
                             add(&mut choices, index, false);
                         }
-                    }
                     let target = if choices.is_empty() { normal } else { min };
                     for index in fallback {
                         if choices.len() >= target {
@@ -734,11 +727,9 @@ impl<'a> Preselection<'a> {
                         && choices.len() >= 2
                         && choices.len() < max
                         && !restrained
-                    {
-                        if let Some(index) = late {
+                        && let Some(index) = late {
                             add(&mut choices, index, true);
                         }
-                    }
                     if topic == Topic::Daily && !restrained && online_addressed.is_empty() && choices.len() == 1 {
                         if let Some(index) = late {
                             add(&mut choices, index, true);
@@ -748,15 +739,13 @@ impl<'a> Preselection<'a> {
                         && !restrained
                         && choices.len() == 2
                         && self.draw.is_multiple_of(9)
-                    {
-                        if let Some(index) = (0..self.candidates.len()).find(|&index| {
+                        && let Some(index) = (0..self.candidates.len()).find(|&index| {
                             online(index)
                                 && self.candidates[index].related
                                 && !choices.iter().any(|choice| choice.index == index)
                         }) {
                             add(&mut choices, index, true);
                         }
-                    }
                 }
             }
         }
@@ -814,15 +803,14 @@ impl<'a> Preselection<'a> {
                     .map(|(_, reaction)| reaction)
                     .take(limit),
             );
-            if proposal.is_none() && choices.is_empty() && closing && self.draw % 5 == 1 {
-                if let Some(index) = (0..self.candidates.len()).find(|&index| online(index)) {
+            if proposal.is_none() && choices.is_empty() && closing && self.draw % 5 == 1
+                && let Some(index) = (0..self.candidates.len()).find(|&index| online(index)) {
                     reactions.push(GroupReactionDto {
                         card_id: self.candidates[index].member.card_id.clone(),
                         emoji: "👍".into(),
                         message_id: None,
                     });
                 }
-            }
         }
         let mut speakers: Vec<GroupSpeakerPlanDto> = Vec::new();
         let mut hops = 0;
@@ -918,7 +906,7 @@ impl<'a> Preselection<'a> {
                 },
                 not_before_ms: self.context.now + speaker_delay,
                 brief: choice.brief,
-                intent: intent.into(),
+                intent,
             });
         }
         let duel = sticker_duel(self.context.user);
@@ -1069,7 +1057,7 @@ where
         }
 
         fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
-            Ok((value > 0).then(|| value as usize).into_iter().collect())
+            Ok((value > 0).then_some(value as usize).into_iter().collect())
         }
 
         fn visit_seq<A: serde::de::SeqAccess<'de>>(

@@ -234,11 +234,10 @@ impl MemorySearch {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .optional()?;
-        if let Some((total, Some(min_date), Some(max_date))) = summary {
-            if total > 0 {
+        if let Some((total, Some(min_date), Some(max_date))) = summary
+            && total > 0 {
                 out.push(format!("私聊跨度：{min_date} 至 {max_date}（共 {total} 条可见消息）"));
             }
-        }
         let mut months = tx.prepare_cached(
             "SELECT substr(m.local_date,1,7) AS ym, count(*)
              FROM chat_messages m
@@ -308,14 +307,13 @@ impl MemorySearch {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })
             .optional()?;
-        if let Some((name, total, Some(min_date), Some(max_date))) = summary {
-            if total > 0 {
+        if let Some((name, total, Some(min_date), Some(max_date))) = summary
+            && total > 0 {
                 out.push(format!(
                     "{} 跨度：{min_date} 至 {max_date}（共 {total} 条可见消息）",
                     group_citation(&name)
                 ));
             }
-        }
         let mut lore = tx.prepare_cached(
             "SELECT content FROM group_lore WHERE group_id=?1
              ORDER BY updated_at_ms DESC LIMIT 6",

@@ -14,14 +14,13 @@ pub(super) fn anthropic_payload(model: &str, system: &str, mut turns: Vec<Value>
             turn["content"] = json!([{"type":"text","text":text}]);
         }
     }
-    if let Some(history_tail) = turns.len().checked_sub(2).map(|index| &mut turns[index]) {
-        if let Some(tail_block) = history_tail["content"]
+    if let Some(history_tail) = turns.len().checked_sub(2).map(|index| &mut turns[index])
+        && let Some(tail_block) = history_tail["content"]
             .as_array_mut()
             .and_then(|blocks| blocks.last_mut())
         {
             tail_block["cache_control"] = json!({"type":"ephemeral"});
         }
-    }
     let mut payload = json!({"model":model,"max_tokens":limit,"messages":turns});
     if !system.is_empty() {
         payload["system"] = json!([{"type":"text","text":system,"cache_control":{"type":"ephemeral"}}]);
@@ -475,12 +474,11 @@ where
         };
         let mut s = serializer.serialize_map(Some(map.len()))?;
         for (k, v) in map {
-            if k == self.target_key {
-                if let Some(patched) = (self.replacement)(v) {
+            if k == self.target_key
+                && let Some(patched) = (self.replacement)(v) {
                     s.serialize_entry(k, &patched)?;
                     continue;
                 }
-            }
             s.serialize_entry(k, v)?;
         }
         s.end()
@@ -588,8 +586,8 @@ fn append_tail_notes(
     local_time: Option<&str>,
     context: Option<&str>,
 ) {
-    if turns.last().is_some_and(|turn| turn.role == "user") {
-        if let Some(message) = encoded.last_mut() {
+    if turns.last().is_some_and(|turn| turn.role == "user")
+        && let Some(message) = encoded.last_mut() {
             for note in local_time
                 .map(local_time_note)
                 .as_deref()
@@ -625,7 +623,6 @@ fn append_tail_notes(
                 }
             }
         }
-    }
 }
 
 #[cfg(test)]

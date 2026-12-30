@@ -857,8 +857,11 @@ fn parse_open_meteo(body: &str, place: &Place, url: &str) -> Option<WebSearchHit
             .map_or_else(|| "—".to_owned(), |probability| format!("{probability}%"));
         writeln!(
             snippet,
-            "{} {temp:.1}℃ 降水 {rain:.1}mm {probability}",
-            format!("{:02}-{:02} {:02}:{:02}", time.month(), time.day(), time.hour(), time.minute())
+            "{:02}-{:02} {:02}:{:02} {temp:.1}℃ 降水 {rain:.1}mm {probability}",
+            time.month(),
+            time.day(),
+            time.hour(),
+            time.minute(),
         )
         .ok()?;
     }
@@ -944,8 +947,11 @@ fn parse_wttr(
             let chance = probability.map_or_else(|| "—".to_owned(), |value| format!("{value}%"));
             writeln!(
                 snippet,
-                "{} {temp:.1}℃ 降水 {rain:.1}mm {chance}",
-                format!("{:02}-{:02} {:02}:{:02}", time.month(), time.day(), time.hour(), time.minute())
+                "{:02}-{:02} {:02}:{:02} {temp:.1}℃ 降水 {rain:.1}mm {chance}",
+                time.month(),
+                time.day(),
+                time.hour(),
+                time.minute(),
             )
             .ok()?;
             count += 1;

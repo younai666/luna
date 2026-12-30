@@ -204,7 +204,8 @@ mod pool {
         }
     }
 
-    static SHARED_POOL: LazyLock<Mutex<Option<(PathBuf, Arc<Mutex<Vec<Connection>>>)>>> =
+    type SharedReadPool = (PathBuf, Arc<Mutex<Vec<Connection>>>);
+    static SHARED_POOL: LazyLock<Mutex<Option<SharedReadPool>>> =
         LazyLock::new(|| Mutex::new(None));
 
     pub(super) struct ReadLease {
@@ -264,15 +265,14 @@ mod pool {
     pub(super) fn register_shared(path: &Path, initial: Connection) -> Arc<Mutex<Vec<Connection>>> {
         let key = normalize_path(path);
         let mut slot = SHARED_POOL.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((existing_path, existing_pool)) = slot.as_ref() {
-            if *existing_path == key {
+        if let Some((existing_path, existing_pool)) = slot.as_ref()
+            && *existing_path == key {
                 let mut idle = existing_pool.lock().unwrap_or_else(|e| e.into_inner());
                 if idle.len() < 4 {
                     idle.push(initial);
                 }
                 return Arc::clone(existing_pool);
             }
-        }
         let pool = Arc::new(Mutex::new(vec![initial]));
         *slot = Some((key, Arc::clone(&pool)));
         pool

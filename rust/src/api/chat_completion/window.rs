@@ -291,26 +291,24 @@ fn select_fields<'a>(
     }
     if trimmed {
         let lean_tail = tail_units(Some(&fields));
-        if let Ok(window) = fit(lean_tail) {
-            if window.len() > kept {
+        if let Ok(window) = fit(lean_tail)
+            && window.len() > kept {
                 *note = (!fields.is_empty()).then_some(fields);
                 *changed = true;
                 return Ok(window);
             }
-        }
     }
     // Tier 2: under extreme pressure, trim the tail of `dream_topics` one entry at
     // a time while preserving L0 core (impression, boundaries, commitments,
     // observations, recent_background, earlier_user_words) and active tool results.
     while pop_dream_topic_tail(&mut fields) {
         let lean_tail = tail_units(Some(&fields));
-        if let Ok(window) = fit(lean_tail) {
-            if window.len() > kept {
+        if let Ok(window) = fit(lean_tail)
+            && window.len() > kept {
                 *note = (!fields.is_empty()).then_some(fields);
                 *changed = true;
                 return Ok(window);
             }
-        }
     }
     original
 }
@@ -334,14 +332,13 @@ fn pop_dream_topic_tail(fields: &mut super::turn_context::ContextFields) -> bool
         }
         true
     };
-    if let Some(memory) = fields.get_mut("memory").and_then(|v| v.as_object_mut()) {
-        if pop_from(memory) {
+    if let Some(memory) = fields.get_mut("memory").and_then(|v| v.as_object_mut())
+        && pop_from(memory) {
             if memory.is_empty() {
                 fields.remove("memory");
             }
             return true;
         }
-    }
     pop_from(fields)
 }
 
@@ -397,8 +394,8 @@ fn fit_with_costs<'a>(
     };
     // Spend at most 1/12 of the fitted history on prefix stability. Do not
     // evict a quote or image which would otherwise have fit.
-    if let Some((cut, kept)) = anchor {
-        if start > 0
+    if let Some((cut, kept)) = anchor
+        && start > 0
             && used - kept <= used / 12
             && turns[start..cut]
                 .iter()
@@ -406,7 +403,6 @@ fn fit_with_costs<'a>(
         {
             start = cut;
         }
-    }
     Ok(&turns[start..])
 }
 

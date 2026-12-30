@@ -156,11 +156,10 @@ pub(crate) fn evaluate_stage1_gate(
     {
         return Stage1Decision::Skip(SkipReason::TooSoonAfterLast);
     }
-    if let Some(wake) = state.next_wake_at_ms {
-        if !has_due_commitment && now_ms < wake {
+    if let Some(wake) = state.next_wake_at_ms
+        && !has_due_commitment && now_ms < wake {
             return Stage1Decision::Skip(SkipReason::NotYetDue);
         }
-    }
     Stage1Decision::Eligible {
         priority_commitment: has_due_commitment,
     }
@@ -782,11 +781,10 @@ where
             finished_at_ms,
             offset_minutes,
             |tx| {
-                if let Some(event) = &checkin {
-                    if let Some(line) = event.delivery_line(&bubbles, checked) {
+                if let Some(event) = &checkin
+                    && let Some(line) = event.delivery_line(&bubbles, checked) {
                         event.stage_delivery(tx, line)?;
                     }
-                }
                 Ok(())
             },
         )?;

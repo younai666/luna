@@ -1046,7 +1046,7 @@ async fn last_ai_speaker_protection_and_addressed_to_bypass_cooldown_and_feed_by
     let bystander_prompt = formatter::format(
         &card,
         &group,
-        &[user.clone()],
+        std::slice::from_ref(&user),
         formatter::Current { search_user_id: Some("user_q"), addressed_card_ids: plan.addressed_card_ids.as_deref().unwrap_or(&[]), ..base_current(&bystander_slot, now) },
     );
     assert!(bystander_prompt.tail.contains(r#""user_talking_to":["群友9"]"#));
@@ -1057,7 +1057,7 @@ async fn last_ai_speaker_protection_and_addressed_to_bypass_cooldown_and_feed_by
     let addressee_prompt = formatter::format(
         &addressee_card,
         &group,
-        &[user.clone()],
+        std::slice::from_ref(&user),
         formatter::Current { search_user_id: Some("user_q"), addressed_card_ids: plan.addressed_card_ids.as_deref().unwrap_or(&[]), ..base_current(addressee_slot, now) },
     );
     assert!(!addressee_prompt.tail.contains("user_talking_to"));

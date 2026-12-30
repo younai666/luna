@@ -84,11 +84,10 @@ pub(super) fn index_message(text: &str, local_date: &str, authorized: bool) -> I
             } else if !ambiguous(statement.raw) {
                 raw.push(statement.raw);
                 anchored.push(statement.anchored.text);
-                if let Some(end) = statement.anchored.expires_on {
-                    if expiry.as_ref().is_none_or(|previous| end < *previous) {
+                if let Some(end) = statement.anchored.expires_on
+                    && expiry.as_ref().is_none_or(|previous| end < *previous) {
                         expiry = Some(end);
                     }
-                }
             }
         }
         // The user's direction can identify who played which part. Keep it as
@@ -669,7 +668,7 @@ pub(super) fn forget_background(
                     "INSERT OR IGNORE INTO forgotten_chat_sources VALUES(?1,?2)",
                     params![id, source],
                 )?;
-                clear_dm_message_raw_terms(conn, &id, &source)?;
+                clear_dm_message_raw_terms(conn, &id, source)?;
             }
         }
         removed = true;

@@ -325,8 +325,8 @@ fn authorized_graph_expand(
         });
     }
 
-    if query.allow_graph_expand && !budget_exceeded(query.deadline) {
-        if let Some((seed_id, seed_topic, seed_kind)) = seed_for_expand {
+    if query.allow_graph_expand && !budget_exceeded(query.deadline)
+        && let Some((seed_id, seed_topic, seed_kind)) = seed_for_expand {
             let kind_filter = if seed_kind == 2 { "" } else { "AND m.kind IN (0,1)" };
             let visibility = if query.use_materialized_current {
                 "m.is_current=1".to_owned()
@@ -386,7 +386,6 @@ fn authorized_graph_expand(
                 });
             }
         }
-    }
 
     Ok(out)
 }

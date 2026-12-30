@@ -383,9 +383,8 @@ pub fn load_active_group_plan(group_id: String) -> Result<Option<GroupTurnPlanDt
 pub fn load_pending_group_trigger(group_id: String) -> Result<Option<GroupMessageDto>, String> {
     read_tx(|tx| {
         let Some(active) = storage::active(tx, &group_id)? else { return Ok(None); };
-        if let Some(plan) = storage::unfinished_plan(tx, &group_id)? {
-            if plan.speakers.is_empty() && plan.reactions.is_empty() { return Ok(None); }
-        }
+        if let Some(plan) = storage::unfinished_plan(tx, &group_id)?
+            && plan.speakers.is_empty() && plan.reactions.is_empty() { return Ok(None); }
         storage::message(tx, &group_id, &active.user_id)
     })
 }

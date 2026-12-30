@@ -420,7 +420,7 @@ impl Store {
                     // Keep validation strictly aligned with portrait.rs (up to 12 refs)
                     // and maintenance::portrait_source() so expiring/superseded notes
                     // never silently wipe the entire impression on recall.
-                    debug_assert!(MAX_PORTRAIT_REFS == 12);
+                    const { assert!(MAX_PORTRAIT_REFS == 12) };
                     let superseded_old_ids: HashSet<&str> = supersessions
                         .iter()
                         .filter(|s| !s.protect_old)

@@ -137,8 +137,8 @@ async fn read_http_request(sock: &mut tokio::net::TcpStream) -> String {
             break;
         }
         buf.extend_from_slice(&chunk[..n]);
-        if expected_total.is_none() {
-            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+        if expected_total.is_none()
+            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
                 let header = String::from_utf8_lossy(&buf[..pos]);
                 let len = header
                     .lines()
@@ -151,12 +151,10 @@ async fn read_http_request(sock: &mut tokio::net::TcpStream) -> String {
                     .unwrap_or(0);
                 expected_total = Some(pos + 4 + len);
             }
-        }
-        if let Some(total) = expected_total {
-            if buf.len() >= total {
+        if let Some(total) = expected_total
+            && buf.len() >= total {
                 break;
             }
-        }
     }
     String::from_utf8_lossy(&buf).into_owned()
 }

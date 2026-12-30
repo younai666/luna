@@ -679,11 +679,10 @@ fn landing_page_excerpt(raw_html: &str, cleaned_body: &str, max_chars: usize) ->
             .or_else(|| attribute_value(tag, "property"))
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if matches!(name.as_str(), "description" | "og:description" | "twitter:description") {
-            if let Some(content) = extract_attr(tag, "content") {
+        if matches!(name.as_str(), "description" | "og:description" | "twitter:description")
+            && let Some(content) = extract_attr(tag, "content") {
                 push_unique(&mut parts, clean_snippet(&content, 280));
             }
-        }
     }
     for elem in ["h1", "h2", "h3", "p", "li"] {
         if parts.len() >= 14 {

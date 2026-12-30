@@ -191,11 +191,10 @@ pub(super) fn unwrap_bracketed_mentions(content: &str, actor: &str, group: &Grou
         }
         out.push_str(&content[cursor..left_start]);
         out.push_str(&content[item.bytes.clone()]);
-        if let Some(next) = content[right_end..].chars().next() {
-            if !next.is_whitespace() && !is_mention_trailing_punct(next) {
+        if let Some(next) = content[right_end..].chars().next()
+            && !next.is_whitespace() && !is_mention_trailing_punct(next) {
                 out.push(' ');
             }
-        }
         cursor = right_end;
     }
     if cursor == 0 {

@@ -118,8 +118,10 @@ pub(super) fn group_fallback_slots(
     let dawn = sleep.end_minute;
     let morning = window.map_or(dawn, |(_, wake)| wake.min(dawn));
     slots[0].start_minute = morning;
-    if morning > 0 {
-        let mut night = slots.last().unwrap().clone();
+    if morning > 0
+        && let Some(last) = slots.last()
+    {
+        let mut night = last.clone();
         night.start_minute = 0;
         night.end_minute = morning;
         night.activity = "夜里还醒着，忙自己的事，偶尔看看手机".into();

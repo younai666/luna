@@ -226,7 +226,7 @@ pub(in crate::memory) fn select(
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
-    candidates.sort_by(|a, b| (b.0, b.1, b.2).cmp(&(a.0, a.1, a.2)));
+    candidates.sort_by_key(|item| std::cmp::Reverse((item.0, item.1, item.2)));
     // Do not seed an unrelated mannerism just because it has cooled down.
     let take = candidates
         .iter()

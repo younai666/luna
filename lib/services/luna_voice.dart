@@ -94,12 +94,15 @@ class VoiceConfig {
       breeze ? '' : data['stt'] as String,
       {
         for (final e in styles.entries)
-          e.key: (
-            voice: breeze && e.value[0] == VoiceProvider.compatible.voice
-                ? ''
-                : e.value[0] as String,
-            speed: (e.value[1] as num).toDouble(),
-          ),
+          e.key: switch (e.value) {
+            final List<Object?> pair when pair.length >= 2 => (
+              voice: breeze && pair[0] == VoiceProvider.compatible.voice
+                  ? ''
+                  : pair[0] as String,
+              speed: (pair[1] as num).toDouble(),
+            ),
+            _ => throw const FormatException('Invalid voice style entry'),
+          },
       },
       realtime: data['realtime'] as String? ?? '',
     );

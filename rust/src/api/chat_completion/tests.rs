@@ -511,8 +511,8 @@ where
         fields,
         english,
         protocol::ToolSet::None,
-        |_, _| search_grounding::ToolDecision::Blocked("text fallback".into()),
-        |_| search_grounding::ToolDecision::Blocked("text fallback".into()),
+        |_, _| search_grounding::ToolDecision::Blocked("text fallback"),
+        |_| search_grounding::ToolDecision::Blocked("text fallback"),
         route_directive,
         local_search,
         |updated, _, _, _| {
@@ -885,8 +885,8 @@ async fn native_memory_search_allows_two_calls_for_retry_or_around_ref() {
         None,
         false,
         protocol::ToolSet::WebAndMemory,
-        |_, _| search_grounding::ToolDecision::Blocked("no web".into()),
-        |_| search_grounding::ToolDecision::Blocked("no url".into()),
+        |_, _| search_grounding::ToolDecision::Blocked("no web"),
+        |_| search_grounding::ToolDecision::Blocked("no url"),
         None::<fn(&str) -> Option<Lookup>>,
         Some(|_q: MemorySearch| {
             let call_num = mem_calls.replace(mem_calls.get() + 1);
@@ -2285,7 +2285,7 @@ fn multiline_same_minute_bubbles_insert_explicit_bubble_separator_and_scrub_echo
     let encoded_multi = protocol::prefix_for_test(
         ApiProtocol::OpenAiCompatible,
         "SYS",
-        &[multiline.clone()],
+        std::slice::from_ref(&multiline),
         "",
         2,
     );
@@ -2511,11 +2511,10 @@ async fn text_tool_call_recovery_e2e_across_protocols_avoids_tool_history_400() 
                     if line == "\r\n" || line.is_empty() {
                         break;
                     }
-                    if let Some((k, v)) = line.split_once(':') {
-                        if k.trim().eq_ignore_ascii_case("content-length") {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length") {
                             content_len = v.trim().parse().unwrap();
                         }
-                    }
                 }
                 let mut buf = vec![0u8; content_len];
                 reader.read_exact(&mut buf).await.unwrap();
@@ -2866,11 +2865,10 @@ async fn four_parallel_native_tool_calls_return_all_matching_results_across_prot
                     if line == "\r\n" || line.is_empty() {
                         break;
                     }
-                    if let Some((k, v)) = line.split_once(':') {
-                        if k.trim().eq_ignore_ascii_case("content-length") {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length") {
                             content_len = v.trim().parse().unwrap();
                         }
-                    }
                 }
                 let mut buf = vec![0u8; content_len];
                 reader.read_exact(&mut buf).await.unwrap();

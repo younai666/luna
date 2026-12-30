@@ -105,7 +105,7 @@ class LunaComposerDrafts {
           ? value['quoteId'] as String
           : null;
       final photos = <LunaPickedPhoto>[];
-      if (value['photos'] case final List rows) {
+      if (value['photos'] case final List<Object?> rows) {
         for (final row in rows) {
           if (row case {'file': final String file, 'name': final String name}
               when _ownedLeaf.hasMatch(file)) {

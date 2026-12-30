@@ -605,7 +605,9 @@ impl ChatModel<'_> {
         match self.protocol {
             ApiProtocol::OpenAiCompatible => {
                 if Rejection::disables(known, Feature::Stream, false) {
-                    payload.as_object_mut().unwrap().remove("stream");
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.remove("stream");
+                    }
                 } else if known.contains(&Rejection::Streaming) {
                     payload["stream"] = json!(false);
                 }
@@ -619,7 +621,9 @@ impl ChatModel<'_> {
                     !known.contains(&Rejection::EffortValue(value, false))
                         && !(stream && known.contains(&Rejection::EffortValue(value, true)))
                 });
-                let payload = payload.as_object_mut().unwrap();
+                let Some(payload) = payload.as_object_mut() else {
+                    return;
+                };
                 match effort {
                     Some(value)
                         if !Rejection::disables(known, Feature::ReasoningEffort, stream) =>
@@ -660,25 +664,25 @@ impl ChatModel<'_> {
                 if Rejection::disables(known, Feature::Thinking, false)
                     && payload
                         .as_object_mut()
-                        .unwrap()
-                        .remove("thinking")
+                        .and_then(|obj| obj.remove("thinking"))
                         .is_some()
                 {
                     payload["max_tokens"] = json!(ANTHROPIC_CHAT_TOKENS);
                 }
             }
             ApiProtocol::Gemini => {
-                if Rejection::disables(known, Feature::ThinkingConfig, false) {
-                    if let Some(config) = payload
+                if Rejection::disables(known, Feature::ThinkingConfig, false)
+                    && let Some(config) = payload
                         .get_mut("generationConfig")
                         .and_then(Value::as_object_mut)
                     {
                         config.remove("thinkingConfig");
-                        if config.is_empty() {
-                            payload.as_object_mut().unwrap().remove("generationConfig");
+                        if config.is_empty()
+                            && let Some(obj) = payload.as_object_mut()
+                        {
+                            obj.remove("generationConfig");
                         }
                     }
-                }
             }
         }
     }
@@ -804,19 +808,17 @@ impl ChatModel<'_> {
             let raw = String::from_utf8_lossy(&body);
             let (summary, detail) = upstream_status_message(code, &raw, self.secret, html_error);
             let reply = (code, format!("{summary}：{detail}"));
-            if matches!(code, 400 | 422 | 501) && !html_error {
-                if let Some(rejection) = capabilities::classify(self.protocol, payload, &raw) {
-                    if code == 400
+            if matches!(code, 400 | 422 | 501) && !html_error
+                && let Some(rejection) = capabilities::classify(self.protocol, payload, &raw)
+                    && (code == 400
                         || matches!(
                             rejection,
                             Rejection::Field(Feature::Tools)
                                 | Rejection::StreamingField(Feature::Tools)
-                        )
+                        ))
                     {
                         return Err(AttemptError::Rejected(reply, rejection));
                     }
-                }
-            }
             return Err(reply.into());
         }
         let root = serde_json::from_slice(&body).map_err(|_| (code, "非有效 JSON 响应".into()))?;

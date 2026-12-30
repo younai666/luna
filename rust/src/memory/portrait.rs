@@ -157,8 +157,8 @@ fn dates_supported(text: &str, evidence: &[&str]) -> bool {
     {
         if ch.is_ascii_digit() || "〇零一二三四五六七八九十两".contains(ch) {
             start.get_or_insert(i);
-        } else if !matches!(ch, '年' | '月' | '日' | '号') {
-            if let Some(begin) = start.take() {
+        } else if !matches!(ch, '年' | '月' | '日' | '号')
+            && let Some(begin) = start.take() {
                 let phrase = &text[begin..i];
                 if phrase.ends_with(['年', '月', '日', '号'])
                     && !evidence.iter().any(|source| source.contains(phrase))
@@ -166,7 +166,6 @@ fn dates_supported(text: &str, evidence: &[&str]) -> bool {
                     return false;
                 }
             }
-        }
     }
     true
 }

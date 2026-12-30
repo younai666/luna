@@ -109,9 +109,6 @@ struct DetachedJobInput {
     #[serde(default)]
     user_sent_at_ms: Option<i64>,
     #[serde(default)]
-    #[allow(dead_code)]
-    user_asked_for_gif: bool,
-    #[serde(default)]
     retained_start: u32,
     #[serde(default)]
     system_prompt_override: Option<String>,
@@ -437,12 +434,16 @@ fn prepare_images<'a>(
     let mut private_root = None;
     for image in images {
         if let Some(path) = image.file_path.take() {
-            if private_root.is_none() {
-                private_root = Some(root.join(JOBS_DIR).join(job_id).canonicalize()
-                    .map_err(|e| format!("无法读取任务图片目录：{e}"))?);
-            }
+            let root_dir = match private_root.as_ref() {
+                Some(dir) => dir,
+                None => {
+                    let dir = root.join(JOBS_DIR).join(job_id).canonicalize()
+                        .map_err(|e| format!("无法读取任务图片目录：{e}"))?;
+                    private_root.insert(dir)
+                }
+            };
             let canonical = fs::canonicalize(path).map_err(|e| format!("无法读取任务图片：{e}"))?;
-            if !canonical.starts_with(private_root.as_ref().unwrap()) || !canonical.is_file() {
+            if !canonical.starts_with(root_dir) || !canonical.is_file() {
                 return Err("任务图片不在私有任务目录内".into());
             }
             let file = fs::File::open(canonical).map_err(|e| format!("无法打开任务图片：{e}"))?;
@@ -687,12 +688,11 @@ fn structured_bubble(
 
 fn push_coalesced_bubble(turns: &mut Vec<ChatTurnInput>, is_user: bool, bubble: ChatBubbleInput) {
     let role = if is_user { "user" } else { "assistant" };
-    if let Some(prev) = turns.last_mut().filter(|t| t.role == role) {
-        if let Some(bubbles) = prev.bubbles.as_mut() {
+    if let Some(prev) = turns.last_mut().filter(|t| t.role == role)
+        && let Some(bubbles) = prev.bubbles.as_mut() {
             bubbles.push(bubble);
             return;
         }
-    }
     turns.push(ChatTurnInput {
         role: role.to_owned(),
         content: String::new(),
@@ -726,11 +726,10 @@ fn finish_detached_job(
             if updated == 1 { write_inbox_event(tx, &payload, &event_json)?; }
             Ok(updated == 1)
         });
-    if !matches!(result, Ok(true)) {
-        if let Some(path) = &payload.generated_image_path {
+    if !matches!(result, Ok(true))
+        && let Some(path) = &payload.generated_image_path {
             let _ = fs::remove_file(path);
         }
-    }
     match result {
         Ok(true) => Ok(Some(detached_result(job_id, display_name, avatar_path, payload))),
         Ok(false) => Ok(None),

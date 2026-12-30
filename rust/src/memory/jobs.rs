@@ -364,12 +364,11 @@ async fn consolidate_once(
                 let run = move || {
                     let _ = store.abort_staged_run(&run_id, "cancelled", now_ms());
                 };
-                if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+                if let Ok(handle) = tokio::runtime::Handle::try_current()
+                    && handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
                         tokio::task::block_in_place(run);
                         return;
                     }
-                }
                 run();
             }
         }

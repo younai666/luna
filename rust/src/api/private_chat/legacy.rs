@@ -445,19 +445,16 @@ fn normalize_message(
         if message.reply_group_id.is_none() {
             message.reply_group_id = message.reply_turn_id.clone();
         }
-        if message.reply_group_id.is_none() && message.sent_at_ms.is_some() {
-            if let (Some(seq), Some((Some(prior), sender, group, id))) =
+        if message.reply_group_id.is_none() && message.sent_at_ms.is_some()
+            && let (Some(seq), Some((Some(prior), sender, group, id))) =
                 (sequence(&message.id, "msg_"), previous)
-            {
-                if prior.checked_add(1) == Some(seq) {
+                && prior.checked_add(1) == Some(seq) {
                     message.reply_group_id = if *sender == PrivateChatSender::User {
                         Some(id.clone())
                     } else {
                         group.clone()
                     };
                 }
-            }
-        }
     }
     Ok(())
 }

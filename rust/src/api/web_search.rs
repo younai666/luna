@@ -565,11 +565,10 @@ impl SearchQuery {
                 SearchEngine::So360Html | SearchEngine::SogouHtml | SearchEngine::WikipediaApi
             )
         {
-            if let Some((question, name)) = keywords.rsplit_once(' ') {
-                if question.ends_with('吗') && (2..=12).contains(&name.chars().count()) {
+            if let Some((question, name)) = keywords.rsplit_once(' ')
+                && question.ends_with('吗') && (2..=12).contains(&name.chars().count()) {
                     return name.into();
                 }
-            }
             if let Some((subject, detail)) = ranking::question_parts(&keywords) {
                 return if engine == SearchEngine::WikipediaApi || detail.chars().count() < 2 {
                     subject.into()
@@ -924,15 +923,14 @@ fn store_cache_entry(
     now: Instant,
 ) {
     entries.retain(|_, v| v.is_fresh(now));
-    if !entries.contains_key(&key) && entries.len() >= CACHE_MAX_ENTRIES {
-        if let Some(oldest_key) = entries
+    if !entries.contains_key(&key) && entries.len() >= CACHE_MAX_ENTRIES
+        && let Some(oldest_key) = entries
             .iter()
             .min_by_key(|(_, v)| v.last_used)
             .map(|(k, _)| k.clone())
         {
             entries.remove(&oldest_key);
         }
-    }
     entries.insert(
         key,
         CacheEntry {
@@ -1220,16 +1218,13 @@ fn format_quick_weather_summary(city: &str, snippet: &str) -> Option<String> {
                 temps.push(temp);
             }
         }
-        if let Some(after_rain) = line.split_once("降水 ").map(|(_, rest)| rest) {
-            if let Some(rain) = after_rain
+        if let Some(after_rain) = line.split_once("降水 ").map(|(_, rest)| rest)
+            && let Some(rain) = after_rain
                 .split_once("mm")
                 .and_then(|(num, _)| num.trim().parse::<f64>().ok())
-            {
-                if rain > max_rain {
+                && rain > max_rain {
                     max_rain = rain;
                 }
-            }
-        }
         if let Some(prob) = line
             .split_whitespace()
             .next_back()

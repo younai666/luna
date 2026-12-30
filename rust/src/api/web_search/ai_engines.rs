@@ -463,11 +463,11 @@ async fn run_tavily_once(
     if !(200..=299).contains(&status) {
         return Err(FailureKind::SoftError);
     }
-    Ok(parse_tavily_json(
+    parse_tavily_json(
         &raw,
         query.platform == Some(SocialPlatform::X),
         limit,
-    )?)
+    )
 }
 
 pub(super) fn parse_tavily_json(

@@ -198,26 +198,22 @@ fn trailing_uint(s: &str) -> Option<usize> {
 
 fn find_after(text: &str, markers: &[&str], min: usize, max: usize) -> Option<usize> {
     for marker in markers {
-        if let Some(pos) = text.find(marker) {
-            if let Some(value) = leading_uint(&text[pos + marker.len()..]) {
-                if (min..=max).contains(&value) {
+        if let Some(pos) = text.find(marker)
+            && let Some(value) = leading_uint(&text[pos + marker.len()..])
+                && (min..=max).contains(&value) {
                     return Some(value);
                 }
-            }
-        }
     }
     None
 }
 
 fn find_before(text: &str, markers: &[&str], min: usize, max: usize) -> Option<usize> {
     for marker in markers {
-        if let Some(pos) = text.find(marker) {
-            if let Some(value) = trailing_uint(&text[..pos]) {
-                if (min..=max).contains(&value) {
+        if let Some(pos) = text.find(marker)
+            && let Some(value) = trailing_uint(&text[..pos])
+                && (min..=max).contains(&value) {
                     return Some(value);
                 }
-            }
-        }
     }
     None
 }

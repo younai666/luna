@@ -847,11 +847,10 @@ impl Store {
                 return revisions(tx, card, at);
             }
             let edited = edited_content.map(str::trim).filter(|s| !s.is_empty());
-            if let Some(text) = edited {
-                if text.chars().count() > MAX_NOTE {
+            if let Some(text) = edited
+                && text.chars().count() > MAX_NOTE {
                     return Err("记忆内容或重要度无效".into());
                 }
-            }
             // Promote proposal first so existing triggers discard only competing reviews.
             tx.execute(
                 "UPDATE note_context SET phase=?3 WHERE card_id=?1 AND note_id=?2",
@@ -993,10 +992,10 @@ fn clear_dm_raw_terms_for_note(conn: &Connection, card: &str, note_id: &str) -> 
              JOIN memories m USING(card_id, note_id)
              WHERE e.card_id=?1 AND e.note_id=?2 AND m.source_scope='dm'",
         )?;
-        let rows = stmt
+        
+        stmt
             .query_map(params![card, note_id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<Vec<_>, _>>()?;
-        rows
+            .collect::<Result<Vec<_>, _>>()?
     };
     for (conv, msg_id) in sources {
         super::history::clear_dm_message_raw_terms(conn, &conv, &msg_id)?;

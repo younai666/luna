@@ -228,7 +228,7 @@ impl Store {
     ) -> DbResult<(DialogueContext, T)> {
         let mut conn = self.connect(deadline)?;
         let tx = conn.transaction()?;
-        let output = self.recall_in_tx(&tx, card, conversation, start, today, query, deadline)?;
+        let output = self.recall_in_tx(&tx, (card, conversation, start, today), query, deadline)?;
         let side = extra(&tx)?;
         tx.commit()?;
         if request_tasks::cancelled(request) {
@@ -240,13 +240,11 @@ impl Store {
     fn recall_in_tx(
         &self,
         tx: &Connection,
-        card: &str,
-        conversation: Option<&str>,
-        start: u32,
-        today: &str,
+        scope: (&str, Option<&str>, u32, &str),
         query: &RecallQuery,
         deadline: Option<Instant>,
     ) -> DbResult<DialogueContext> {
+        let (card, conversation, start, today) = scope;
         let mut group_names = HashMap::<String, String>::new();
         let role: Option<(i64, i64, bool)> = tx
             .prepare_cached("SELECT cleared_at_ms,epoch,deleted FROM role_memory WHERE card_id=?1")?
@@ -468,10 +466,10 @@ impl Store {
                     break;
                 }
             }
-            if let Some(seed) = seed.filter(|_| output.observations.len() < limit) {
-                if deadline.is_none_or(|d| Instant::now() < d) {
-                    if let Some(note) = associated(tx, &scope, seed, &activity, &seen, query)? {
-                        if self.allow_association(card, epoch, &seed.topic) {
+            if let Some(seed) = seed.filter(|_| output.observations.len() < limit)
+                && deadline.is_none_or(|d| Instant::now() < d)
+                    && let Some(note) = associated(tx, &scope, seed, &activity, &seen, query)?
+                        && self.allow_association(card, epoch, &seed.topic) {
                             add_dm_memory(
                                 tx,
                                 &mut group_names,
@@ -483,9 +481,6 @@ impl Store {
                                 query.explicit.then_some((scope.card, scope.cutoff, query.before_ms)),
                             )?;
                         }
-                    }
-                }
-            }
         }
         if output.observations.len() == prior && query.recent {
             static RECENT_SQL: LazyLock<String> = LazyLock::new(|| {
@@ -860,14 +855,16 @@ fn add_dm_memory(
                 group_names.entry(group.to_owned()).or_insert(formatted).as_str()
             }
         };
-        output.last_mut().unwrap().insert_str(0, &format!("{label} "));
-    } else if let Some((card, cutoff, before_ms)) = ref_ctx {
-        if let Some(pointer) =
-            super::consolidation::note_message_ref(conn, card, &note.id, cutoff, before_ms)?
-        {
-            output.last_mut().unwrap().push_str(&format!(" [ref: {pointer}]"));
+        if let Some(last) = output.last_mut() {
+            last.insert_str(0, &format!("{label} "));
         }
-    }
+    } else if let Some((card, cutoff, before_ms)) = ref_ctx
+        && let Some(pointer) =
+            super::consolidation::note_message_ref(conn, card, &note.id, cutoff, before_ms)?
+            && let Some(last) = output.last_mut()
+        {
+            last.push_str(&format!(" [ref: {pointer}]"));
+        }
     Ok(true)
 }
 
@@ -890,7 +887,9 @@ fn add_memory(
             (_, Phase::Faded | Phase::Dormant) => "依稀记得",
             _ => return true,
         };
-        output.last_mut().unwrap().push_str(&format!("（{hint}）"));
+        if let Some(last) = output.last_mut() {
+            last.push_str(&format!("（{hint}）"));
+        }
     }
     true
 }

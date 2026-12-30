@@ -456,11 +456,10 @@ fn attach_group_photos(
                     if let Some(last) = turns.last_mut().filter(|t| t.role == "user") {
                         last.images.push(photo);
                     }
-                } else if !is_non_attachable {
-                    if let Some(bubbles) = turns[ti].bubbles.as_mut() {
+                } else if !is_non_attachable
+                    && let Some(bubbles) = turns[ti].bubbles.as_mut() {
                         bubbles[bi].images.push(photo);
                     }
-                }
                 continue;
             }
             if off_window_quote_id == Some(source_id) {
@@ -472,11 +471,10 @@ fn attach_group_photos(
         }
         // Legacy unattributed (or unmatched) photo attaches only to the last real
         // non-synthetic `user`-role bubble, never onto "接续当前群聊。" / "群聊正在进行。".
-        if let Some((ti, bi)) = last_real_user_pos {
-            if let Some(bubbles) = turns[ti].bubbles.as_mut() {
+        if let Some((ti, bi)) = last_real_user_pos
+            && let Some(bubbles) = turns[ti].bubbles.as_mut() {
                 bubbles[bi].images.push(photo);
             }
-        }
     }
 }
 
@@ -671,7 +669,9 @@ pub(super) fn format_with_proactive(
         "condition": current.condition,
         "live": state,
     });
-    status.as_object_mut().unwrap().retain(|_, value| !value.is_null());
+    if let Some(obj) = status.as_object_mut() {
+        obj.retain(|_, value| !value.is_null());
+    }
 
     let mut turn_ctx = json!({
         "intent": intent,
@@ -685,9 +685,11 @@ pub(super) fn format_with_proactive(
         "quote_targets": quote_targets,
     });
     // Only enabled options carry instructions. Keep explicit image denials below.
-    turn_ctx.as_object_mut().unwrap().retain(|_, value| {
-        !value.is_null() && value.as_bool() != Some(false) && !value.as_array().is_some_and(Vec::is_empty)
-    });
+    if let Some(obj) = turn_ctx.as_object_mut() {
+        obj.retain(|_, value| {
+            !value.is_null() && value.as_bool() != Some(false) && !value.as_array().is_some_and(Vec::is_empty)
+        });
+    }
     if current.recall_allowed {
         turn_ctx["recall_option"] =
             json!("本轮允许纯文字撤回改口一次：分三行写 原短句、[[RECALL:slip]]、改口。");
@@ -697,11 +699,10 @@ pub(super) fn format_with_proactive(
         turn_ctx["after_messages"] = json!(after_messages);
     }
     let canonical = normalize_turns(&turns);
-    if let Some(boundary) = detect_mixed_tail(&canonical) {
-        if let Ok(value) = serde_json::to_value(boundary) {
+    if let Some(boundary) = detect_mixed_tail(&canonical)
+        && let Ok(value) = serde_json::to_value(boundary) {
             turn_ctx["current_turn"] = value;
         }
-    }
     if !group.group.user_group_nickname.trim().is_empty() {
         turn_ctx["user_nickname"] = json!(group.effective_user_name);
     }

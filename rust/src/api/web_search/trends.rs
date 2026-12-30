@@ -181,8 +181,8 @@ async fn fetch_x_trends(
         return best;
     }
     // tweets24.com country pages lag by days; use strictly for worldwide with a 3h freshness gate.
-    if region.is_none() {
-        if let Ok((200, _, html)) =
+    if region.is_none()
+        && let Ok((200, _, html)) =
             fetch_fixed_get("https://tweets24.com/", &headers, deadline, MAX_SEARCH_BODY_BYTES, true).await
         {
             let backup = parse_tweets24_html(&html, limit, super::unix_now() as i64);
@@ -190,7 +190,6 @@ async fn fetch_x_trends(
                 best = backup;
             }
         }
-    }
     if best.len() >= limit || Instant::now() >= deadline {
         return best;
     }
@@ -247,13 +246,11 @@ pub(super) fn parse_trends24_html(html: &str, limit: usize) -> Vec<WebSearchHit>
 pub(super) fn parse_tweets24_html(html: &str, limit: usize, now_unix: i64) -> Vec<WebSearchHit> {
     if let Some(pos) = html.find("<time datetime=\"") {
         let tail = &html[pos + 16..];
-        if let Some((raw_dt, _)) = tail.split_once('"') {
-            if let Some(dt) = MessageTime::parse_from_rfc3339(raw_dt) {
-                if now_unix - dt.timestamp() > TWEETS24_MAX_AGE_SECS {
+        if let Some((raw_dt, _)) = tail.split_once('"')
+            && let Some(dt) = MessageTime::parse_from_rfc3339(raw_dt)
+                && now_unix - dt.timestamp() > TWEETS24_MAX_AGE_SECS {
                     return Vec::new();
                 }
-            }
-        }
     }
     let mut hits = Vec::new();
     let mut seen = HashSet::new();

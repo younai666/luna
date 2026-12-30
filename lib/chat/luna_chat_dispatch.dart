@@ -195,14 +195,14 @@ extension _LunaChatDispatch on LunaChatEngine {
       if (msg.isUser && msg.isRecalled) continue;
       final String role = msg.isUser ? 'user' : 'assistant';
       final images = <ChatImageInput>[
-        for (final image in encodedByMessageId[msg.id] ?? const [])
+        for (final image in encodedByMessageId[msg.id] ?? const <LunaEncodedPhoto>[])
           ChatImageInput(
             mimeType: image.mimeType,
             base64Data: image.base64Data,
             filePath: image.filePath,
             sourceMessageId: msg.id,
           ),
-        for (final image in encodedByMessageId[stickerKey(msg)] ?? const [])
+        for (final image in encodedByMessageId[stickerKey(msg)] ?? const <LunaEncodedPhoto>[])
           ChatImageInput(
             mimeType: image.mimeType,
             base64Data: image.base64Data,

@@ -47,9 +47,13 @@ impl Stream {
             return Err("密码至少需要 8 个字符".into());
         }
         let mut key = Zeroizing::new([0u8; 32]);
+        const PBKDF2_ROUNDS: NonZeroU32 = match NonZeroU32::new(600_000) {
+            Some(v) => v,
+            None => panic!("PBKDF2 round count must be non-zero"),
+        };
         pbkdf2::derive(
             pbkdf2::PBKDF2_HMAC_SHA256,
-            NonZeroU32::new(600_000).unwrap(),
+            PBKDF2_ROUNDS,
             salt,
             password.as_bytes(),
             &mut *key,

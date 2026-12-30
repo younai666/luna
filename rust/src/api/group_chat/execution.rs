@@ -737,11 +737,10 @@ struct DraftClaim<'a> {
 impl Drop for DraftClaim<'_> {
     fn drop(&mut self) {
         let mut drafts = self.activity.writer.lock().expect("group writer");
-        if let Entry::Occupied(entry) = drafts.entry(ReplyKey::new(&self.key.turn, &self.key.card)) {
-            if matches!(entry.get(), DraftSlot::Loading(_)) {
+        if let Entry::Occupied(entry) = drafts.entry(ReplyKey::new(&self.key.turn, &self.key.card))
+            && matches!(entry.get(), DraftSlot::Loading(_)) {
                 entry.remove();
             }
-        }
     }
 }
 
@@ -984,11 +983,10 @@ fn observe_reply(
     // The director runs before these messages exist. A reaction planned by a
     // nonspeaker on a message in this turn uses the observer budget.
     for reaction in plan.reactions.iter().filter(|reaction| !speaks(&reaction.card_id)) {
-        if let Some(message) = &reaction.message_id {
-            if storage::turn_reply(db, group, &active.id, message)?.is_some() {
+        if let Some(message) = &reaction.message_id
+            && storage::turn_reply(db, group, &active.id, message)?.is_some() {
                 return Ok(vec![]);
             }
-        }
     }
     let details = storage::details(db, group)?;
     let addressed: BTreeSet<_> = social::peer_targets(row, actor, &details).collect();
@@ -1094,7 +1092,8 @@ pub(super) fn observe_photo(store: &Store, group: &str, row: &GroupMessageDto) {
             let store = store.clone();
             let group = group.clone();
             let message_id = message_id.clone();
-            move || -> DbResult<Option<((&'static str, String), Vec<String>)>> {
+            type EncodedPhotoRecipients = ((&'static str, String), Vec<String>);
+            move || -> DbResult<Option<EncodedPhotoRecipients>> {
                 let media_dir = store
                     .data_dir()
                     .with_file_name("luna_group_media")
@@ -1144,7 +1143,7 @@ pub(super) fn observe_photo(store: &Store, group: &str, row: &GroupMessageDto) {
             else {
                 continue;
             };
-            if let Ok(Some(desc)) = provider.describe_photo(&mime, &base64).await {
+            if let Ok(Some(desc)) = provider.describe_photo(mime, &base64).await {
                 let _ = tokio::task::spawn_blocking(move || {
                     store.write_with(|db| storage::set_photo_desc(db, &group, &message_id, &desc))
                 })

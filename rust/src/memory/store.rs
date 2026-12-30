@@ -5,6 +5,7 @@
 //! - `maintenance`: incremental observer planning/commits and `portrait_source()` eligibility SQL.
 //! - `proactive`: proactive check-in context summaries and stored chat turn lookups.
 //! - `transfer`: portable memory import preview, batch tracking, undo, and export.
+//!
 //! Connection pool leases enforce `foreign_keys=ON`, `secure_delete=ON`, and bounded read deadlines.
 
 mod history;

@@ -432,11 +432,10 @@ pub(super) fn scrub_leaked_directives(
         if !out.is_empty() {
             out.push('\n');
         }
-        if !fence.inside() {
-            if let Some(slot) = quote {
+        if !fence.inside()
+            && let Some(slot) = quote {
                 clean_quotes.push((out.len(), slot));
             }
-        }
         fence.consume(trimmed_line);
         if preserve_layout {
             out.push_str(line_str);

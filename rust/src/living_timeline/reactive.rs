@@ -149,11 +149,10 @@ pub(crate) fn apply_reactive_replan(
             let mut context = previous
                 .as_ref()
                 .map_or_else(LiveContext::default, |live| live.context.clone());
-            if let Some(effect) = &context.aftereffect {
-                if effect.expires_at_ms <= now_ms {
+            if let Some(effect) = &context.aftereffect
+                && effect.expires_at_ms <= now_ms {
                     context.aftereffect = None;
                 }
-            }
 
             if let Some(cue) = cue {
                 let active_idx = find_slot_index(&plan.slots, clock.minute_of_day);

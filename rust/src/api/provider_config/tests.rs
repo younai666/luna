@@ -227,8 +227,8 @@ async fn assert_group_api_commit_order() {
                 break;
             }
         }
-        if result.status == GroupReplyStatus::Sent {
-            if let Some(reaction) = prepared.pending_reaction {
+        if result.status == GroupReplyStatus::Sent
+            && let Some(reaction) = prepared.pending_reaction {
                 result.reaction_message = apply_group_reaction(
                     group_id,
                     turn_id,
@@ -237,7 +237,6 @@ async fn assert_group_api_commit_order() {
                 )
                 .unwrap();
             }
-        }
         result
     }
     assert_eq!(run_group_reply(group.clone(), first.turn_id.clone(), later.clone())

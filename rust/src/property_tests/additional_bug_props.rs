@@ -232,11 +232,10 @@ fn prop_local_bubbles_conservation_and_fence_atomicity() {
                     return fail(format!("empty bubble emitted for {raw:?}"));
                 }
             }
-            if raw.contains("```rust") {
-                if !bubbles.iter().any(|b| b.contains("```rust") && b.contains("```")) {
+            if raw.contains("```rust")
+                && !bubbles.iter().any(|b| b.contains("```rust") && b.contains("```")) {
                     return fail(format!("fenced code block split or dropped: {bubbles:?}"));
                 }
-            }
             // Strip whitespace and trailing sentence commas/periods (clean_end trims single trailing `,`/`。`/`.`).
             let norm = |s: &str| -> String {
                 s.chars()
@@ -300,7 +299,7 @@ fn prop_learned_expressions_scope_and_activation_gate() {
                 (ExpressionScope::Group, grp_id.as_str(), grp_style.as_str(), dm_style.as_str(), seen_grp)
             };
             let picked = store
-                .read_with(|conn| Ok(store.select_expressions(conn, scope, id, "日常问候")?))
+                .read_with(|conn| store.select_expressions(conn, scope, id, "日常问候"))
                 .map_err(|e| e.to_string())?;
             if picked.iter().any(|e| e.style == foreign_style) {
                 return fail(format!("cross-scope leak! scope={scope:?}, got {picked:?}"));

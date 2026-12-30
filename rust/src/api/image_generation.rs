@@ -266,11 +266,10 @@ async fn call_openai_images(
                 true,
                 quality,
                 ref_img,
-            ).await {
-                if mime.eq_ignore_ascii_case("image/gif") {
+            ).await
+                && mime.eq_ignore_ascii_case("image/gif") {
                     return Ok((st, mime, b64));
                 }
-            }
             // Upstream didn't return native GIF; request a 2x2 sprite sheet edit so
             // Android doesn't slice a single static frame into a flickering GIF.
             let sprite_prompt = wrap_gif_sprite_prompt(clean_prompt);
@@ -340,11 +339,10 @@ async fn call_openai_images(
                 &payload,
             ).await {
                 Ok((status, root)) => {
-                    if let Ok((st, mime, b64)) = extract_openai_image_result(&gen_url, status, root).await {
-                        if mime.eq_ignore_ascii_case("image/gif") {
+                    if let Ok((st, mime, b64)) = extract_openai_image_result(&gen_url, status, root).await
+                        && mime.eq_ignore_ascii_case("image/gif") {
                             return Ok((st, mime, b64));
                         }
-                    }
                     // Upstream succeeded but returned static non-GIF; break to sprite fallback.
                     break;
                 }
@@ -515,12 +513,11 @@ async fn extract_openai_image_result(
         .and_then(Value::as_object_mut)
         .ok_or_else(|| (status, "生图响应缺少 data 字段".to_string()))?;
 
-    if let Some(Value::String(b64)) = first.remove("b64_json") {
-        if let Some(b64) = trim_image_base64(b64) {
+    if let Some(Value::String(b64)) = first.remove("b64_json")
+        && let Some(b64) = trim_image_base64(b64) {
             let mime = sniff_mime_from_b64_prefix(&b64);
             return Ok((status, mime, b64));
         }
-    }
     if let Some(url) = first.get("url").and_then(Value::as_str) {
         let (mime, b64) = download_image_as_base64(endpoint, url).await.map_err(|e| (status, e))?;
         return Ok((status, mime, b64));
@@ -576,8 +573,8 @@ async fn call_gemini_image(
                     else {
                         continue;
                     };
-                    if let Some(Value::String(data)) = inline.remove("data") {
-                        if let Some(data) = trim_image_base64(data) {
+                    if let Some(Value::String(data)) = inline.remove("data")
+                        && let Some(data) = trim_image_base64(data) {
                             let mime = inline
                                 .get("mimeType")
                                 .or_else(|| inline.get("mime_type"))
@@ -586,7 +583,6 @@ async fn call_gemini_image(
                                 .to_string();
                             return Ok((status, mime, data));
                         }
-                    }
                 }
                 return Err((status, "Gemini 未返回图片数据".to_string()));
             }
@@ -672,24 +668,22 @@ async fn extract_chat_image_result(
             {
                 return Ok((status, mime, b64));
             }
-            if let Some(text) = part.get("text").and_then(Value::as_str) {
-                if let Some(found) = extract_image_from_text_payload(endpoint, text).await
+            if let Some(text) = part.get("text").and_then(Value::as_str)
+                && let Some(found) = extract_image_from_text_payload(endpoint, text).await
                     .map_err(|e| (status, e))?
                 {
                     return Ok((status, found.0, found.1));
                 }
-            }
         }
     }
 
     // 3. String `message.content` containing data URI or markdown image URL.
-    if let Some(text) = msg.get("content").and_then(Value::as_str) {
-        if let Some(found) =
+    if let Some(text) = msg.get("content").and_then(Value::as_str)
+        && let Some(found) =
             extract_image_from_text_payload(endpoint, text).await.map_err(|e| (status, e))?
         {
             return Ok((status, found.0, found.1));
         }
-    }
 
     Err((status, "未能从 Chat 生图响应中提取图片".to_string()))
 }

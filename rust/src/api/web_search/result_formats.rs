@@ -423,9 +423,9 @@ pub(in crate::api) fn decode_xml_entities(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
-        if bytes[i] == b'&' {
-            if let Some(semi_rel) = bytes[i..].iter().take(11).position(|&byte| byte == b';') {
-                if semi_rel <= 10 {
+        if bytes[i] == b'&'
+            && let Some(semi_rel) = bytes[i..].iter().take(11).position(|&byte| byte == b';')
+                && semi_rel <= 10 {
                     let entity = &input[i + 1..i + semi_rel];
                     let decoded = match entity {
                         "amp" => Some('&'),
@@ -450,8 +450,6 @@ pub(in crate::api) fn decode_xml_entities(input: &str) -> String {
                         continue;
                     }
                 }
-            }
-        }
         if let Some(ch) = input[i..].chars().next() {
             out.push(ch);
             i += ch.len_utf8();

@@ -505,12 +505,11 @@ fn normalize_legacy_turn<'a>(turn: &'a ChatTurnInput, wire_role: &'static str) -
         }
         // Preserve any valid quote whose offset fell strictly inside a timed bubble.
         for (qi, q) in valid_quotes.iter().enumerate() {
-            if !used_quotes[qi] {
-                if let Some(last) = bubbles.last_mut().filter(|b| b.reply_quote.is_none()) {
+            if !used_quotes[qi]
+                && let Some(last) = bubbles.last_mut().filter(|b| b.reply_quote.is_none()) {
                     last.reply_quote = Some(legacy_quote(q));
                     used_quotes[qi] = true;
                 }
-            }
         }
     } else if !targets.is_empty() {
         let mut cursor = 0usize;
@@ -1277,8 +1276,8 @@ pub(crate) fn dm_bubble_prefix_note(
     if let Some(gap) = gap.filter(|g| g.is_break(CHAT_SEPARATOR_GAP)) {
         return Some(history_time_note(gap.current));
     }
-    if needs_boundary && prev_bubble.is_some_and(|p| p.images.is_empty()) {
-        if let Some(prev) = prev_bubble {
+    if needs_boundary && prev_bubble.is_some_and(|p| p.images.is_empty())
+        && let Some(prev) = prev_bubble {
             let prev_non_empty = !prev.pure_text.trim().is_empty()
                 || prev.sticker_caption.is_some()
                 || prev.has_snapshot
@@ -1291,7 +1290,6 @@ pub(crate) fn dm_bubble_prefix_note(
                 return Some(BUBBLE_SEPARATOR.to_owned());
             }
         }
-    }
     None
 }
 

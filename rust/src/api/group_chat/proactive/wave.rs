@@ -739,8 +739,8 @@ async fn draft(
             );
             let (quote_cleaned, inline_quote) =
                 formatter::strip_inline_quote_prefix(&own_cleaned);
-            if piece.reply_to.is_none() {
-                if let Some((who, excerpt)) = inline_quote {
+            if piece.reply_to.is_none()
+                && let Some((who, excerpt)) = inline_quote {
                     piece.reply_to = formatter::resolve_inline_quote_target(
                         &who,
                         &excerpt,
@@ -749,7 +749,6 @@ async fn draft(
                         group,
                     );
                 }
-            }
             let mut text = social::unwrap_bracketed_mentions(&quote_cleaned, &card.id, group);
             if !scene.mention_user {
                 strip_user_pings(&mut text, &card.id, group);
@@ -844,11 +843,10 @@ fn commit(
                 row.sent_at_ms = at;
                 row.local_date = local_date.clone();
                 row.local_offset_minutes = offset;
-                if let Some(target) = row.reply_to_message_id.as_ref() {
-                    if storage::message(db, group, target)?.is_none() {
+                if let Some(target) = row.reply_to_message_id.as_ref()
+                    && storage::message(db, group, target)?.is_none() {
                         row.reply_to_message_id = None;
                     }
-                }
                 row.mention_tags = row
                     .mention_tags
                     .take()

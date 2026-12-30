@@ -1548,7 +1548,7 @@ fn proactive_stage2_prompt_uses_relationship_start_and_unified_pronouns() {
         recent_turns: vec![StoredChatTurn {
             is_user: true,
             content: "刚到家".into(),
-            sent_at_ms: now - 3600_000,
+            sent_at_ms: now - 3_600_000,
         }],
         ..Default::default()
     };
@@ -1557,7 +1557,7 @@ fn proactive_stage2_prompt_uses_relationship_start_and_unified_pronouns() {
         &card,
         &ctx,
         &state,
-        &[(false, "早点歇着".into(), now - 3500_000)],
+        &[(false, "早点歇着".into(), now - 3_500_000)],
         &plan,
         &live,
         now,

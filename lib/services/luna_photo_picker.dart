@@ -243,7 +243,7 @@ class LunaPhotoPicker {
         'encodePhotoSlicesForVision',
         {'path': photo.path, 'count': count, 'jobId': ?detachedJobId},
       );
-      return [for (final value in raw ?? const []) ?_readEncodedPhoto(value)];
+      return [for (final value in raw ?? const <Map<Object?, Object?>>[]) ?_readEncodedPhoto(value)];
     } on PlatformException {
       return const [];
     } on MissingPluginException {

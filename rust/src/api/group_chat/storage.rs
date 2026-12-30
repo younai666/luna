@@ -605,14 +605,13 @@ pub(super) fn advance_history_cut(db: &Connection, group: &str) -> DbResult<()> 
     let messages: Vec<GroupMessageDto> = stmt
         .query_map(params![group, start], decode_message)?
         .collect::<Result<_, _>>()?;
-    if let Some(cut) = super::formatter::hysteresis_cut_position(&messages) {
-        if cut > start {
+    if let Some(cut) = super::formatter::hysteresis_cut_position(&messages)
+        && cut > start {
             db.prepare_cached(
                 "UPDATE chat_groups SET history_cut_position=max(history_cut_position,?2) WHERE group_id=?1",
             )?
             .execute(params![group, cut])?;
         }
-    }
     Ok(())
 }
 

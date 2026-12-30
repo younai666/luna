@@ -378,8 +378,8 @@ fn dns_cache_put(host: String, vpn_active: bool, mode: DnsMode, addrs: &[SocketA
     let mut cache = DNS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if cache.0.len() >= DNS_CACHE_MAX_ENTRIES {
         cache.0.retain(|_, (expires_at, _)| *expires_at > now);
-        if cache.0.len() >= DNS_CACHE_MAX_ENTRIES {
-            if let Some(oldest) = cache
+        if cache.0.len() >= DNS_CACHE_MAX_ENTRIES
+            && let Some(oldest) = cache
                 .0
                 .iter()
                 .min_by_key(|(_, (expires_at, _))| *expires_at)
@@ -387,7 +387,6 @@ fn dns_cache_put(host: String, vpn_active: bool, mode: DnsMode, addrs: &[SocketA
             {
                 cache.0.remove(&oldest);
             }
-        }
     }
     cache.0.insert((host, vpn_active, mode), (now + DNS_CACHE_TTL, addrs.to_vec()));
 }

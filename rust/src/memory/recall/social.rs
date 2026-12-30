@@ -139,22 +139,19 @@ pub(in crate::memory) fn search_moments(
     };
     let mut hits = Vec::new();
     for (id, body, own, created_ms) in rows {
-        if let Some(only_user) = author_only_user {
-            if only_user == own {
+        if let Some(only_user) = author_only_user
+            && only_user == own {
                 continue;
             }
-        }
         let date = crate::memory::calendar::utc_day(created_ms).unwrap_or_default();
-        if let Some(f) = from {
-            if date.as_str() < f {
+        if let Some(f) = from
+            && date.as_str() < f {
                 continue;
             }
-        }
-        if let Some(u) = until {
-            if date.as_str() > u {
+        if let Some(u) = until
+            && date.as_str() > u {
                 continue;
             }
-        }
         let relevance = if !has_query {
             0.5
         } else {
