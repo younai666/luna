@@ -1,0 +1,14 @@
+id: dart-no-raw-icon
+language: dart
+severity: error
+message: Use LunaGlyph instead of raw Icon()/Icons.*/CupertinoIcons.*.
+files:
+  - lib/**/*.dart
+ignores:
+  - lib/src/rust/**
+  - lib/widgets/luna_icons.dart
+rule:
+  any:
+    - pattern: Icon($$$)
+    - pattern: Icons.$NAME
+    - pattern: CupertinoIcons.$NAME

@@ -1,0 +1,12 @@
+id: dart-no-async-setstate
+language: dart
+severity: error
+message: Do not pass an async callback to setState(); await first, then call setState synchronously.
+files:
+  - lib/**/*.dart
+ignores:
+  - lib/src/rust/**
+rule:
+  any:
+    - pattern: setState(() async { $$$ })
+    - pattern: setState(() => await $EXPR)

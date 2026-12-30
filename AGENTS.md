@@ -1,11 +1,32 @@
-# Working on Luna
+# Luna Agent Guide
 
-Luna is an Android AI character chat app. Flutter owns the UI and interaction, Rust owns storage, recall and model protocols, and Kotlin integrates Android services. Messages and memories live on the device.
+Luna is an Android AI character chat app (Flutter UI, Rust storage/recall/model protocols, Kotlin Android services).
 
-Start with [the handoff](docs/HANDOFF.md) for current work, constraints and remaining checks. Use [the architecture map](docs/ARCHITECTURE.md) to locate owners and focused tests. Consult [development history](docs/DEV_SUMMARY.md) only for relevant decisions or evidence.
-For fast code navigation, run `python tool/locate.py <topic>` (or `python tool/locate.py` for the 14-domain overview) and read `docs/ARCHITECTURE.md` before scanning. Skip `rust/src/frb_generated.rs`, `lib/src/rust/`, and `docs/DEV_SUMMARY.md` unless inspecting generated bindings or historical decisions.
+## Exact Commands (from `luna-app/` after `. ..\playground\scripts\luna-dev.ps1`)
 
-- Check Git status and read the actual implementation and tests before changing anything. Preserve other work. Address the root cause with a focused diff. Avoid speculative abstractions, silent fallbacks and unrelated cleanup.
-- Follow [contribution guidance](CONTRIBUTING.md) and the handoff's data and UI contracts. Keep private and group data separate. Use synthetic fixtures. Never log credentials, use a paid provider or record audio without explicit authorization.
-- Run the smallest test or build that exercises the change. For bridge changes regenerate both sides and compare with `./tool/check.ps1 -Bridge`. Keep tests meaningful and name anything left unverified.
-- When wrapping up, review the actual diff and leave a concise handoff if behavior, remaining work or evidence changed. Keep machine-specific notes outside this repository. Avoid copying live Git status or duplicating historical logs.
+- **Locate domain/symbols first:** `python tool/locate.py <keyword>` (`--json`, `--refs <symbol>`, `--domain <1-14>`)
+- **Fast safety/links check:** `python -B tool/check_sources.py --report-hotspots`
+- **Full gate (parallel):** `.\tool\check.ps1 -Bridge` (`-Json`, `-Clippy`, `-Deny`, `-Shear` optional)
+- **Structural rules:** `sg scan`
+- **Benchmarks:** `.\tool\benchmark.ps1 -Rows 20000`
+- **Debug APK (single ABI):** `flutter build apk --debug --target-platform android-arm64 --no-pub`
+
+## Boundaries
+
+- **Always:** Check Git status and read owning code/tests before editing; keep private & group data isolated; use synthetic fixtures; run the smallest covering test (plus `-Bridge` on FRB changes); leave concise handoff updates when behavior or open gaps shift.
+- **Ask First:** DB schema migrations (`memory.sqlite3` v27 / `private_chat.sqlite3` v1), FRB signature/DTO changes, new runtime dependencies, pushing/tagging/publishing releases, deleting historical archives.
+- **Never:** Change `panic = "unwind"` in `rust/Cargo.toml` (FRB relies on `catch_unwind`), hand-edit generated bindings (`rust/src/frb_generated.rs`, `lib/src/rust/`), commit secrets/private data, call paid LLM APIs, record audio, or touch `Pixel_9_Android_15`.
+
+## Layout & Skip Zone
+
+- `lib/` — Flutter UI, chat engine, state bridges (see [lib/AGENTS.md](lib/AGENTS.md))
+- `rust/src/` — SQLite v27, recall, protocols, JNI (see [rust/AGENTS.md](rust/AGENTS.md))
+- `android/` — Kotlin services, media/EXIF, R8, Gradle (see [android/AGENTS.md](android/AGENTS.md))
+- `tool/` — gates, bridge check, locator, benchmarks, release verifier
+- **Skip by default:** `rust/src/frb_generated.rs`, `lib/src/rust/`, `lib/widgets/luna_icons.dart`, `docs/DEV_SUMMARY.md` (history only).
+
+## Deep References (Load On Demand)
+
+- Current contracts, redlines & gaps: [docs/HANDOFF.md](docs/HANDOFF.md)
+- 14-domain routing & FRB boundaries: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- Contribution & perf baselines: [CONTRIBUTING.md](CONTRIBUTING.md), [docs/PERFORMANCE.md](docs/PERFORMANCE.md)

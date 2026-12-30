@@ -1,0 +1,12 @@
+id: rust-no-chrono
+language: rust
+severity: error
+message: Use jiff instead of deprecated chrono (RUSTSEC-2026-0543).
+files:
+  - rust/src/**/*.rs
+ignores:
+  - rust/src/frb_generated.rs
+rule:
+  any:
+    - pattern: use chrono::$$$
+    - pattern: chrono::$ITEM

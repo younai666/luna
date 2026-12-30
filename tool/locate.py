@@ -1,5 +1,7 @@
 """Fast read-only domain and symbol locator backed by docs/ARCHITECTURE.md."""
 
+import argparse
+import json
 from pathlib import Path
 import re
 import sys
@@ -11,9 +13,18 @@ SKIP_PREFIXES = ('lib/src/rust/',)
 SCAN_ROOTS = ('rust/src', 'lib', 'android/app/src')
 PATH_PREFIXES = ('lib/', 'rust/', 'android/', 'tool/', 'docs/', 'test/')
 DECL_BY_SUFFIX = {
-    '.rs': re.compile(r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:const\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]+"\s+)?(?:fn|struct|enum|trait|type)\s+([A-Za-z_][A-Za-z0-9_]*)'),
-    '.dart': re.compile(r'^\s*(?:abstract\s+|sealed\s+|base\s+|final\s+|interface\s+|mixin\s+)*(?:class|enum|mixin|extension(?:\s+type)?|typedef)\s+([A-Za-z_][A-Za-z0-9_]*)'),
-    '.kt': re.compile(r'^\s*(?:(?:public|private|internal|protected|override|suspend|open|abstract|data|sealed|inline)\s+)*(?:fun|class|interface|object)\s+([A-Za-z_][A-Za-z0-9_]*)'),
+    '.rs': re.compile(
+        r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:const\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]+"\s+)?'
+        r'(?:fn|struct|enum|trait|type|mod|impl(?:<[^>]*>)?)\s+([A-Za-z_][A-Za-z0-9_]*)'
+    ),
+    '.dart': re.compile(
+        r'^\s*(?:abstract\s+|sealed\s+|base\s+|final\s+|interface\s+|mixin\s+)*'
+        r'(?:class|enum|mixin|extension(?:\s+type)?|typedef)\s+([A-Za-z_][A-Za-z0-9_]*)'
+    ),
+    '.kt': re.compile(
+        r'^\s*(?:(?:public|private|internal|protected|override|suspend|open|abstract|data|sealed|inline)\s+)*'
+        r'(?:fun|class|interface|object)\s+([A-Za-z_][A-Za-z0-9_]*)'
+    ),
 }
 PATH_TOKEN = re.compile(r'(?:lib|rust|android|tool|docs|test)/[A-Za-z0-9_./-]+')
 
@@ -62,7 +73,7 @@ def expand_files(paths: list[str]) -> list[Path]:
     return files
 
 
-def search_symbols(query: str, files: list[Path]) -> list[tuple[int, str, int, str]]:
+def search_symbols(query: str, files: list[Path], limit: int = 12) -> list[dict[str, object]]:
     needle, hits = query.lower(), []
     for p in files:
         pat, rel = DECL_BY_SUFFIX[p.suffix], p.relative_to(ROOT).as_posix()
@@ -75,42 +86,129 @@ def search_symbols(query: str, files: list[Path]) -> list[tuple[int, str, int, s
             if not m or needle not in m.group(1).lower():
                 continue
             low = m.group(1).lower()
-            hits.append((0 if low == needle else (1 if low.startswith(needle) else 2), rel, lineno, line.strip()[:100]))
+            rank = 0 if low == needle else (1 if low.startswith(needle) else 2)
+            hits.append((rank, rel, lineno, line.strip()[:100], m.group(1)))
     hits.sort(key=lambda h: (h[0], h[1], h[2]))
-    return hits[:12]
+    return [{'file': h[1], 'line': h[2], 'symbol': h[4], 'snippet': h[3]} for h in hits[:limit]]
+
+
+def search_refs(symbol: str, files: list[Path], limit: int = 25) -> list[dict[str, object]]:
+    pat = re.compile(rf'\b{re.escape(symbol)}\b')
+    refs: list[dict[str, object]] = []
+    for p in files:
+        rel = p.relative_to(ROOT).as_posix()
+        try:
+            lines = p.read_text(encoding='utf-8', errors='ignore').splitlines()
+        except OSError:
+            continue
+        for lineno, line in enumerate(lines, 1):
+            if pat.search(line):
+                refs.append({'file': rel, 'line': lineno, 'snippet': line.strip()[:120]})
+                if len(refs) >= limit:
+                    return refs
+    return refs
 
 
 def main() -> None:
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-    rows, query = parse_domains(), ' '.join(sys.argv[1:]).strip()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('query', nargs='*', help='Keyword(s) to match domain or symbols')
+    parser.add_argument('--json', action='store_true', help='Emit machine-readable JSON')
+    parser.add_argument('--domain', type=int, help='Show a specific domain by 1-based index')
+    parser.add_argument('--refs', metavar='SYMBOL', help='Find references to an exact identifier')
+    parser.add_argument('--limit', type=int, default=12, help='Max symbol/ref hits')
+    args = parser.parse_args()
+
+    rows = parse_domains()
+
+    if args.refs:
+        refs = search_refs(args.refs, expand_files([]), limit=max(args.limit, 25))
+        if args.json:
+            print(json.dumps({'refs_for': args.refs, 'refs': refs}, ensure_ascii=False, indent=2))
+            return
+        print(f'References for `{args.refs}` (top {len(refs)}):')
+        for r in refs:
+            print(f"  {r['file']}:{r['line']}: {r['snippet']}")
+        return
+
+    if args.domain is not None:
+        if not 1 <= args.domain <= len(rows):
+            raise SystemExit(f'Domain index out of range (1..{len(rows)}).')
+        r = rows[args.domain - 1]
+        if args.json:
+            print(json.dumps({'index': args.domain, **r, 'resolved_files': row_paths(r.get('primary files') or r.get('files') or '')}, ensure_ascii=False, indent=2))
+            return
+        print(f"{args.domain}. {r.get('domain') or r.get('change') or ''}")
+        print(f"  files: {r.get('primary files') or r.get('files') or ''}")
+        print(f"  syms:  {r.get('key symbols') or ''}")
+        print(f"  test:  {r.get('minimal check') or r.get('first regression') or ''} | bridge={r.get('bridge') or 'check'}")
+        return
+
+    query = ' '.join(args.query).strip()
     if not query:
+        if args.json:
+            out = [
+                {
+                    'index': idx,
+                    'domain': r.get('domain') or r.get('change') or '',
+                    'files': row_paths(r.get('primary files') or r.get('files') or ''),
+                    'test': r.get('minimal check') or r.get('first regression') or '',
+                    'bridge': r.get('bridge') or '',
+                }
+                for idx, r in enumerate(rows[:20], 1)
+            ]
+            print(json.dumps({'domains': out}, ensure_ascii=False, indent=2))
+            return
         print('Luna domain routing map (docs/ARCHITECTURE.md):')
         for idx, r in enumerate(rows[:20], 1):
             domain = r.get('domain') or r.get('change') or ''
             files = ', '.join(row_paths(r.get('primary files') or r.get('files') or '')[:3])
             bridge = f" | bridge={r['bridge']}" if r.get('bridge') else ''
             print(f"{idx:2d}. {domain} -> {files or r.get('minimal check') or r.get('first regression') or ''}{bridge}")
-        return print('Usage: python tool/locate.py <keyword>')
+        print('Usage: python tool/locate.py <keyword> [--json] [--domain N] [--refs SYMBOL]')
+        return
+
     tokens = [t for t in query.lower().split() if t]
     matched = [r for r in rows if all(t in ' '.join(r.values()).lower() for t in tokens)]
     domain_files: list[str] = []
+    for r in matched[:5]:
+        files_col = r.get('primary files') or r.get('files') or ''
+        domain_files.extend(p for p in row_paths(files_col) if p not in domain_files)
+    symbols = search_symbols(query, expand_files(domain_files), limit=args.limit) or (
+        search_symbols(query, expand_files([]), limit=args.limit) if domain_files else []
+    )
+
+    if args.json:
+        print(json.dumps({
+            'query': query,
+            'domains': [
+                {
+                    'domain': r.get('domain') or r.get('change') or '',
+                    'files': row_paths(r.get('primary files') or r.get('files') or ''),
+                    'test': r.get('minimal check') or r.get('first regression') or '',
+                    'bridge': r.get('bridge') or '',
+                }
+                for r in matched[:5]
+            ],
+            'symbols': symbols,
+        }, ensure_ascii=False, indent=2))
+        return
+
     if matched:
         print(f'Matched domains ({len(matched)}):')
         for r in matched[:5]:
             files_col = r.get('primary files') or r.get('files') or ''
-            domain_files.extend(p for p in row_paths(files_col) if p not in domain_files)
             print(f"- {r.get('domain') or r.get('change') or ''}")
             if files_col:
                 print(f'  files: {files_col}')
             check = r.get('minimal check') or r.get('first regression') or ''
             if check:
                 print(f"  test:  {check} | -Bridge: {r.get('bridge') or 'check'}")
-    hits = search_symbols(query, expand_files(domain_files)) or (search_symbols(query, expand_files([])) if domain_files else [])
-    print(f'Symbols (top {len(hits)}):')
-    for _, rel, lineno, snippet in hits:
-        print(f'  {rel}:{lineno}: {snippet}')
-    if not matched and not hits:
+    print(f'Symbols (top {len(symbols)}):')
+    for h in symbols:
+        print(f"  {h['file']}:{h['line']}: {h['snippet']}")
+    if not matched and not symbols:
         print('No matching domain or symbol. Run `python tool/locate.py` for the overview.')
 
 

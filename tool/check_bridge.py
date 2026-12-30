@@ -19,7 +19,8 @@ COPY_PATHS = (
 )
 HASH_PATHS = (
     'rust/src', 'lib/src/rust', 'rust/Cargo.toml', 'rust/Cargo.lock',
-    'rust/build.rs', 'rust-toolchain.toml', 'flutter_rust_bridge.yaml',
+    'rust/build.rs', 'rust/cargokit.yaml', 'rust/rustfmt.toml',
+    'rust-toolchain.toml', 'flutter_rust_bridge.yaml',
     'pubspec.yaml', 'pubspec.lock', '.cargo/config.toml',
     'analysis_options.yaml',
 )
