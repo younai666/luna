@@ -65,6 +65,7 @@ fn note_id_by_substr(store: &Store, needle: &str) -> String {
         .unwrap()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn insert_raw_note(
     store: &Store,
     note_id: &str,

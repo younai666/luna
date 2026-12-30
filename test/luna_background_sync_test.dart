@@ -980,9 +980,9 @@ void main() {
         await pumpUntilIo(tester, () => submitted.length == 2);
         expect(canceled, [submitted.first['job_id']]);
         expect(
-          (submitted.last['messages'] as List).map(
-            (turn) => (turn['bubbles'] as List)
-                .map((b) => b['text'])
+          (submitted.last['messages'] as List<dynamic>).map(
+            (turn) => ((turn as Map<String, dynamic>)['bubbles'] as List<dynamic>)
+                .map((b) => (b as Map<String, dynamic>)['text'])
                 .join('\n'),
           ),
           prefixLanded ? ['先说第一句', '已送达的前缀', '再补第二句'] : ['先说第一句\n再补第二句'],
@@ -1504,7 +1504,8 @@ void main() {
       );
       messenger.setMockMethodCallHandler(mediaChannel, (call) async {
         if (call.method == 'encodePhotoForVision') {
-          final path = call.arguments['path'] as String;
+          final args = Map<String, dynamic>.from(call.arguments as Map);
+          final path = args['path'] as String;
           if (path == '/orig/p1.jpg') {
             return {
               'mimeType': 'image/jpeg',
@@ -1576,9 +1577,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 2300));
       await pumpUntilIo(tester, () => submitted.isNotEmpty);
 
-      final messages = submitted.single['messages'] as List<dynamic>;
+      final messages = (submitted.single['messages'] as List<dynamic>)
+          .cast<Map<String, dynamic>>();
       expect(messages, hasLength(3));
-      expect(messages.every((t) => (t['images'] as List).isEmpty), isTrue);
+      expect(
+        messages.every((t) => (t['images'] as List<dynamic>).isEmpty),
+        isTrue,
+      );
 
       final firstBubble =
           (messages[0]['bubbles'] as List<dynamic>).single

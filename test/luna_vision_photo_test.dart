@@ -76,7 +76,8 @@ void main() {
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(channel, (call) async {
         if (call.method == 'encodePhotoForVision') {
-          final long = call.arguments['path'] == _long.path;
+          final args = Map<String, dynamic>.from(call.arguments as Map);
+          final long = args['path'] == _long.path;
           return {
             'mimeType': 'image/png',
             'base64': 'original',

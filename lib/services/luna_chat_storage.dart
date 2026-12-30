@@ -190,6 +190,7 @@ class LunaChatStorage {
         await target.delete();
       }
     } on FileSystemException {
+      // Best-effort cleanup of local media.
     }
   }
 
@@ -513,6 +514,7 @@ class LunaChatStorage {
         try {
           await temporary.delete();
         } on PathNotFoundException {
+          // Temp file already removed.
         }
         rethrow;
       }
@@ -683,6 +685,7 @@ class LunaChatStorage {
     try {
       await Directory(path).delete(recursive: true);
     } on PathNotFoundException {
+      // Directory already absent.
     }
   }
 
@@ -759,6 +762,7 @@ class LunaChatStorage {
         try {
           await file.delete();
         } on PathNotFoundException {
+          // File already removed.
         } on FileSystemException {
           LunaDiagnostics.record(LunaEvent.storageFailed);
         }
@@ -797,6 +801,7 @@ class LunaChatStorage {
           try {
             await file.delete();
           } on PathNotFoundException {
+            // File already absent.
           }
         }
       });
@@ -872,6 +877,7 @@ class LunaChatStorage {
       try {
         temporary.deleteSync();
       } on PathNotFoundException {
+        // Temp file already absent.
       } on FileSystemException {
         LunaDiagnostics.record(LunaEvent.storageFailed);
       }
@@ -975,9 +981,11 @@ class LunaChatStorage {
               await file.delete();
             }
           } on FileSystemException {
+            // Ignore transient cleanup failure.
           }
         }
       } on FileSystemException {
+        // Ignore directory listing cleanup failure.
       }
     }
 
@@ -1001,6 +1009,7 @@ class LunaChatStorage {
             await file.delete();
           }
         } on FileSystemException {
+          // Ignore best-effort stale media removal error.
         }
       }
     }

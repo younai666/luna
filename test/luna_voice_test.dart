@@ -469,12 +469,14 @@ void main() {
       final uri = voiceSocketUri(config, 'a');
       expect(uri.host, host);
       expect(uri.queryParameters['model'], p.realtime(origin).first);
-      final session = liveSession(config, 'a', '记忆')['session'];
+      final session =
+          liveSession(config, 'a', '记忆')['session'] as Map<String, Object?>;
       expect(session['instructions'], '记忆');
+      final audio = session['audio'] as Map<String, Object?>;
+      final input = audio['input'] as Map<String, Object?>;
+      final format = input['format'] as Map<String, Object?>;
       expect(
-        session['audio']['input']['format'][p == VoiceProvider.ali
-            ? 'sample_rate'
-            : 'rate'],
+        format[p == VoiceProvider.ali ? 'sample_rate' : 'rate'],
         p == VoiceProvider.ali ? 16000 : 24000,
       );
     }
@@ -1037,9 +1039,11 @@ void main() {
       var rejected = false;
       final live = _Live(rejected: () => rejected = true);
       await live.sharePhoto(frame, () async {});
-      final item = live.events.single['item'];
+      final item = live.events.single['item'] as Map<String, Object?>;
+      final content = (item['content'] as List<Object?>).single
+          as Map<String, Object?>;
       expect(
-        item['content'].single['image_url'],
+        content['image_url'],
         'data:image/jpeg;base64,YWJj',
       );
       live.handle({'type': 'conversation.item.added', 'item': item});

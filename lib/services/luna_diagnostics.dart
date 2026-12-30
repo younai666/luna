@@ -130,6 +130,7 @@ class LunaDiagnostics {
         }
       }
     } on Exception {
+      // Corrupt or unreadable diagnostics log; proceed with in-memory entries.
     } finally {
       _scheduleSave();
     }
@@ -299,6 +300,7 @@ class LunaDiagnostics {
         );
         await temporary.rename(file.path);
       } on FileSystemException {
+        // Best-effort diagnostics persistence.
       }
     });
   }

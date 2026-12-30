@@ -156,6 +156,7 @@ class LunaStickerLibrary {
         try {
           await File(path).delete();
         } on PathNotFoundException {
+          // Sticker file already absent.
         }
       }
     }

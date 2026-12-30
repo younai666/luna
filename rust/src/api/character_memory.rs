@@ -477,6 +477,7 @@ const SHARED_NOTES_FILTER_SQL: &str = "
           )
       )";
 
+#[allow(clippy::too_many_arguments)]
 fn load_group_memory_page_from(
     store: &Store,
     group_id: String,

@@ -102,6 +102,7 @@ abstract final class _LunaChatBridge {
         );
         return proactiveConfigs.value;
       } on NoSuchMethodError {
+        // Older/mocked bridge implementation without batch loader.
       }
     }
     final cards = _LunaProfileBridge.personaLibrary.value.cards;
@@ -198,7 +199,9 @@ abstract final class _LunaChatBridge {
     try {
       await rust_proactive.ackInboxEvents(eventIds: eventIds);
     } on NoSuchMethodError {
+      // Mocked bridge without inbox ack method.
     } on UnimplementedError {
+      // Mocked bridge without inbox ack implementation.
     }
   }
 

@@ -524,14 +524,16 @@ async fn cancelled_persona_writer_never_starts_provider_request() {
 
 #[test]
 fn role_prompt_options_isolate_private_relationship_by_scene() {
-    let mut card = CharacterCardDto::default();
-    card.name = "林屿".into();
-    card.description = "修旧相机的人".into();
-    card.character_setting = "你是林屿，习惯随身带胶片机。".into();
-    card.relationship_baseline = "刚认识，熟了才互开玩笑；私密约定只限二人。".into();
-    card.scene = "白天在暗房，傍晚去河堤散步。".into();
-    card.chat_style = "语气温和简短。".into();
-    card.advanced_prompt = "保持口语化。".into();
+    let mut card = CharacterCardDto {
+        name: "林屿".into(),
+        description: "修旧相机的人".into(),
+        character_setting: "你是林屿，习惯随身带胶片机。".into(),
+        relationship_baseline: "刚认识，熟了才互开玩笑；私密约定只限二人。".into(),
+        scene: "白天在暗房，傍晚去河堤散步。".into(),
+        chat_style: "语气温和简短。".into(),
+        advanced_prompt: "保持口语化。".into(),
+        ..Default::default()
+    };
 
     let dm = compose_role_system_prompt_with(
         &card,

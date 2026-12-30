@@ -3302,7 +3302,8 @@ void main() {
       final tenMib = 'A' * (10 * 1024 * 1024);
       messenger.setMockMethodCallHandler(media, (call) async {
         if (call.method == 'encodePhotoForVision') {
-          final path = call.arguments['path'] as String;
+          final args = Map<String, dynamic>.from(call.arguments as Map);
+          final path = args['path'] as String;
           encodeOrder.add(path);
           return {'mimeType': 'image/jpeg', 'base64': tenMib};
         }

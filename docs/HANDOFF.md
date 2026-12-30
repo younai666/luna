@@ -4,7 +4,7 @@ Luna is an Android AI character chat app (private/group chat, Moments, voice cal
 
 ## Release & Data
 
-- **Release:** [Beta 0.3.0](releases/v1.0.17.md) (`v1.0.17` / `1.0.17+4033`, package `com.luna.luna.beta`, shipped at `1581827`). Verify live Git state via `git status -sb -uall`, `git log -1`, and `pubspec.yaml`.
+- **Release:** [Beta 0.3.1](releases/v1.0.18.md) (`v1.0.18` / `1.0.18+4034`, package `com.luna.luna.beta`, seamless in-place upgrade from Beta 0.3.0). Verify live Git state via `git status -sb -uall`, `git log -1`, and `pubspec.yaml`.
 - **Schemas:** `memory.sqlite3` is **v27** (`v22..=v26 → v27` on restore; never open migrated DBs with an older binary). `private_chat.sqlite3` is **v1**. Export an encrypted `.luna` backup before upgrading from Beta 0.2.1. Keep DB + WAL backups before migration.
 - **Unverified / deferred:** physical ARM hardware (message sizing, glass rendering; Windows software rendering may crash on glass switch), paid live Anthropic/Gemini upstreams, and live mic voice call & `Luna:Call` WakeLock release (needs explicit audio approval).
 - **Deferred-gap closure (`feat/close-deferred-gaps` → local `main`, 2026-12-30):** closed all 6 remaining offline/isolated-AVD gaps without pushing or changing default Rust `1.101.0`:

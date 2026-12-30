@@ -120,8 +120,11 @@ class LunaModelKeyStore extends ChangeNotifier {
         return _KeySet(ids, keys, legacy);
       }
     } on FormatException {
+      // Fall through to uniform error below.
     } on TypeError {
+      // Fall through to uniform error below.
     } on RangeError {
+      // Fall through to uniform error below.
     }
     throw const FormatException('Invalid API key set.');
   }

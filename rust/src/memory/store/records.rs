@@ -356,9 +356,9 @@ const VAULT_ENTRY_SELECT: &str = "SELECT {ROW_FIELDS},
                     ON old.card_id=m.card_id AND old.note_id=c.previous_id
                    AND c.phase='review' AND old.retired=0 AND old.archived=0";
 
-fn map_vault_entry(
-    row: &Row<'_>,
-) -> rusqlite::Result<(Memory, bool, Option<String>, u32, Option<String>)> {
+type VaultEntryRow = (Memory, bool, Option<String>, u32, Option<String>);
+
+fn map_vault_entry(row: &Row<'_>) -> rusqlite::Result<VaultEntryRow> {
     Ok((
         Memory::read(row)?,
         row.get::<_, bool>("review")?,

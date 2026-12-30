@@ -410,12 +410,7 @@ async fn four_search_routes_keep_local_and_public_evidence_separate_across_proto
                     ids,
                     "{protocol:?} {current}"
                 );
-                if current == MIXED {
-                    assert_eq!(
-                        tool_names(protocol, &request.json),
-                        ["web_search", "read_url", "web_trends", "memory_search"]
-                    );
-                } else if current == LOCAL {
+                if current == MIXED || current == LOCAL {
                     assert_eq!(
                         tool_names(protocol, &request.json),
                         ["web_search", "read_url", "web_trends", "memory_search"]

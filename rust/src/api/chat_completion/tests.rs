@@ -191,10 +191,12 @@ fn memory_reads_the_original_times_of_coalesced_user_bubbles() {
 
 #[test]
 fn protocol_sections_are_static_and_turn_override_stays_in_depth0_context() {
-    let mut card = CharacterCardDto::default();
-    card.name = "白榆".into();
-    card.character_setting = "你是白榆。".into();
-    card.advanced_prompt = "用户高级兜底要求：保持第一人称。".into();
+    let card = CharacterCardDto {
+        name: "白榆".into(),
+        character_setting: "你是白榆。".into(),
+        advanced_prompt: "用户高级兜底要求：保持第一人称。".into(),
+        ..Default::default()
+    };
     for image_ready in [false, true] {
         let prefix = compose_role_system_prompt(
             &card,
@@ -269,10 +271,12 @@ fn protocol_sections_are_static_and_turn_override_stays_in_depth0_context() {
 
 #[test]
 fn dm_prompt_includes_relationship_start_and_anti_overacting_without_short_time_gap_cache_churn() {
-    let mut card = CharacterCardDto::default();
-    card.name = "林溪".into();
-    card.character_setting = "旧书店店员，说话直接。".into();
-    card.relationship_baseline = "刚认识不久，熟起来会互相推荐书。".into();
+    let card = CharacterCardDto {
+        name: "林溪".into(),
+        character_setting: "旧书店店员，说话直接。".into(),
+        relationship_baseline: "刚认识不久，熟起来会互相推荐书。".into(),
+        ..Default::default()
+    };
     let dm_system = compose_role_system_prompt_with(
         &card,
         RolePromptOptions {
@@ -2297,14 +2301,16 @@ async fn live_e2e_persona_prompt_suite() {
     let endpoint = normalize_and_validate_endpoint(ApiProtocol::OpenAiCompatible, base_url);
     assert!(endpoint.is_valid, "invalid endpoint: {}", endpoint.error_message);
 
-    let mut card = CharacterCardDto::default();
-    card.id = "e2e_persona_card".into();
-    card.name = "林小橘".into();
-    card.description = "毒舌但护短的傲娇青梅竹马".into();
-    card.character_setting = "你是林小橘，和用户一起长大的青梅竹马。嘴硬心软，平时爱损对方，但对方一熬夜或没吃饭就会立刻念叨催着去睡。说话短促自然，像真人在微信里回消息。".into();
-    card.scene = "住处与常待角落：老小区四楼带阳台的出租屋，养了只胖橘猫。\n日常节奏：白天做自由插画，晚上常窝在书桌前听歌。".into();
-    card.chat_style = "爱用简短口语、偶尔连发两三条气泡，称呼用户为「笨蛋」或「喂」。".into();
-    card.advanced_prompt = "兜底要求：如果对方半夜还没睡，一定要毫不客气地催对方赶紧去睡觉，不要客气端着，也不要像客服一样列建议清单。".into();
+    let card = CharacterCardDto {
+        id: "e2e_persona_card".into(),
+        name: "林小橘".into(),
+        description: "毒舌但护短的傲娇青梅竹马".into(),
+        character_setting: "你是林小橘，和用户一起长大的青梅竹马。嘴硬心软，平时爱损对方，但对方一熬夜或没吃饭就会立刻念叨催着去睡。说话短促自然，像真人在微信里回消息。".into(),
+        scene: "住处与常待角落：老小区四楼带阳台的出租屋，养了只胖橘猫。\n日常节奏：白天做自由插画，晚上常窝在书桌前听歌。".into(),
+        chat_style: "爱用简短口语、偶尔连发两三条气泡，称呼用户为「笨蛋」或「喂」。".into(),
+        advanced_prompt: "兜底要求：如果对方半夜还没睡，一定要毫不客气地催对方赶紧去睡觉，不要客气端着，也不要像客服一样列建议清单。".into(),
+        ..Default::default()
+    };
 
     let dm_system = compose_role_system_prompt(&card, false, &chat_protocols_block(false, true, true, true));
     eprintln!(
@@ -2512,7 +2518,7 @@ async fn text_tool_call_recovery_e2e_across_protocols_avoids_tool_history_400() 
             None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
             |note, active_tools, choice, exchanges| {
                 let encoded = note.and_then(encode_context);
-                let model = model;
+                let model = &model;
                 let turns = &turns;
                 async move {
                     model
@@ -2860,7 +2866,7 @@ async fn four_parallel_native_tool_calls_return_all_matching_results_across_prot
             None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
             |note, active_tools, choice, exchanges| {
                 let encoded = note.and_then(encode_context);
-                let model = model;
+                let model = &model;
                 let turns = &turns;
                 async move {
                     model

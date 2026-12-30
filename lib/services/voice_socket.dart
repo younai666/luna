@@ -85,6 +85,7 @@ class DeepSeekSpeech extends VoiceSocket {
     );
     try {
       subscription.pause();
+      // ignore: close_sinks - Owned by base class and closed in close().
       final socket = await open();
       if (closed) throw '通话已结束';
       subscription.resume();
@@ -343,6 +344,7 @@ class LiveConversation extends VoiceSocket {
   final _transcribed = <String>{};
   int get rate => config.provider == VoiceProvider.ali ? 16000 : 24000;
   Future<void> connect(String context) async {
+    // ignore: close_sinks - Owned by base class and closed in close().
     final socket = await open();
     socket.listen(
       (raw) {

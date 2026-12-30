@@ -55,6 +55,7 @@ fn dm_msg(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn insert_note(
     store: &Store,
     note_id: &str,

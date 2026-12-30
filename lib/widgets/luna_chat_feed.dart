@@ -592,6 +592,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         if (mounted) setState(() => _highlightedQuoteSource = null);
       });
     } on TickerCanceled {
+      // Widget disposed during jump animation.
     } finally {
       if (stillJumping()) {
         _jumpingToQuote = false;

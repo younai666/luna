@@ -1324,7 +1324,7 @@ void main() {
       await tester.tap(find.byKey(CustomizeScreen.saveButtonKey));
       await tester.pumpAndSettle();
 
-      final firstPool = jsonDecode(storedKeySet!);
+      final firstPool = jsonDecode(storedKeySet!) as Map<String, dynamic>;
       expect(firstPool['keys'], ['sk-ant-api03-testkey9988']);
       expect(firstPool['ids'], hasLength(1));
       await tester.enterText(
