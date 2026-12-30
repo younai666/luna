@@ -148,6 +148,7 @@ kotlin {
 dependencies {
     implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.work:work-runtime:2.12.0")
+    testImplementation("junit:junit:4.13.2")
 }
 
 flutter {
