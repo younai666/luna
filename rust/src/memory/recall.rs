@@ -382,7 +382,7 @@ impl Store {
             let mut stmt = tx.prepare_cached(sql)?;
             let start_len = observations.len();
             for row in stmt.query_map(
-                params![card, today, query.before_ms, max_add + represented.len()],
+                params![card, today, query.before_ms, (max_add + represented.len()) as i64],
                 Memory::read,
             )? {
                 if observations.len() - start_len >= max_add {

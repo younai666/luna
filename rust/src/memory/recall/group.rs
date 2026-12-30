@@ -143,7 +143,7 @@ pub(crate) fn group_dialogue_context(
         let rows = statement.query_map(
             named_params! {
                 ":card": card, ":group_id": group_id, ":group_scope": group_scope, ":today": today,
-                ":cutoff": cutoff, ":before": before, ":limit": pin_limit,
+                ":cutoff": cutoff, ":before": before, ":limit": pin_limit as i64,
             },
             Memory::read,
         )?;
@@ -267,7 +267,7 @@ pub(crate) fn group_dialogue_context(
         for note in statement.query_map(
             named_params! {
                 ":card": card, ":group_scope": group_scope, ":today": today,
-                ":cutoff": cutoff, ":before": before, ":limit": limit,
+                ":cutoff": cutoff, ":before": before, ":limit": limit as i64,
             },
             Memory::read,
         )? {

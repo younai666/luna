@@ -81,7 +81,7 @@ pub(crate) fn read_live(conn: &Connection, card_id: &str) -> DbResult<Option<Liv
         location: row.get(1)?,
         activity: row.get(2)?,
         mood: row.get(3)?,
-        slot_index: row.get::<_, usize>(4)?,
+        slot_index: usize::try_from(row.get::<_, i64>(4)?).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(4, row.get::<_, i64>(4).unwrap_or_default()))?,
         source: PlanSource::from_str(&row.get::<_, String>(5)?),
         updated_at_ms: row.get(6)?,
         context,
@@ -129,7 +129,7 @@ pub(super) fn write_live(conn: &Connection, live: &LiveCharacterState) -> DbResu
             live.location,
             live.activity,
             live.mood,
-            live.slot_index,
+            live.slot_index as i64,
             live.source.as_str(),
             live.updated_at_ms,
             serde_json::to_string(&live.context)?

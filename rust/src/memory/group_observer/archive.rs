@@ -79,7 +79,7 @@ impl Archive {
                     position: row.get(0)?,
                     user: row.get(1)?,
                     at: row.get(2)?,
-                    bytes: row.get(3)?,
+                    bytes: row.get::<_, i64>(3)?.max(0) as usize,
                 })
             })?
             .collect::<Result<_, _>>()?;

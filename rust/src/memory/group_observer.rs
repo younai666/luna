@@ -261,7 +261,7 @@ impl GroupPlan {
                               WHERE group_id=m.group_id AND message_id=m.reply_to_message_id) END
                  WHERE m.group_id=?1 AND m.position>?2 ORDER BY m.position LIMIT ?3",
             )?;
-            let mut rows = stmt.query(params![group, observed, MAX_ROWS + 1])?;
+            let mut rows = stmt.query(params![group, observed, (MAX_ROWS + 1) as i64])?;
             let mut transcript_bytes = 0;
             let mut sources = Vec::new();
             let mut participants = BTreeSet::new();
@@ -340,7 +340,7 @@ impl GroupPlan {
                 "SELECT lore_id,content FROM group_lore
                  WHERE group_id=?1 ORDER BY updated_at_ms DESC,lore_id LIMIT ?2",
             )?;
-            let lore = prior_lore.query_map(params![group,LORE_LIMIT], |row| Ok((row.get(0)?,row.get(1)?)))?
+            let lore = prior_lore.query_map(params![group, LORE_LIMIT as i64], |row| Ok((row.get(0)?,row.get(1)?)))?
                 .collect::<Result<_, _>>()?;
             let lore_history = if let Some(oldest_day) = sources.iter().map(|source| source.date.as_str()).min() {
                 lore_history(&tx, group, observed, oldest_day)?
@@ -675,7 +675,7 @@ impl GroupPlan {
                     "SELECT count(*)=?4 FROM group_messages WHERE group_id=?1
                      AND message_id IN (?2,?3) AND recalled=0 AND message_kind='chat'
                      AND (message_id<>?2 OR sender_card_id IS NULL)",
-                    params![self.group,source.id,fact.context,1 + usize::from(fact.context.is_some())],
+                    params![self.group,source.id,fact.context,(1 + usize::from(fact.context.is_some())) as i64],
                     |row| row.get::<_, bool>(0),
                 )?;
                 if !active_source {
@@ -710,7 +710,7 @@ impl GroupPlan {
                 "DELETE FROM group_lore WHERE group_id=?1 AND lore_id NOT IN (
                     SELECT lore_id FROM group_lore WHERE group_id=?1 ORDER BY updated_at_ms DESC,lore_id LIMIT ?2
                  )",
-                params![self.group,LORE_LIMIT],
+                params![self.group, LORE_LIMIT as i64],
             )?;
             for Relation { from, to, impression, evidence } in observed.relations {
                 let (Some(a), Some(b)) = (current_member(&from), current_member(&to)) else { continue };

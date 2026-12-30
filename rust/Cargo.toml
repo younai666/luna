@@ -8,20 +8,20 @@ resolver = "3"
 crate-type = ["cdylib"]
 
 [dependencies]
-base64 = "0.22"
+base64 = { version = "0.23", default-features = false, features = ["std"] }
 jiff = { version = "1.1", default-features = false, features = ["std", "perf-inline"] }
 flutter_rust_bridge = { version = "=2.13.0", default-features = false, features = ["anyhow", "dart-opaque", "portable-atomic", "rust-async", "thread-pool"] }
-hanconv = { version = "0.6", default-features = false }
+hanconv = { version = "0.6.1", default-features = false }
 png = "0.18"
 reqwest = { version = "0.12", default-features = false, features = ["deflate", "gzip", "json", "rustls-tls-webpki-roots", "system-proxy"] }
 ring = "0.17"
-rusqlite = { version = "0.37.0", default-features = false, features = ["bundled", "hooks", "functions"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache", "hooks", "functions"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "macros", "time"] }
 url = "2"
 zeroize = "1"
-zip = { version = "=4.6.1", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 
 [build-dependencies]
 emojis = "0.9.1"

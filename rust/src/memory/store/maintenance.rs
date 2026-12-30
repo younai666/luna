@@ -473,7 +473,7 @@ fn boundary(
         let target = u64::from(threshold) * 2 / 3;
         let (mut retained, mut boundary) = (0, None);
         while let Some(row) = rows.next()? {
-            retained += row.get::<_, u64>(2)?;
+            retained += u64::try_from(row.get::<_, i64>(2)?.max(0)).unwrap_or(0);
             if retained >= u64::from(threshold) {
                 // Never discard the most recent complete exchange, even when
                 // a single oversized turn accounts for the entire threshold.

@@ -78,8 +78,8 @@ impl DerefMut for Lease<'_> {
 
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
-        let connection = self.connection.take().expect("leased SQLite connection");
-        connection.progress_handler(0, None::<fn() -> bool>);
+        let mut connection = self.connection.take().expect("leased SQLite connection");
+        let _ = connection.progress_handler(0, None::<fn() -> bool>);
         let mut idle = self.idle.lock().expect("memory connection pool");
         if connection.is_autocommit() && idle.len() < 4 {
             idle.push(connection);
@@ -142,7 +142,7 @@ impl Store {
         fs::create_dir_all(path.parent().expect("memory database parent directory"))?;
         let mut connection = Connection::open(&path)?;
         // Never attach a caller's short recall deadline before migration completes.
-        configure(&connection, None)?;
+        configure(&mut connection, None)?;
         migration::upgrade(&mut connection)?;
         ensure_optional_indexes(&connection)?;
         Ok(Self {
@@ -195,16 +195,16 @@ impl Store {
     pub(super) fn connect(&self, deadline: Option<Instant>) -> DbResult<Lease<'_>> {
         let idle = self.idle.lock().expect("memory connection pool").pop();
         let connection = match idle {
-            Some(connection) => {
-                limit(&connection, deadline)?;
+            Some(mut connection) => {
+                limit(&mut connection, deadline)?;
                 connection
             }
             None => {
-                let connection = Connection::open_with_flags(
+                let mut connection = Connection::open_with_flags(
                     self.path.as_path(),
                     OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
                 )?;
-                configure(&connection, deadline)?;
+                configure(&mut connection, deadline)?;
                 connection
             }
         };
@@ -230,14 +230,14 @@ impl Store {
     }
 }
 
-fn limit(conn: &Connection, deadline: Option<Instant>) -> DbResult<()> {
+fn limit(conn: &mut Connection, deadline: Option<Instant>) -> DbResult<()> {
     if let Some(deadline) = deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err("记忆读取超时".into());
         }
         conn.busy_timeout(remaining.min(Duration::from_millis(10)))?;
-        conn.progress_handler(256, Some(move || Instant::now() >= deadline));
+        conn.progress_handler(256, Some(move || Instant::now() >= deadline))?;
     } else {
         conn.busy_timeout(BUSY_TIMEOUT)?;
     }
@@ -259,7 +259,7 @@ fn ensure_optional_indexes(conn: &Connection) -> DbResult<()> {
     Ok(())
 }
 
-fn configure(conn: &Connection, deadline: Option<Instant>) -> DbResult<()> {
+fn configure(conn: &mut Connection, deadline: Option<Instant>) -> DbResult<()> {
     limit(conn, deadline)?;
     conn.execute_batch(
         "PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; PRAGMA synchronous=NORMAL;

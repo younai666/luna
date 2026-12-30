@@ -182,7 +182,7 @@ $laneRustScript = {
         if (-not $res.Ok) { return [pscustomobject]@{ Ok = $false; Error = $res.Error; Stages = $stages } }
     }
     if ($RunShear) {
-        $res = Invoke-SimpleTool -Label 'cargo shear' -Exe 'cargo' -ToolArgs @('shear', '--manifest-path', 'rust/Cargo.toml')
+        $res = Invoke-SimpleTool -Label 'cargo shear' -Exe 'cargo' -ToolArgs @('shear', 'rust')
         $stages.Add([pscustomobject]@{ Name = 'cargo_shear'; Seconds = $res.Seconds; Output = $res.Output })
         if (-not $res.Ok) { return [pscustomobject]@{ Ok = $false; Error = $res.Error; Stages = $stages } }
     }

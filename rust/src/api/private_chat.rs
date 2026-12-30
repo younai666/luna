@@ -762,7 +762,7 @@ fn read_page(
     let mut rows = stmt.query(params![
         conversation_id,
         before.unwrap_or(i64::MAX),
-        limit + 1
+        limit.saturating_add(1) as i64
     ])?;
     let mut messages = Vec::with_capacity(limit);
     let mut oldest = None;

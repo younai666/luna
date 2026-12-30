@@ -146,7 +146,7 @@ fn migrates_v11_without_relocating_files_and_isolates_shas_order_and_pockets() {
                 assert!(!ready(tx)?);
                 assert_eq!(
                     tx.query_row("SELECT count(*) FROM role_sticker_pocket", [], |row| row
-                        .get::<_, usize>(
+                        .get::<_, i64>(
                         0
                     ))?,
                     0

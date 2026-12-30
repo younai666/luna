@@ -440,7 +440,7 @@ mod tests {
         write_draft(&db, None, None, false, "文字", None).unwrap();
         let count = || {
             db.query_row("SELECT count(*) FROM moment_drafts", [], |r| {
-                r.get::<_, usize>(0)
+                r.get::<_, i64>(0)
             })
             .unwrap()
         };

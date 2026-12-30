@@ -78,7 +78,7 @@ fn count_boundary_archives_even_when_the_observer_already_processed_the_rows() {
         )
     );
     store.read_with(|db| {
-        let (human, total): (bool, usize) = db.query_row(
+        let (human, total): (bool, i64) = db.query_row(
             "SELECT (SELECT sender_card_id IS NULL FROM group_messages WHERE group_id=?1 AND position=37),
                     (SELECT count(*) FROM group_messages WHERE group_id=?1)",
             [GROUP], |row| Ok((row.get(0)?, row.get(1)?)),

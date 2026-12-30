@@ -509,19 +509,19 @@ fn write_import(db: &Connection, history: Import, archive: Option<&str>) -> DbRe
                 chat.pinned,
                 chat.archived,
                 chat.unread_count,
-                index
+                index as i64
             ])?;
             message_count += rows.len();
             insert_messages(db, &chat.id, 0, POSITION_STEP, rows)?;
         }
     }
-    let actual: (usize, usize) = db.query_row(
+    let actual: (i64, i64) = db.query_row(
         "SELECT (SELECT count(*) FROM private_chat_conversations),
                 (SELECT count(*) FROM private_chat_messages)",
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    if actual != (conversation_count, message_count) {
+    if actual != (conversation_count as i64, message_count as i64) {
         return Err("迁移前后会话或消息数量不一致".into());
     }
     let mut draft = db.prepare_cached("INSERT INTO private_chat_sent_drafts VALUES (?1, ?2)")?;

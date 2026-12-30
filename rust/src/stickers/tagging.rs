@@ -509,12 +509,12 @@ fn save_steal(
         if !copy_if_missing {
             return Ok(false);
         }
-        let count: usize = tx.query_row(
+        let count: i64 = tx.query_row(
             "SELECT count(*) FROM stickers WHERE library_scope='ai'",
             [],
             |row| row.get(0),
         )?;
-        Ok(count < LIMIT)
+        Ok(count < LIMIT as i64)
     })?;
     if !has_room {
         return Ok(());

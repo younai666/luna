@@ -958,9 +958,9 @@ fn merged_burst_keeps_earlier_rounds_in_sticker_cooldown() {
                 db.query_row(
                     "SELECT count(*) FROM group_messages WHERE group_id=?1 AND turn_id=?2",
                     rusqlite::params![group, turn.id],
-                    |row| row.get::<_, usize>(0)
+                    |row| row.get::<_, i64>(0)
                 )?,
-                7
+                7i64
             );
             assert_eq!(
                 storage::sticker_context(db, group, &turn.id, false)?,
