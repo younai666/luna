@@ -74,24 +74,30 @@ class _Speech extends DeepSeekSpeech {
 }
 
 class _Live extends LiveConversation {
-  _Live({VoiceConfig? config, VoidCallback? rejected})
-    : super(
-        config ??
-            const VoiceConfig(
-              'https://api.openai.com',
-              'fixture',
-              '',
-              '',
-              {},
-              realtime: 'gpt-realtime',
-            ),
-        'card',
-        caption: (_) {},
-        save: (text, user) async => fail('unexpected transcript'),
-        onFailure: fail,
-        onOpeningRejected: () {},
-        onPhotoRejected: rejected ?? () => fail('unexpected photo rejection'),
-      );
+  _Live({
+    VoiceConfig? config,
+    VoidCallback? rejected,
+    VoidCallback? cancelled,
+    Future<void> Function(String, bool)? save,
+    super.photoTimeout = const Duration(seconds: 60),
+  }) : super(
+         config ??
+             const VoiceConfig(
+               'https://api.openai.com',
+               'fixture',
+               '',
+               '',
+               {},
+               realtime: 'gpt-realtime',
+             ),
+         'card',
+         caption: (_) {},
+         save: save ?? (text, user) async => fail('unexpected transcript'),
+         onFailure: fail,
+         onOpeningRejected: () {},
+         onPhotoRejected: rejected ?? () => fail('unexpected photo rejection'),
+         onPhotoCancelled: cancelled,
+       );
   final sent = <String>[];
   @override
   void send(Map<String, dynamic> event) {
@@ -1083,6 +1089,156 @@ void main() {
       ]);
       expect(ali.events.last['image'], frame.base64Data);
       ali.close();
+    },
+  );
+
+  test(
+    'Ali photo commit lifecycle recovers cleanly across commit, errors, mute, timeout, close, and sequencing',
+    () async {
+      const aliConfig = VoiceConfig(
+        'https://dashscope.aliyuncs.com',
+        'fixture',
+        '',
+        '',
+        {},
+        realtime: 'qwen3.5-omni-flash-realtime',
+      );
+      int rejectedCount = 0;
+      int cancelledCount = 0;
+      final ali = _Live(
+        config: aliConfig,
+        rejected: () => rejectedCount++,
+        cancelled: () => cancelledCount++,
+        save: (_, _) async {},
+        photoTimeout: const Duration(milliseconds: 60),
+      );
+
+      // 1. Mute prevents saving or sending.
+      ali.mic(Uint8List(16));
+      ali.setMuted(true);
+      var saveCalled = false;
+      await expectLater(
+        ali.sharePhoto(frame, () async => saveCalled = true),
+        throwsA('请先打开麦克风'),
+      );
+      expect(saveCalled, isFalse);
+
+      // 2. Unmute -> send photo #1 -> duplicate blocked while pending.
+      ali.setMuted(false);
+      await ali.sharePhoto(frame, () async {});
+      await expectLater(
+        ali.sharePhoto(frame, () async {}),
+        throwsA('上一张照片还在发送'),
+      );
+
+      // 3. Mute cancels pending uncommitted Ali photo so _photoId cannot wedge.
+      ali.setMuted(true);
+      expect(cancelledCount, 1);
+      ali.setMuted(false);
+      await ali.sharePhoto(frame, () async {});
+      expect(ali.events.where((e) => e['type'] == 'input_image_buffer.append'), hasLength(2));
+
+      // 4. Top-level event_id error clears _photoId without killing the call.
+      final secondId = ali.events.last['event_id'] as String;
+      ali.handle({
+        'type': 'error',
+        'event_id': secondId,
+        'error': {'message': 'bad image'},
+      });
+      expect(rejectedCount, 1);
+      expect(ali.closed, isFalse);
+
+      // 5. Image-related error without event_id also recovers cleanly.
+      await ali.sharePhoto(frame, () async {});
+      ali.handle({
+        'type': 'error',
+        'error': {'code': 'InvalidImage', 'message': 'unsupported image format'},
+      });
+      expect(rejectedCount, 2);
+      expect(ali.closed, isFalse);
+
+      // 6. Timeout recovers stale pending photo so subsequent photo succeeds.
+      await ali.sharePhoto(frame, () async {});
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(rejectedCount, 3);
+      expect(ali.closed, isFalse);
+      await ali.sharePhoto(frame, () async {});
+
+      // 7. Speech interruption before commit keeps photo pending, then commit + response.done completes it cleanly.
+      ali.handle({'type': 'input_audio_buffer.speech_started'});
+      ali.handle({
+        'type': 'input_audio_buffer.committed',
+        'item_id': 'ali_item_1',
+      });
+      ali.handle({
+        'type': 'conversation.item.input_audio_transcription.completed',
+        'item_id': 'ali_item_1',
+        'transcript': '看看这张图',
+      });
+      // Malformed commit without item_id must not crash the session.
+      ali.handle({'type': 'input_audio_buffer.committed'});
+      ali.handle({
+        'type': 'response.created',
+        'response': {'id': 'ali_resp_1'},
+      });
+      ali.handle({
+        'type': 'response.done',
+        'response': {'id': 'ali_resp_1', 'status': 'failed'},
+      });
+      expect(rejectedCount, 4);
+      expect(ali.closed, isFalse);
+
+      // 8. Sequential photo #6 succeeds immediately after failed photo response.
+      await ali.sharePhoto(frame, () async {});
+      expect(ali.events.where((e) => e['type'] == 'input_image_buffer.append'), hasLength(6));
+      ali.close();
+      expect(ali.closed, isTrue);
+      // Late timer or events after close are no-ops.
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(rejectedCount, 4);
+      // 9. Happy path: Ali photo commit -> spoken reply audio + transcript saved cleanly.
+      final savedLines = <String>[];
+      final aliHappy = LiveConversation(
+        aliConfig,
+        'card',
+        caption: (_) {},
+        save: (text, user) async => savedLines.add('${user ? "u" : "a"}:$text'),
+        onFailure: fail,
+        onOpeningRejected: () {},
+        onPhotoRejected: () => fail('unexpected rejection on happy path'),
+        photoTimeout: const Duration(seconds: 5),
+      );
+      addTearDown(aliHappy.close);
+      aliHappy.handle({'type': 'session.updated'});
+      aliHappy.mic(Uint8List(16));
+      await aliHappy.sharePhoto(frame, () async {});
+      aliHappy.handle({'type': 'input_audio_buffer.committed', 'item_id': 'u1'});
+      aliHappy.handle({
+        'type': 'conversation.item.input_audio_transcription.completed',
+        'item_id': 'u1',
+        'transcript': '你看这个',
+      });
+      aliHappy.handle({
+        'type': 'response.created',
+        'response': {'id': 'r1'},
+      });
+      aliHappy.handle({
+        'type': 'response.audio.delta',
+        'response_id': 'r1',
+        'delta': 'AQI=',
+      });
+      aliHappy.handle({
+        'type': 'response.output_audio_transcript.done',
+        'response_id': 'r1',
+        'transcript': '真好看',
+      });
+      aliHappy.handle({
+        'type': 'response.done',
+        'response': {'id': 'r1', 'status': 'completed'},
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(savedLines, ['u:你看这个', 'a:真好看']);
+      aliHappy.close();
     },
   );
 

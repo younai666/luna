@@ -245,6 +245,7 @@ class _Call extends ChangeNotifier {
               engine.appendCallLine(card, call, text, user: user),
           onFailure: fail,
           onPhotoRejected: () => warn('实时服务未能处理这张照片'),
+          onPhotoCancelled: () => warn('已静音，请取消静音后重新发送照片'),
           onOpeningRejected: () {
             status = '请先开口';
             notifyListeners();
@@ -601,6 +602,7 @@ class _Call extends ChangeNotifier {
           speaker = !speaker;
         } else {
           muted = !muted;
+          live?.setMuted(muted);
           if (muted && speaking) {
             speaking = false;
             if (pendingPhotos.isNotEmpty && request == null) {
