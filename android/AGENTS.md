@@ -1,6 +1,6 @@
 # Android / Kotlin Guidelines (`android/`)
 
-- **Minimal check:** `.\android\gradlew.bat -p android :app:compileDebugKotlin` (and `tool/LunaRestoreTest.kt` when editing `LunaRestore.kt`)
+- **Minimal check:** `.\android\gradlew.bat -p android :app:testDebugUnitTest --offline --no-daemon` (runs `LunaRestoreTest`)
 - **Hard rules:**
   - Keep main thread free of bitmap/avatar decoding and disk I/O (offload before `deliveryHandler.post`).
   - Bound all wake locks and blocking `future.get` calls; call overlay denial must never end a voice call.

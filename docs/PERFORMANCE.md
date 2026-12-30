@@ -1,5 +1,20 @@
 # Performance verification
 
+## Deferred-gap closure: `-Zbuild-std` experiment & zero-`saveLayer` wallpaper edges · December 30, 2026
+
+Controlled `aarch64-linux-android` release `librust_lib_luna.so` comparison matching `cargokit` linker flags (`--pack-dyn-relocs=android`, `--gc-sections`, `--icf=safe`, `--version-script=exports.map`, `-z max-page-size=16384`, `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `strip = "symbols"`, `panic = "unwind"` preserved for FRB `catch_unwind`):
+
+| Toolchain / mode | Raw `.so` | Zip-optimal (deflate) | Build time | `dynsym` | ELF `PT_LOAD` |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Stable `1.101.0` (default `main`) | 8,303,880 B (7.919 MiB) | 4,805,265 B (4.583 MiB) | 161.9 s | 38 | 4 × `0x4000` (16 KiB) |
+| Nightly `1.103.0-nightly` (`86e1353db`, 2026-12-29) `-Zbuild-std=std,panic_unwind` | 8,222,560 B (7.842 MiB, **−0.98%**) | 4,758,894 B (4.538 MiB, **−0.97%**) | 184.0 s | 38 | 4 × `0x4000` (16 KiB) |
+| Nightly `1.103.0-nightly` `-Zbuild-std=std,panic_unwind -Zbuild-std-features=optimize_for_size` (with or without `-Zlocation-detail=none`) | Failed (`E0152`: duplicate lang item `sized` in `core`) | — | — | — | — |
+
+Key observations:
+- Because `main` already applies `opt-level = "z"`, full LTO, `codegen-units = 1`, `exports.map`, `--gc-sections`, and `--icf=safe`, bare `-Zbuild-std=std,panic_unwind` only saves **81,320 B raw / 46,371 B deflated (~0.97%)** while adding +22 s build time and requiring online resolution of 5 extra `std` crates (`cfg-if 1.0.4`, `rustc-literal-escaper 0.0.8`, `getopts 0.2.24`, `hashbrown 0.17.1`, `object 0.39.1`), breaking `CARGO_NET_OFFLINE=true --locked`.
+- Default `main` therefore remains pinned to stable Rust `1.101.0`; `-Zbuild-std=std,panic_unwind` is wired strictly as an **opt-in** release switch (`LUNA_NIGHTLY_BUILD_STD=true` in `rust_builder/cargokit/build_tool/lib/src/builder.dart`).
+- Wallpaper soft scroll edges (`lib/widgets/luna_soft_scroll_edges.dart`) no longer wrap the scrolling viewport in `ShaderMask(blendMode: BlendMode.dstIn)` (`saveLayer`); they paint static `RepaintBoundary`-cached top/bottom edge-matched wallpaper slices via `Canvas.drawImageRect` with exact premultiplied scrim alpha equivalence (zero `saveLayer`, zero `.frag` shaders in `standard` mode).
+
 ## Modernization & optimization pass · December 30, 2026
 
 Branch `chore/optimize-and-modernize` (local only, base `2476905`). Windows host debug DLL benchmarks via `luna-dev.ps1` (`[profile.dev.package."*"] opt-level = 2`, single run per workload, synthetic local data, zero paid API calls). Release APK measurements used Build Tools `36.0.0` `zipalign -f -z -P 16 4` + `apksigner` v2/v3 only (`--v1-signing-enabled false`) with `LUNA_COMPACT_APK=true` and `--obfuscate`.

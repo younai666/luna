@@ -157,7 +157,13 @@ class RustBuilder {
   CargoBuildOptions? get _buildOptions =>
       environment.crateOptions.cargo[environment.configuration];
 
-  String get _toolchain => _buildOptions?.toolchain ?? 'stable';
+  bool get _useNightlyBuildStd =>
+      !environment.configuration.isDebug &&
+      environment.isAndroid &&
+      Platform.environment['LUNA_NIGHTLY_BUILD_STD'] == 'true';
+
+  String get _toolchain =>
+      _useNightlyBuildStd ? 'nightly' : (_buildOptions?.toolchain ?? 'stable');
   String get _effectiveToolchain => _resolvedToolchain ?? _toolchain;
 
   /// Returns the path of directory containing build artifacts.
@@ -168,6 +174,7 @@ class RustBuilder {
       (target.android == null && environment.glibcVersion != null)
           ? 'zigbuild'
           : 'build',
+      if (_useNightlyBuildStd) '-Zbuild-std=std,panic_unwind',
       ...extraArgs,
       '--manifest-path',
       manifestPath,
